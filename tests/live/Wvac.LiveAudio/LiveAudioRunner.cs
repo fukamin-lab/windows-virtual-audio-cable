@@ -114,9 +114,17 @@ internal static class LiveAudioRunner
         GuardSilenceMetrics? guardB = metricsB is { MarkerFound: true } && expectedB is not null
             ? SignalAnalyzer.MeasureGuardSilence(capturedB, metricsB.Value.AlignmentFrames, expectedB.Length)
             : null;
+        TailDynamicsMetrics? tailA = metricsA is { MarkerFound: true } && expectedA is not null
+            ? SignalAnalyzer.MeasureTailDynamics(capturedA, expectedA, metricsA.Value.AlignmentFrames)
+            : null;
+        TailDynamicsMetrics? tailB = metricsB is { MarkerFound: true } && expectedB is not null
+            ? SignalAnalyzer.MeasureTailDynamics(capturedB, expectedB, metricsB.Value.AlignmentFrames)
+            : null;
 
         var isolation = (guardA is null || PassesGuardSilence(guardA.Value)) &&
-                        (guardB is null || PassesGuardSilence(guardB.Value));
+                        (guardB is null || PassesGuardSilence(guardB.Value)) &&
+                        (tailA is null || PassesTailDynamics(tailA.Value)) &&
+                        (tailB is null || PassesTailDynamics(tailB.Value));
         double? oppositeA = null;
         double? oppositeB = null;
         IsolationMetrics? silenceA = null;
@@ -163,6 +171,8 @@ internal static class LiveAudioRunner
             cable_b_opposite_coefficient = oppositeB,
             cable_a_guard_silence = PublicGuard(guardA),
             cable_b_guard_silence = PublicGuard(guardB),
+            cable_a_tail_dynamics = PublicTailDynamics(tailA),
+            cable_b_tail_dynamics = PublicTailDynamics(tailB),
             silent_cable_a_peak = silenceA?.Peak,
             silent_cable_a_rms_dbfs = Finite(silenceA?.RmsDbfs),
             silent_cable_b_peak = silenceB?.Peak,
@@ -193,6 +203,11 @@ internal static class LiveAudioRunner
            (double.IsNegativeInfinity(metrics.LeadingRmsDbfs) || metrics.LeadingRmsDbfs <= -100) &&
            (double.IsNegativeInfinity(metrics.TrailingRmsDbfs) || metrics.TrailingRmsDbfs <= -100);
 
+    internal static bool PassesTailDynamics(TailDynamicsMetrics metrics)
+        => metrics.SufficientDuration && metrics.Peak <= 1 && !metrics.AmplificationDetected &&
+           (double.IsNegativeInfinity(metrics.MaximumWindowRmsDbfs) ||
+            metrics.MaximumWindowRmsDbfs <= -100);
+
     private static object? PublicMetric(SignalMetrics? metrics) => metrics is null ? null : new
     {
         marker_found = metrics.Value.MarkerFound,
@@ -210,8 +225,27 @@ internal static class LiveAudioRunner
     {
         sufficient_duration = metrics.Value.SufficientDuration,
         peak = metrics.Value.Peak,
+        leading_peak = metrics.Value.LeadingPeak,
+        trailing_peak = metrics.Value.TrailingPeak,
         leading_rms_dbfs = Finite(metrics.Value.LeadingRmsDbfs),
         trailing_rms_dbfs = Finite(metrics.Value.TrailingRmsDbfs)
+    };
+
+    private static object? PublicTailDynamics(TailDynamicsMetrics? metrics) => metrics is null ? null : new
+    {
+        sufficient_duration = metrics.Value.SufficientDuration,
+        window_count = metrics.Value.WindowCount,
+        peak = metrics.Value.Peak,
+        maximum_window_rms_dbfs = Finite(metrics.Value.MaximumWindowRmsDbfs),
+        first_active_window = metrics.Value.FirstActiveWindow,
+        early_rms_dbfs = Finite(metrics.Value.EarlyRmsDbfs),
+        late_rms_dbfs = Finite(metrics.Value.LateRmsDbfs),
+        growth_db = metrics.Value.GrowthDb,
+        slope_db_per_second = metrics.Value.SlopeDbPerSecond,
+        nondecreasing_fraction = metrics.Value.NondecreasingFraction,
+        maximum_self_correlation = metrics.Value.MaximumSelfCorrelation,
+        amplification_detected = metrics.Value.AmplificationDetected,
+        pass = PassesTailDynamics(metrics.Value)
     };
 
     private static double? Finite(double? value)
