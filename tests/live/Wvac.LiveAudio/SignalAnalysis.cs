@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using NAudio.CoreAudioApi;
 
 namespace Wvac.LiveAudio;
 
@@ -689,6 +690,17 @@ internal static class SelfTests
         var tailDiscontinuityDetected = tailMetric.MinimumWindowSnrDb < 60;
         var deterministic = a.AsSpan().SequenceEqual(same);
         var hash = Convert.ToHexString(SHA256.HashData(a));
+        var endpointFlowVisibility = new EndpointFlowVisibility();
+        endpointFlowVisibility.Observe(DeviceState.Active);
+        endpointFlowVisibility.Observe(DeviceState.Disabled);
+        endpointFlowVisibility.Observe(DeviceState.Disabled);
+        endpointFlowVisibility.Observe(DeviceState.NotPresent);
+        endpointFlowVisibility.Observe(DeviceState.Unplugged);
+        var endpointFlowVisibilityPass = endpointFlowVisibility.TotalCount == 5 &&
+            endpointFlowVisibility.ActiveCount == 1 &&
+            endpointFlowVisibility.DisabledCount == 2 &&
+            endpointFlowVisibility.NotPresentCount == 1 &&
+            endpointFlowVisibility.UnpluggedCount == 1;
 
         var passed = deterministic && hash == ExpectedThreeSecondCableAHash &&
                      metrics.MarkerFound && metrics.ExactBytes &&
@@ -706,7 +718,8 @@ internal static class SelfTests
                      mixedMetrics.MarkerFound && mixedMetrics.ExactBytes &&
                      Math.Abs(mixedCoefficients.Own - 0.5) < 0.0001 &&
                      Math.Abs(mixedCoefficients.Opposite - 0.5) < 0.0001 &&
-                     dropDetected && insertDetected && tailDiscontinuityDetected;
+                     dropDetected && insertDetected && tailDiscontinuityDetected &&
+                     endpointFlowVisibilityPass;
 
         Array.Clear(a);
         Array.Clear(b);
@@ -761,7 +774,8 @@ internal static class SelfTests
             mixed_opposite_coefficient = mixedCoefficients.Opposite,
             drop_detected = dropDetected,
             insert_detected = insertDetected,
-            tail_discontinuity_detected = tailDiscontinuityDetected
+            tail_discontinuity_detected = tailDiscontinuityDetected,
+            endpoint_flow_visibility = endpointFlowVisibilityPass
         });
     }
 

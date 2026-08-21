@@ -50,6 +50,8 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - Meeting Copilotとは別Project・別repository・別licenseで保守する。
 - private evidence保存、公開診断UI、installer高度化は実音声PoCより先に行わない。
 - `NAudio.Wasapi`／`NAudio.Core` 2.3.0は、locked restoreするx64実音声ハーネスだけの限定依存とする。kernel driver、配布package、Meeting Copilot本体へ入れない。
+- Playback bridge pinはcustom Name GUIDを維持した`KSNODETYPE_LINE_CONNECTOR`とする。`KSNODETYPE_SPEAKER`のendpoint名はWindowsが`Speakers`へ固定する一方、`LINE_CONNECTOR`は既定無効化対象ではない。INFの`EP\0`、`PKEY_AudioEndpoint_Association=KSNODETYPE_ANY`、device software key配下の`MediaCategories`はpinned SysVADおよびMicrosoft仕様と整合するため、次の実機試験前に追加変更を重ねない。
+- 2026-08-21のdriver／PnP hard-pointでは、tools無効・機微情報なしでexact `claude-opus-5`へ限定相談した。source auditと名称非依存診断を先行する勧告を採用し、pinned SysVADと競合するINF推測は不採用とした。最終判断と検証責任はCodex側に置く。
 
 ## Open Questions
 
@@ -112,7 +114,7 @@ HOUGAで、provenance固定→user-mode transport/isolation test→driver source
 - 自動検査: provenance/hash、license境界、format/ring buffer、A/B isolation、overflow/underrun/reset、source boundary、build、静的解析
 - UI・実機確認: x64 endpoint列挙、録音/再生、双方向連続伝送、HVCI、既定device不変、uninstall復元
 - 現在のbuild証拠: commit `d79c12d`をWindows 11 x64上でWDK／SDK NuGet 10.0.26100.6584、Visual Studio Build Tools 17.14.39、MSVC 14.44.35207を使ってbuildした。Spectre対策有効・warning 0のDebug／Release、AMD64、INF検証、catalog生成、未署名を確認済み。このbuild成功だけをdriver loadや実音声の証拠とは扱わない。
-- 現在の実音声ハーネス証拠: Windows 11 x64／.NET SDK 10.0.400でlocked restore、warning 0 build、pure `selftest`成功を確認した。driver未導入状態では`probe`／`verify`が既定audioを変えずexit 4で停止する。test-signed driverはHVCI有効のままPnP install／startまで成功したが、現行のActiveかつ完全一致名のendpoint契約を満たさず実音声前にrollbackした。全stateの固定候補件数を返すvisibility診断を追加し、endpoint ID・実名・pathを出さずにmissing／別表示名／Disabled／Unpluggedを次回判別する。実endpoint、shared／exclusive伝送、5分連続は未確認として扱う。
+- 現在の実音声ハーネス証拠: Windows 11 x64／.NET SDK 10.0.400でlocked restore、warning 0 build、pure `selftest`成功を確認した。driver未導入状態では`probe`／`verify`が既定audioを変えずexit 4で停止する。test-signed driverはHVCI有効のままPnP install／startまで成功したが、現行のActiveかつ完全一致名のendpoint契約を満たさず実音声前にrollbackした。visibility診断は名称一致前の全MMDeviceをflow／state別に集計し、固定候補件数も併記する。次回の導入直前・直後は各側のcount vectorが2回連続一致し、window間に他のaudio device変化がないことを確認してから比較し、条件を満たさなければ判定を中止する。endpoint ID・実名・pathを出さずにrender未公開、未知名Active、Disabled／NotPresent／Unpluggedの主要仮説を切り分けるが、count差だけをdriverへの一意な帰属証拠とは扱わない。実endpoint、shared／exclusive伝送、5分連続は未確認として扱う。
 
 ## Gitと納品
 

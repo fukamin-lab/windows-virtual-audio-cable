@@ -22,6 +22,44 @@ internal sealed record EndpointRoleMatch(
     bool FriendlyNameExact,
     bool FriendlyNameComposite);
 
+internal sealed class EndpointFlowVisibility
+{
+    public int TotalCount { get; private set; }
+    public int ActiveCount { get; private set; }
+    public int DisabledCount { get; private set; }
+    public int NotPresentCount { get; private set; }
+    public int UnpluggedCount { get; private set; }
+
+    public object PublicDetails => new
+    {
+        total_count = TotalCount,
+        active_count = ActiveCount,
+        disabled_count = DisabledCount,
+        not_present_count = NotPresentCount,
+        unplugged_count = UnpluggedCount
+    };
+
+    public void Observe(DeviceState state)
+    {
+        TotalCount++;
+        switch (state)
+        {
+            case DeviceState.Active:
+                ActiveCount++;
+                break;
+            case DeviceState.Disabled:
+                DisabledCount++;
+                break;
+            case DeviceState.NotPresent:
+                NotPresentCount++;
+                break;
+            case DeviceState.Unplugged:
+                UnpluggedCount++;
+                break;
+        }
+    }
+}
+
 internal sealed class EndpointRoleVisibility
 {
     public int CandidateCount { get; private set; }
@@ -119,6 +157,7 @@ internal sealed record EndpointVisibilitySummary(
     int ExactFriendlyNameCount,
     int CompositeFriendlyNameCount,
     int FlowMatchCount,
+    IReadOnlyDictionary<DataFlow, EndpointFlowVisibility> EnumeratedFlows,
     IReadOnlyDictionary<EndpointRole, EndpointRoleVisibility> Roles)
 {
     public object PublicDetails => new
@@ -133,6 +172,11 @@ internal sealed record EndpointVisibilitySummary(
         exact_friendly_name_count = ExactFriendlyNameCount,
         composite_friendly_name_count = CompositeFriendlyNameCount,
         flow_match_count = FlowMatchCount,
+        enumerated_endpoints = new
+        {
+            render = EnumeratedFlows[DataFlow.Render].PublicDetails,
+            capture = EnumeratedFlows[DataFlow.Capture].PublicDetails
+        },
         roles = new
         {
             cable_a_playback = Roles[EndpointRole.CableAPlayback].PublicDetails,
@@ -256,6 +300,11 @@ internal sealed class EndpointSet : IDisposable
         var roleVisibility = Contract.Keys.ToDictionary(
             role => role,
             _ => new EndpointRoleVisibility());
+        var flowVisibility = new Dictionary<DataFlow, EndpointFlowVisibility>
+        {
+            [DataFlow.Render] = new EndpointFlowVisibility(),
+            [DataFlow.Capture] = new EndpointFlowVisibility()
+        };
         var candidateCount = 0;
         var activeCount = 0;
         var disabledCount = 0;
@@ -273,6 +322,8 @@ internal sealed class EndpointSet : IDisposable
             {
                 try
                 {
+                    var state = device.State;
+                    flowVisibility[flow].Observe(state);
                     var friendlyName = TryRead(() => device.FriendlyName);
                     var interfaceFriendlyName = TryRead(() => device.DeviceFriendlyName);
                     var deviceDescription = TryReadDeviceDescription(device);
@@ -306,7 +357,6 @@ internal sealed class EndpointSet : IDisposable
                     {
                         compositeFriendlyNameCount++;
                     }
-                    var state = device.State;
                     roleVisibility[matchedRole].Observe(
                         state,
                         flowMatches,
@@ -334,6 +384,7 @@ internal sealed class EndpointSet : IDisposable
             exactFriendlyNameCount,
             compositeFriendlyNameCount,
             flowMatchCount,
+            flowVisibility,
             roleVisibility);
     }
 

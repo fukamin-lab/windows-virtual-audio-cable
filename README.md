@@ -83,11 +83,11 @@ dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release 
 dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case all --seconds 300
 ```
 
-`selftest`はdeviceを開かず、決定的PCM、alignment、exact hash、相関、gain、SNR、drop／insert、反対信号の回帰係数を検査します。`probe`と`verify`は4つのfriendly nameとflowをexact照合し、48 kHz／16-bit／stereoのshared／exclusive対応、mute解除、volume 99%以上をread-only確認します。不一致時は設定を変更せず停止します。`probe`は併せて全stateを読み、固定済みdevice description／interface nameの完全一致、friendly nameの完全一致だけ、friendly name内の合成一致だけ、のどれで候補になったかを役割別に分離し、Active／Disabled／NotPresent／Unplugged件数だけを返します。実名、endpoint ID、pathは出力しません。
+`selftest`はdeviceを開かず、決定的PCM、alignment、exact hash、相関、gain、SNR、drop／insert、反対信号の回帰係数を検査します。`probe`と`verify`は4つのfriendly nameとflowをexact照合し、48 kHz／16-bit／stereoのshared／exclusive対応、mute解除、volume 99%以上をread-only確認します。不一致時は設定を変更せず停止します。`probe`は併せて全stateを読み、固定済みdevice description／interface nameの完全一致、friendly nameの完全一致だけ、friendly name内の合成一致だけ、のどれで候補になったかを役割別に分離します。さらに名称一致の前に全MMDeviceをRender／Capture × Active／Disabled／NotPresent／Unpluggedで集計するため、他のaudio device状態が変わらないcontrolled windowなら、導入直前と直後の件数差から未知名endpointの公開有無とstateを切り分けられます。実名、endpoint ID、pathは出力しません。
 
 `verify`はCaptureを先に開始し、Playback signalの前後に無音区間を置きます。exclusive modeはaligned PCMの完全一致、shared modeは相関・gain・SNRに加え、10秒windowごとの相関／SNRとlag変動2 frame以内を判定します。payload前後の両Cableが無音へ戻ること、片方向時は反対Cableが無音であること、同時時は反対信号の混入係数が閾値内であることも必須です。ハーネスが保持する音声配列とMemoryStreamは終了時に消去し、endpoint ID、PCM、例外本文、pathを出力・保存しません。loopback capture、既定endpoint setter、音声file、network APIは使いません。
 
-開始前、各case後、終了時にRender／Capture × Console／Multimedia／Communicationsの既定endpointをメモリ上で比較します。変化を検出した場合は他の結果より優先してexit 7です。driver未導入時は`probe`と`verify`が既定endpointを変えずexit 4で停止します。最初のtest-signed導入ではPnP install／start後も現行のActiveかつ完全一致名の契約を満たさず、実音声へ進む前にrollbackしました。状態別visibility診断で原因を確定するところが現在の実機gateです。
+開始前、各case後、終了時にRender／Capture × Console／Multimedia／Communicationsの既定endpointをメモリ上で比較します。変化を検出した場合は他の結果より優先してexit 7です。driver未導入時は`probe`と`verify`が既定endpointを変えずexit 4で停止します。最初のtest-signed導入ではPnP install／start後も現行のActiveかつ完全一致名の契約を満たさず、実音声へ進む前にrollbackしました。次回は導入直前・直後の各側で`probe`を繰り返し、`visibility.enumerated_endpoints`が2回連続一致し、window間に他のaudio deviceの接続・切断・state変更がないことを確認してから差分を採ります。どちらかを満たさなければ判定を中止します。同時に増えた既知名capture endpointを対照として、render endpointが未公開、未知名Active、Disabled／NotPresent／Unpluggedのどれと整合するかを切り分けます。count差だけをdriverへの一意な帰属証拠とは扱いません。
 
 ## License
 

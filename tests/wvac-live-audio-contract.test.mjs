@@ -36,6 +36,7 @@ test('live harness has exact endpoint and format contracts', () => {
   assert.match(source, /DeviceState\.All/);
   assert.match(source, /PKEY_Device_DeviceDesc/);
   assert.match(source, /EndpointVisibilitySummary/);
+  assert.match(source, /EndpointFlowVisibility/);
   assert.match(source, /EndpointRoleVisibility/);
   assert.match(source, /classification = Classify\(\)/);
   assert.match(source, /ExactFriendlyNameOnlyCount/);
@@ -47,6 +48,13 @@ test('live harness has exact endpoint and format contracts', () => {
   for (const role of ['cable_a_playback', 'cable_a_recording', 'cable_b_playback', 'cable_b_recording']) assert.match(source, new RegExp(`${role} = Roles`));
   assert.match(source, /WVAC Topology Cable A Playback/);
   assert.match(source, /visibility = visibility\.PublicDetails/);
+  assert.match(source, /enumerated_endpoints = new/);
+  assert.match(source, /render = EnumeratedFlows\[DataFlow\.Render\]\.PublicDetails/);
+  assert.match(source, /capture = EnumeratedFlows\[DataFlow\.Capture\]\.PublicDetails/);
+  assert.match(
+    source,
+    /flowVisibility\[flow\]\.Observe\(state\);[\s\S]+?var match = MatchRole[\s\S]+?if \(match is not \{ \} matched\)/,
+  );
   assert.match(source, /\(string Name, DataFlow Flow\)/);
   assert.match(source, /DataFlow\.Render/);
   assert.match(source, /DataFlow\.Capture/);
@@ -78,6 +86,8 @@ test('live harness is fail-closed around defaults and private data', () => {
 test('live harness keeps pure selftest bounded', () => {
   assert.match(source, /new byte\[checked\(frames \* EndpointSet\.BytesPerFrame\)\]/);
   assert.match(source, /SelfTests\.Run/);
+  assert.match(source, /endpoint_flow_visibility = endpointFlowVisibilityPass/);
+  assert.match(source, /endpointFlowVisibility\.DisabledCount == 2/);
   assert.match(source, /correlation/i);
   assert.match(source, /drop_detected/);
   assert.match(source, /insert_detected/);
