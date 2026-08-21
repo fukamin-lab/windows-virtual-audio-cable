@@ -209,6 +209,23 @@ test("INF publishes four endpoints and prevents them becoming defaults", async (
     assert.match(inf, new RegExp(guid, "i"));
     assert.match(topology, new RegExp(guid, "i"));
   }
+  const playbackTopology = topology.match(
+    /#define DECLARE_CABLE_PLAYBACK_TOPOLOGY[\s\S]+?(?=#define DECLARE_CABLE_RECORDING_TOPOLOGY)/,
+  )?.[0];
+  const recordingTopology = topology.match(
+    /#define DECLARE_CABLE_RECORDING_TOPOLOGY[\s\S]+$/,
+  )?.[0];
+  assert.ok(playbackTopology);
+  assert.ok(recordingTopology);
+  assert.match(
+    playbackTopology,
+    /KSPIN_DATAFLOW_OUT,[\s\\]+KSPIN_COMMUNICATION_NONE,[\s\\]+&KSNODETYPE_LINE_CONNECTOR,[\s\\]+&EndpointName,/,
+  );
+  assert.doesNotMatch(playbackTopology, /KSNODETYPE_SPEAKER/);
+  assert.match(
+    recordingTopology,
+    /KSPIN_DATAFLOW_IN,[\s\\]+KSPIN_COMMUNICATION_NONE,[\s\\]+&KSNODETYPE_MICROPHONE,[\s\\]+&EndpointName,/,
+  );
   assert.equal((inf.match(/^AddInterface\s*=/gmu) ?? []).length, 20);
   assert.equal((inf.match(/%KSCATEGORY_RENDER%/g) ?? []).length, 2);
   assert.equal((inf.match(/%KSCATEGORY_CAPTURE%/g) ?? []).length, 2);

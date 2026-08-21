@@ -69,7 +69,7 @@ static PCPIN_DESCRIPTOR Prefix##TopoPins[] =                                    
             CableTopoBridgeDataRangePointers,                                     \
             KSPIN_DATAFLOW_OUT,                                                    \
             KSPIN_COMMUNICATION_NONE,                                              \
-            &KSNODETYPE_SPEAKER,                                                   \
+            &KSNODETYPE_LINE_CONNECTOR,                                            \
             &EndpointName,                                                        \
             0                                                                     \
         }                                                                         \
