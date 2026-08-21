@@ -6,6 +6,7 @@ if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
     throw 'Visual Studio Build Tools discovery is unavailable.'
 }
 
+$LASTEXITCODE = 0
 $installationPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($installationPath)) {
     throw 'Visual C++ x64 Build Tools are unavailable.'
