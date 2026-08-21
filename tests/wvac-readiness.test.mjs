@@ -80,8 +80,11 @@ test("readiness distinguishes unknown security state from false", () => {
   assert.match(source, /processor\.AddressWidth\s+-eq\s+64/);
   assert.match(source, /Get-ItemProperty[\s\S]+?PSObject\.Properties\['PendingFileRenameOperations'\]/);
   assert.match(source, /IsNullOrWhiteSpace/);
-  assert.match(source, /pendingFileRenameEntries/);
-  assert.match(source, /pendingFileRenameCount/);
+  assert.match(source, /pendingFileRenameElements/);
+  assert.match(source, /pendingFileRenameOperationCount/);
+  assert.match(source, /pendingFileRenameElements\.Count % 2 -eq 0/);
+  assert.match(source, /pendingFileRenameReadSucceeded\s*=\s*\$pendingFileRenamePairsValid/);
+  assert.doesNotMatch(source, /pendingFileRenameCount/);
   assert.match(source, /pendingFileRenameReadSucceeded/);
   assert.match(source, /pendingRebootReadSucceeded/);
   assert.doesNotMatch(source, /Get-ItemPropertyValue|ErrorAction SilentlyContinue/);
@@ -92,8 +95,17 @@ test("readiness distinguishes unknown security state from false", () => {
 test("readiness uses exact bounded security and residue readbacks", () => {
   assert.equal((source.match(/&\s*\$bcdedit/g) ?? []).length, 1);
   assert.match(source, /&\s*\$bcdedit\s+'\/enum'\s+'\{current\}'/);
-  assert.match(source, /Get-BcdBoolean -Text \$bcdText -Name 'testsigning'/);
-  assert.match(source, /Get-BcdBoolean -Text \$bcdText -Name 'nointegritychecks'/);
+  assert.match(
+    source,
+    /Get-BcdBooleanElement -Text \$bcdText -Name 'testsigning'/,
+  );
+  assert.match(
+    source,
+    /Get-BcdBooleanElement -Text \$bcdText -Name 'nointegritychecks'/,
+  );
+  assert.match(source, /ElementPresent = \$false[\s\S]+?Value = \$null/);
+  assert.match(source, /ElementPresent = \$true[\s\S]+?Value = \$value/);
+  assert.match(source, /'\^\(\?i:no\|off\|false\|0\)\$'/);
   assert.match(source, /NtQuerySystemInformation\(\s*103,/);
   assert.match(source, /\$codeIntegrityOptions -band 0x2/);
   assert.match(source, /\$codeIntegrityOptions -band 0x400/);
@@ -104,6 +116,17 @@ test("readiness uses exact bounded security and residue readbacks", () => {
   assert.match(source, /CodeIntegrityPolicyEnforcementStatus/);
   assert.match(source, /PSObject\.Properties\['CodeIntegrityPolicyEnforcementStatus'\]/);
   assert.match(source, /PSObject\.Properties\['EncryptionPercentage'\]/);
+  assert.match(source, /PSObject\.Properties\['KeyProtector'\]/);
+  assert.match(source, /PSObject\.Properties\['KeyProtectorType'\]/);
+  assert.match(source, /-ieq 'RecoveryPassword'/);
+  assert.match(
+    source,
+    /bitLockerRecoveryPasswordProtectorReadSucceeded\s*=\s*\[bool\]\(\s*\$null -ne \$bitLockerRecoveryPasswordProtectorCount/,
+  );
+  assert.match(
+    source,
+    /bitLockerRecoveryPasswordProtectorCount\s*=\s*Get-NullableCheck/,
+  );
   assert.doesNotMatch(source, /\[int\]\$deviceGuard\./);
   assert.doesNotMatch(source, /\[(?:int|string)\]\$bitLockerVolume\./);
   assert.match(source, /Win32_SystemDriver -Filter "Name='wvac'"/);
@@ -196,15 +219,19 @@ test(
       "bitLockerVolumeStatus",
       "bitLockerLockStatus",
       "bitLockerEncryptionPercentage",
+      "bitLockerRecoveryPasswordProtectorReadSucceeded",
+      "bitLockerRecoveryPasswordProtectorCount",
       "bcdReadSucceeded",
-      "bcdTestSigningConfigured",
-      "bcdNoIntegrityChecksConfigured",
+      "bcdTestSigningElementPresent",
+      "bcdTestSigningValue",
+      "bcdNoIntegrityChecksElementPresent",
+      "bcdNoIntegrityChecksValue",
       "cbsPendingRebootReadSucceeded",
       "cbsPendingReboot",
       "windowsUpdatePendingRebootReadSucceeded",
       "windowsUpdatePendingReboot",
       "pendingFileRenameReadSucceeded",
-      "pendingFileRenameCount",
+      "pendingFileRenameOperationCount",
       "pendingFileRenameMentionsTarget",
       "pendingRebootReadSucceeded",
       "pendingReboot",
@@ -221,6 +248,37 @@ test(
     assert.equal(report.targetCertificateSelectorKnown, false);
     assert.equal(report.targetCertificateCount, null);
     assert.equal(report.targetCertificatePrivateKeyCount, null);
+    if (!report.bitLockerRecoveryPasswordProtectorReadSucceeded) {
+      assert.equal(report.bitLockerRecoveryPasswordProtectorCount, null);
+    }
+    if (report.bcdReadSucceeded) {
+      for (const prefix of ["bcdTestSigning", "bcdNoIntegrityChecks"]) {
+        const present = report[`${prefix}ElementPresent`];
+        const value = report[`${prefix}Value`];
+        assert.equal(typeof present, "boolean");
+        if (!present) {
+          assert.equal(value, null);
+        } else {
+          assert.equal(value === null || typeof value === "boolean", true);
+        }
+      }
+    } else {
+      assert.equal(report.bcdTestSigningElementPresent, null);
+      assert.equal(report.bcdTestSigningValue, null);
+      assert.equal(report.bcdNoIntegrityChecksElementPresent, null);
+      assert.equal(report.bcdNoIntegrityChecksValue, null);
+    }
+    if (report.pendingFileRenameReadSucceeded) {
+      assert.equal(
+        Number.isInteger(report.pendingFileRenameOperationCount) &&
+          report.pendingFileRenameOperationCount >= 0,
+        true,
+      );
+      assert.equal(typeof report.pendingFileRenameMentionsTarget, "boolean");
+    } else {
+      assert.equal(report.pendingFileRenameOperationCount, null);
+      assert.equal(report.pendingFileRenameMentionsTarget, null);
+    }
     assert.equal(report.installReadinessAsserted, false);
     assert.equal(report.mutatesSystem, false);
     assert.doesNotMatch(

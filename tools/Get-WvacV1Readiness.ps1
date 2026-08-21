@@ -46,7 +46,7 @@ function Get-NullableCheck {
   }
 }
 
-function Get-BcdBoolean {
+function Get-BcdBooleanElement {
   param(
     [Parameter(Mandatory = $true)][string]$Text,
     [Parameter(Mandatory = $true)][string]$Name
@@ -57,13 +57,21 @@ function Get-BcdBoolean {
     '(?im)^\s*' + [regex]::Escape($Name) + '\s+(?<value>\S+)\s*$'
   )
   if (-not $match.Success) {
-    return $false
+    return [pscustomobject][ordered]@{
+      ElementPresent = $false
+      Value = $null
+    }
   }
 
-  switch -Regex ($match.Groups['value'].Value) {
-    '^(?i:yes|on|true|1)$' { return $true }
-    '^(?i:no|off|false|0)$' { return $false }
-    default { return $null }
+  $value = switch -Regex ($match.Groups['value'].Value) {
+    '^(?i:yes|on|true|1)$' { $true; break }
+    '^(?i:no|off|false|0)$' { $false; break }
+    default { $null; break }
+  }
+
+  return [pscustomobject][ordered]@{
+    ElementPresent = $true
+    Value = $value
   }
 }
 
@@ -224,6 +232,41 @@ $bitLockerEncryptionPercentage = if (
 } else {
   $null
 }
+$bitLockerRecoveryPasswordProtectorCount = Get-NullableCheck {
+  if (-not $bitLockerReadSucceeded) {
+    throw 'BitLocker volume readback is incomplete'
+  }
+
+  $keyProtectorProperty = $bitLockerVolume.PSObject.Properties['KeyProtector']
+  if ($null -eq $keyProtectorProperty -or $null -eq $keyProtectorProperty.Value) {
+    throw 'BitLocker key protector readback is incomplete'
+  }
+
+  $recoveryPasswordProtectorCount = 0
+  foreach ($keyProtector in @($keyProtectorProperty.Value)) {
+    if ($null -eq $keyProtector) {
+      throw 'BitLocker key protector entry is incomplete'
+    }
+
+    $keyProtectorTypeProperty = $keyProtector.PSObject.Properties['KeyProtectorType']
+    if (
+      $null -eq $keyProtectorTypeProperty -or
+      $null -eq $keyProtectorTypeProperty.Value -or
+      [string]::IsNullOrWhiteSpace([string]$keyProtectorTypeProperty.Value)
+    ) {
+      throw 'BitLocker key protector type is incomplete'
+    }
+
+    if ([string]$keyProtectorTypeProperty.Value -ieq 'RecoveryPassword') {
+      $recoveryPasswordProtectorCount++
+    }
+  }
+
+  return [int]$recoveryPasswordProtectorCount
+}
+$bitLockerRecoveryPasswordProtectorReadSucceeded = [bool](
+  $null -ne $bitLockerRecoveryPasswordProtectorCount
+)
 
 $codeIntegrityOptions = Get-NullableCheck {
   if ($null -eq ('WvacCodeIntegrityReadback' -as [type])) {
@@ -304,13 +347,33 @@ $bcdText = $bcdLines -join [Environment]::NewLine
 $bcdReadSucceeded = [bool](
   $bcdExitCode -eq 0 -and $bcdText -match '(?im)\{current\}'
 )
-$bcdTestSigningConfigured = if ($bcdReadSucceeded) {
-  Get-BcdBoolean -Text $bcdText -Name 'testsigning'
+$bcdTestSigningElement = if ($bcdReadSucceeded) {
+  Get-BcdBooleanElement -Text $bcdText -Name 'testsigning'
 } else {
   $null
 }
-$bcdNoIntegrityChecksConfigured = if ($bcdReadSucceeded) {
-  Get-BcdBoolean -Text $bcdText -Name 'nointegritychecks'
+$bcdTestSigningElementPresent = if ($null -ne $bcdTestSigningElement) {
+  [bool]$bcdTestSigningElement.ElementPresent
+} else {
+  $null
+}
+$bcdTestSigningValue = if ($null -ne $bcdTestSigningElement) {
+  $bcdTestSigningElement.Value
+} else {
+  $null
+}
+$bcdNoIntegrityChecksElement = if ($bcdReadSucceeded) {
+  Get-BcdBooleanElement -Text $bcdText -Name 'nointegritychecks'
+} else {
+  $null
+}
+$bcdNoIntegrityChecksElementPresent = if ($null -ne $bcdNoIntegrityChecksElement) {
+  [bool]$bcdNoIntegrityChecksElement.ElementPresent
+} else {
+  $null
+}
+$bcdNoIntegrityChecksValue = if ($null -ne $bcdNoIntegrityChecksElement) {
+  $bcdNoIntegrityChecksElement.Value
 } else {
   $null
 }
@@ -318,25 +381,31 @@ $bcdNoIntegrityChecksConfigured = if ($bcdReadSucceeded) {
 $sessionManager = Get-NullableCheck {
   Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction Stop
 }
-$pendingFileRenameReadSucceeded = $null -ne $sessionManager
-$pendingFileRenameEntries = @(
-  if ($pendingFileRenameReadSucceeded) {
-    $property = $sessionManager.PSObject.Properties['PendingFileRenameOperations']
-    if ($null -ne $property) {
-      $property.Value | Where-Object {
-        -not [string]::IsNullOrWhiteSpace([string]$_)
-      }
-    }
+$pendingFileRenameRegistryReadSucceeded = $null -ne $sessionManager
+$pendingFileRenameElements = @()
+if ($pendingFileRenameRegistryReadSucceeded) {
+  $pendingFileRenameProperty = $sessionManager.PSObject.Properties['PendingFileRenameOperations']
+  if (
+    $null -ne $pendingFileRenameProperty -and
+    $null -ne $pendingFileRenameProperty.Value
+  ) {
+    $pendingFileRenameElements = @($pendingFileRenameProperty.Value)
   }
+}
+$pendingFileRenamePairsValid = [bool](
+  $pendingFileRenameRegistryReadSucceeded -and
+  $pendingFileRenameElements.Count % 2 -eq 0
 )
-$pendingFileRenameCount = if ($pendingFileRenameReadSucceeded) {
-  $pendingFileRenameEntries.Count
+$pendingFileRenameReadSucceeded = $pendingFileRenamePairsValid
+$pendingFileRenameOperationCount = if ($pendingFileRenameReadSucceeded) {
+  [int]($pendingFileRenameElements.Count / 2)
 } else {
   $null
 }
 $pendingFileRenameMentionsTarget = if ($pendingFileRenameReadSucceeded) {
   [bool](@(
-    $pendingFileRenameEntries | Where-Object {
+    $pendingFileRenameElements | Where-Object {
+      -not [string]::IsNullOrWhiteSpace([string]$_) -and
       [string]$_ -match '(?i)wvac|virtualaudiocable|windows-virtual-audio-cable'
     }
   ).Count -gt 0)
@@ -360,7 +429,7 @@ $pendingReboot = if ($pendingRebootReadSucceeded) {
   [bool](
     $cbsPendingReboot -or
     $windowsUpdatePendingReboot -or
-    $pendingFileRenameCount -gt 0
+    $pendingFileRenameOperationCount -gt 0
   )
 } else {
   $null
@@ -486,15 +555,19 @@ $manualSigningPrechecksPass = [bool](
   bitLockerVolumeStatus = $bitLockerVolumeStatus
   bitLockerLockStatus = $bitLockerLockStatus
   bitLockerEncryptionPercentage = $bitLockerEncryptionPercentage
+  bitLockerRecoveryPasswordProtectorReadSucceeded = $bitLockerRecoveryPasswordProtectorReadSucceeded
+  bitLockerRecoveryPasswordProtectorCount = $bitLockerRecoveryPasswordProtectorCount
   bcdReadSucceeded = $bcdReadSucceeded
-  bcdTestSigningConfigured = $bcdTestSigningConfigured
-  bcdNoIntegrityChecksConfigured = $bcdNoIntegrityChecksConfigured
+  bcdTestSigningElementPresent = $bcdTestSigningElementPresent
+  bcdTestSigningValue = $bcdTestSigningValue
+  bcdNoIntegrityChecksElementPresent = $bcdNoIntegrityChecksElementPresent
+  bcdNoIntegrityChecksValue = $bcdNoIntegrityChecksValue
   cbsPendingRebootReadSucceeded = $cbsPendingRebootReadSucceeded
   cbsPendingReboot = $cbsPendingReboot
   windowsUpdatePendingRebootReadSucceeded = $windowsUpdatePendingRebootReadSucceeded
   windowsUpdatePendingReboot = $windowsUpdatePendingReboot
   pendingFileRenameReadSucceeded = $pendingFileRenameReadSucceeded
-  pendingFileRenameCount = $pendingFileRenameCount
+  pendingFileRenameOperationCount = $pendingFileRenameOperationCount
   pendingFileRenameMentionsTarget = $pendingFileRenameMentionsTarget
   pendingRebootReadSucceeded = $pendingRebootReadSucceeded
   pendingReboot = $pendingReboot
