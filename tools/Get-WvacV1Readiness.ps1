@@ -3,6 +3,9 @@ param()
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+$WarningPreference = 'SilentlyContinue'
+$InformationPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $packageRoot = Join-Path $projectRoot 'driver\out\package\Release\Package'
@@ -12,6 +15,7 @@ $devgen = Join-Path $pinnedWdkRoot 'c\tools\10.0.26100.0\x64\devgen.exe'
 $inf2cat = Join-Path $pinnedWdkRoot 'c\bin\10.0.26100.0\x86\Inf2Cat.exe'
 $signtool = Join-Path $pinnedSdkRoot 'c\bin\10.0.26100.0\x64\signtool.exe'
 $pnputil = Join-Path $env:SystemRoot 'System32\pnputil.exe'
+$bcdedit = Join-Path $env:SystemRoot 'System32\bcdedit.exe'
 $hardwareId = 'Root\FukaminVirtualAudioCable'
 
 function Test-PinnedTool {
@@ -42,6 +46,27 @@ function Get-NullableCheck {
   }
 }
 
+function Get-BcdBoolean {
+  param(
+    [Parameter(Mandatory = $true)][string]$Text,
+    [Parameter(Mandatory = $true)][string]$Name
+  )
+
+  $match = [regex]::Match(
+    $Text,
+    '(?im)^\s*' + [regex]::Escape($Name) + '\s+(?<value>\S+)\s*$'
+  )
+  if (-not $match.Success) {
+    return $false
+  }
+
+  switch -Regex ($match.Groups['value'].Value) {
+    '^(?i:yes|on|true|1)$' { return $true }
+    '^(?i:no|off|false|0)$' { return $false }
+    default { return $null }
+  }
+}
+
 $isWindowsHost = $env:OS -eq 'Windows_NT'
 $isX64Process = [Environment]::Is64BitProcess
 $os = Get-NullableCheck { Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop }
@@ -58,31 +83,288 @@ $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.
 $isAdministrator = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 $secureBoot = Get-NullableCheck { [bool](Confirm-SecureBootUEFI -ErrorAction Stop) }
+$secureBootReadSucceeded = $null -ne $secureBoot
 
-$hvciRunning = Get-NullableCheck {
-  $deviceGuard = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction Stop
-  return [bool](@($deviceGuard.SecurityServicesRunning) -contains 2)
+$deviceGuard = Get-NullableCheck {
+  Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction Stop
 }
-
-$bitLockerProtection = Get-NullableCheck {
-  $volume = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
-  return [string]$volume.ProtectionStatus
+$securityServicesConfiguredProperty = if ($null -ne $deviceGuard) {
+  $deviceGuard.PSObject.Properties['SecurityServicesConfigured']
+} else {
+  $null
 }
-
-$pendingFileRenameOperations = @(
-  Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' `
-    -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
+$securityServicesRunningProperty = if ($null -ne $deviceGuard) {
+  $deviceGuard.PSObject.Properties['SecurityServicesRunning']
+} else {
+  $null
+}
+$vbsStatusProperty = if ($null -ne $deviceGuard) {
+  $deviceGuard.PSObject.Properties['VirtualizationBasedSecurityStatus']
+} else {
+  $null
+}
+$kernelPolicyStatusProperty = if ($null -ne $deviceGuard) {
+  $deviceGuard.PSObject.Properties['CodeIntegrityPolicyEnforcementStatus']
+} else {
+  $null
+}
+$userModePolicyStatusProperty = if ($null -ne $deviceGuard) {
+  $deviceGuard.PSObject.Properties['UsermodeCodeIntegrityPolicyEnforcementStatus']
+} else {
+  $null
+}
+$hvciReadSucceeded = [bool](
+  $null -ne $securityServicesConfiguredProperty -and
+  $null -ne $securityServicesConfiguredProperty.Value -and
+  $null -ne $securityServicesRunningProperty -and
+  $null -ne $securityServicesRunningProperty.Value
 )
-$pendingFileRenameRequired = @(
-  $pendingFileRenameOperations | Where-Object {
-    -not [string]::IsNullOrWhiteSpace([string]$_)
+$hvciConfigured = if (
+  $null -ne $securityServicesConfiguredProperty -and
+  $null -ne $securityServicesConfiguredProperty.Value
+) {
+  [bool](@($securityServicesConfiguredProperty.Value) -contains 2)
+} else {
+  $null
+}
+$hvciRunning = if (
+  $null -ne $securityServicesRunningProperty -and
+  $null -ne $securityServicesRunningProperty.Value
+) {
+  [bool](@($securityServicesRunningProperty.Value) -contains 2)
+} else {
+  $null
+}
+$virtualizationBasedSecurityStatus = if (
+  $null -ne $vbsStatusProperty -and $null -ne $vbsStatusProperty.Value
+) {
+  [int]$vbsStatusProperty.Value
+} else {
+  $null
+}
+$kernelCodeIntegrityPolicyStatus = if (
+  $null -ne $kernelPolicyStatusProperty -and
+  $null -ne $kernelPolicyStatusProperty.Value
+) {
+  [int]$kernelPolicyStatusProperty.Value
+} else {
+  $null
+}
+$userModeCodeIntegrityPolicyStatus = if (
+  $null -ne $userModePolicyStatusProperty -and
+  $null -ne $userModePolicyStatusProperty.Value
+) {
+  [int]$userModePolicyStatusProperty.Value
+} else {
+  $null
+}
+
+$bitLockerVolume = Get-NullableCheck {
+  Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
+}
+$bitLockerProtectionProperty = if ($null -ne $bitLockerVolume) {
+  $bitLockerVolume.PSObject.Properties['ProtectionStatus']
+} else {
+  $null
+}
+$bitLockerVolumeStatusProperty = if ($null -ne $bitLockerVolume) {
+  $bitLockerVolume.PSObject.Properties['VolumeStatus']
+} else {
+  $null
+}
+$bitLockerLockStatusProperty = if ($null -ne $bitLockerVolume) {
+  $bitLockerVolume.PSObject.Properties['LockStatus']
+} else {
+  $null
+}
+$bitLockerEncryptionPercentageProperty = if ($null -ne $bitLockerVolume) {
+  $bitLockerVolume.PSObject.Properties['EncryptionPercentage']
+} else {
+  $null
+}
+$bitLockerReadSucceeded = [bool](
+  $null -ne $bitLockerProtectionProperty -and
+  $null -ne $bitLockerProtectionProperty.Value -and
+  $null -ne $bitLockerVolumeStatusProperty -and
+  $null -ne $bitLockerVolumeStatusProperty.Value -and
+  $null -ne $bitLockerLockStatusProperty -and
+  $null -ne $bitLockerLockStatusProperty.Value -and
+  $null -ne $bitLockerEncryptionPercentageProperty -and
+  $null -ne $bitLockerEncryptionPercentageProperty.Value
+)
+$bitLockerProtection = if (
+  $null -ne $bitLockerProtectionProperty -and
+  $null -ne $bitLockerProtectionProperty.Value
+) {
+  [string]$bitLockerProtectionProperty.Value
+} else {
+  $null
+}
+$bitLockerVolumeStatus = if (
+  $null -ne $bitLockerVolumeStatusProperty -and
+  $null -ne $bitLockerVolumeStatusProperty.Value
+) {
+  [string]$bitLockerVolumeStatusProperty.Value
+} else {
+  $null
+}
+$bitLockerLockStatus = if (
+  $null -ne $bitLockerLockStatusProperty -and
+  $null -ne $bitLockerLockStatusProperty.Value
+) {
+  [string]$bitLockerLockStatusProperty.Value
+} else {
+  $null
+}
+$bitLockerEncryptionPercentage = if (
+  $null -ne $bitLockerEncryptionPercentageProperty -and
+  $null -ne $bitLockerEncryptionPercentageProperty.Value
+) {
+  [int]$bitLockerEncryptionPercentageProperty.Value
+} else {
+  $null
+}
+
+$codeIntegrityOptions = Get-NullableCheck {
+  if ($null -eq ('WvacCodeIntegrityReadback' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class WvacCodeIntegrityReadback
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SystemCodeIntegrityInformation
+    {
+        public uint Length;
+        public uint CodeIntegrityOptions;
+    }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQuerySystemInformation(
+        int informationClass,
+        ref SystemCodeIntegrityInformation information,
+        uint informationLength,
+        out uint returnLength);
+
+    public static uint Query()
+    {
+        var information = new SystemCodeIntegrityInformation
+        {
+            Length = (uint)Marshal.SizeOf(typeof(SystemCodeIntegrityInformation))
+        };
+        uint returnLength;
+        int status = NtQuerySystemInformation(
+            103,
+            ref information,
+            information.Length,
+            out returnLength);
+        if (status != 0)
+        {
+            throw new InvalidOperationException();
+        }
+        return information.CodeIntegrityOptions;
+    }
+}
+'@
   }
-).Count -gt 0
-$pendingReboot = [bool](
-  (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
-  (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
-  $pendingFileRenameRequired
+
+  return [uint32][WvacCodeIntegrityReadback]::Query()
+}
+$codeIntegrityRuntimeReadSucceeded = $null -ne $codeIntegrityOptions
+$codeIntegrityRuntimeEnabled = if ($codeIntegrityRuntimeReadSucceeded) {
+  [bool]($codeIntegrityOptions -band 0x1)
+} else {
+  $null
+}
+$testSigningRuntimeEnabled = if ($codeIntegrityRuntimeReadSucceeded) {
+  [bool]($codeIntegrityOptions -band 0x2)
+} else {
+  $null
+}
+$hvciKmciRuntimeEnabled = if ($codeIntegrityRuntimeReadSucceeded) {
+  [bool]($codeIntegrityOptions -band 0x400)
+} else {
+  $null
+}
+$hvciKmciAuditModeEnabled = if ($codeIntegrityRuntimeReadSucceeded) {
+  [bool]($codeIntegrityOptions -band 0x800)
+} else {
+  $null
+}
+$hvciKmciStrictModeEnabled = if ($codeIntegrityRuntimeReadSucceeded) {
+  [bool]($codeIntegrityOptions -band 0x1000)
+} else {
+  $null
+}
+
+$bcdLines = @(& $bcdedit '/enum' '{current}' 2>&1)
+$bcdExitCode = $LASTEXITCODE
+$bcdText = $bcdLines -join [Environment]::NewLine
+$bcdReadSucceeded = [bool](
+  $bcdExitCode -eq 0 -and $bcdText -match '(?im)\{current\}'
 )
+$bcdTestSigningConfigured = if ($bcdReadSucceeded) {
+  Get-BcdBoolean -Text $bcdText -Name 'testsigning'
+} else {
+  $null
+}
+$bcdNoIntegrityChecksConfigured = if ($bcdReadSucceeded) {
+  Get-BcdBoolean -Text $bcdText -Name 'nointegritychecks'
+} else {
+  $null
+}
+
+$sessionManager = Get-NullableCheck {
+  Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction Stop
+}
+$pendingFileRenameReadSucceeded = $null -ne $sessionManager
+$pendingFileRenameEntries = @(
+  if ($pendingFileRenameReadSucceeded) {
+    $property = $sessionManager.PSObject.Properties['PendingFileRenameOperations']
+    if ($null -ne $property) {
+      $property.Value | Where-Object {
+        -not [string]::IsNullOrWhiteSpace([string]$_)
+      }
+    }
+  }
+)
+$pendingFileRenameCount = if ($pendingFileRenameReadSucceeded) {
+  $pendingFileRenameEntries.Count
+} else {
+  $null
+}
+$pendingFileRenameMentionsTarget = if ($pendingFileRenameReadSucceeded) {
+  [bool](@(
+    $pendingFileRenameEntries | Where-Object {
+      [string]$_ -match '(?i)wvac|virtualaudiocable|windows-virtual-audio-cable'
+    }
+  ).Count -gt 0)
+} else {
+  $null
+}
+$cbsPendingReboot = Get-NullableCheck {
+  [bool](Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending' -ErrorAction Stop)
+}
+$cbsPendingRebootReadSucceeded = $null -ne $cbsPendingReboot
+$windowsUpdatePendingReboot = Get-NullableCheck {
+  [bool](Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired' -ErrorAction Stop)
+}
+$windowsUpdatePendingRebootReadSucceeded = $null -ne $windowsUpdatePendingReboot
+$pendingRebootReadSucceeded = [bool](
+  $cbsPendingRebootReadSucceeded -and
+  $windowsUpdatePendingRebootReadSucceeded -and
+  $pendingFileRenameReadSucceeded
+)
+$pendingReboot = if ($pendingRebootReadSucceeded) {
+  [bool](
+    $cbsPendingReboot -or
+    $windowsUpdatePendingReboot -or
+    $pendingFileRenameCount -gt 0
+  )
+} else {
+  $null
+}
 
 $packageFiles = @(
   (Join-Path $packageRoot 'VirtualAudioCable.inf'),
@@ -123,14 +405,47 @@ $targetDriverPackageCount = Get-NullableCheck {
   }).Count
 }
 
+$targetServiceCount = Get-NullableCheck {
+  return @(Get-CimInstance -ClassName Win32_SystemDriver -Filter "Name='wvac'" -ErrorAction Stop).Count
+}
+$targetServiceKeyPresent = Get-NullableCheck {
+  return [bool](Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\wvac' -PathType Container -ErrorAction Stop)
+}
+$targetDriverStoreFolderCount = Get-NullableCheck {
+  return @(Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository') -Directory -Filter 'virtualaudiocable.inf_*' -ErrorAction Stop).Count
+}
+$targetLegacyDriverBinaryPresent = Get-NullableCheck {
+  return [bool](Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\drivers\wvac.sys') -PathType Leaf -ErrorAction Stop)
+}
+$targetCertificateSelectorKnown = $false
+$targetCertificateCount = $null
+$targetCertificatePrivateKeyCount = $null
+
 $devgenReady = Test-PinnedTool -LiteralPath $devgen -ExpectedSha256 'AD37B38853566B750BF4B6CB21EEFE771E567E6CDB9C7A79C716A0E64BD23170'
 $inf2catReady = Test-PinnedTool -LiteralPath $inf2cat -ExpectedSha256 'B594728D38B271979367ABC8060A971B8E42422738009BE126710B1F5DD0FCBC'
 $signtoolReady = Test-PinnedTool -LiteralPath $signtool -ExpectedSha256 '010B6A17FD7803E3FC74AF1F2E89BBD2BD225AAB5F3368F4ED7D7EA4A09EB287'
 $pnputilPresent = Test-Path -LiteralPath $pnputil -PathType Leaf
 $toolsReady = $devgenReady -and $inf2catReady -and $signtoolReady -and $pnputilPresent
 $platformReady = $isWindowsHost -and $isX64Process -and $isX64Machine -and $isWindows11Workstation
-$cleanTarget = $targetDeviceCount -eq 0 -and $targetDriverPackageCount -eq 0
-$manualSigningPrechecksPass = $platformReady -and $isAdministrator -and $toolsReady -and $packageMatchesX64Build -and $cleanTarget
+$cleanTarget = [bool](
+  $targetDeviceCount -eq 0 -and
+  $targetDriverPackageCount -eq 0 -and
+  $targetServiceCount -eq 0 -and
+  $targetServiceKeyPresent -eq $false -and
+  $targetDriverStoreFolderCount -eq 0 -and
+  $targetLegacyDriverBinaryPresent -eq $false -and
+  $targetCertificateSelectorKnown -and
+  $targetCertificateCount -eq 0 -and
+  $targetCertificatePrivateKeyCount -eq 0
+)
+$manualSigningPrechecksPass = [bool](
+  $platformReady -and
+  $isAdministrator -and
+  $toolsReady -and
+  $packageMatchesX64Build -and
+  $cleanTarget -and
+  $pendingReboot -eq $false
+)
 
 [ordered]@{
   code = 'WVAC_READINESS_V1'
@@ -145,9 +460,43 @@ $manualSigningPrechecksPass = $platformReady -and $isAdministrator -and $toolsRe
   packageMatchesX64Build = $packageMatchesX64Build
   targetDeviceCount = $targetDeviceCount
   targetDriverPackageCount = $targetDriverPackageCount
+  targetServiceCount = $targetServiceCount
+  targetServiceKeyPresent = $targetServiceKeyPresent
+  targetDriverStoreFolderCount = $targetDriverStoreFolderCount
+  targetLegacyDriverBinaryPresent = $targetLegacyDriverBinaryPresent
+  targetCertificateSelectorKnown = $targetCertificateSelectorKnown
+  targetCertificateCount = $targetCertificateCount
+  targetCertificatePrivateKeyCount = $targetCertificatePrivateKeyCount
+  secureBootReadSucceeded = $secureBootReadSucceeded
   secureBoot = $secureBoot
+  hvciReadSucceeded = $hvciReadSucceeded
+  hvciConfigured = $hvciConfigured
   hvciRunning = $hvciRunning
+  virtualizationBasedSecurityStatus = $virtualizationBasedSecurityStatus
+  kernelCodeIntegrityPolicyStatus = $kernelCodeIntegrityPolicyStatus
+  userModeCodeIntegrityPolicyStatus = $userModeCodeIntegrityPolicyStatus
+  codeIntegrityRuntimeReadSucceeded = $codeIntegrityRuntimeReadSucceeded
+  codeIntegrityRuntimeEnabled = $codeIntegrityRuntimeEnabled
+  testSigningRuntimeEnabled = $testSigningRuntimeEnabled
+  hvciKmciRuntimeEnabled = $hvciKmciRuntimeEnabled
+  hvciKmciAuditModeEnabled = $hvciKmciAuditModeEnabled
+  hvciKmciStrictModeEnabled = $hvciKmciStrictModeEnabled
+  bitLockerReadSucceeded = $bitLockerReadSucceeded
   bitLockerProtection = $bitLockerProtection
+  bitLockerVolumeStatus = $bitLockerVolumeStatus
+  bitLockerLockStatus = $bitLockerLockStatus
+  bitLockerEncryptionPercentage = $bitLockerEncryptionPercentage
+  bcdReadSucceeded = $bcdReadSucceeded
+  bcdTestSigningConfigured = $bcdTestSigningConfigured
+  bcdNoIntegrityChecksConfigured = $bcdNoIntegrityChecksConfigured
+  cbsPendingRebootReadSucceeded = $cbsPendingRebootReadSucceeded
+  cbsPendingReboot = $cbsPendingReboot
+  windowsUpdatePendingRebootReadSucceeded = $windowsUpdatePendingRebootReadSucceeded
+  windowsUpdatePendingReboot = $windowsUpdatePendingReboot
+  pendingFileRenameReadSucceeded = $pendingFileRenameReadSucceeded
+  pendingFileRenameCount = $pendingFileRenameCount
+  pendingFileRenameMentionsTarget = $pendingFileRenameMentionsTarget
+  pendingRebootReadSucceeded = $pendingRebootReadSucceeded
   pendingReboot = $pendingReboot
   manualSigningPrechecksPass = $manualSigningPrechecksPass
   installReadinessAsserted = $false

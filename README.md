@@ -64,9 +64,9 @@ Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で
 
 ### 実機PoC直前のread-only確認
 
-`tools/Get-WvacV1Readiness.ps1`は、固定WDK／SDK toolとx64 build packageのhash、対象device／driver packageの件数、Secure Boot、HVCI、BitLocker、再起動待ちを読み取ります。出力は真偽値・件数・固定statusだけで、device instance IDやaudio endpoint IDを出しません。TESTSIGNING、signed package、certificate、catalog membershipを検証しないため、install可能とは判定しません。
+`tools/Get-WvacV1Readiness.ps1`は、固定WDK／SDK toolとx64 build packageのhash、対象device／driver package／service／固定file residueの件数、Secure Boot、BitLocker、current-loader BCD、Device Guard、runtime Code Integrity、再起動待ちを読み取ります。出力はnullableな真偽値・件数・固定statusだけで、device instance ID、audio endpoint ID、BCD全文、registry値、pathを出しません。管理者権限がないqueryは`false`と誤認せず、read-succeeded fieldと`null`で未確定を示します。
 
-このscriptは署名、certificate store、driver store、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioを変更しません。test signingと対象限定install／rollbackは自動installerにせず、本人承認後に各readbackを確認しながら実行します。
+過去run-owned certificateの一意selectorは正本化されていないため、certificate residueは`targetCertificateSelectorKnown=false`、件数は`null`のままにし、0件とは断定しません。既定audioは通常ユーザーcontextの`defaults-digest`と`probe`で別途匿名比較します。このscriptは署名、certificate store、driver store、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioを変更せず、`installReadinessAsserted=false`を維持します。test signingと対象限定install／rollbackは自動installerにせず、本人承認後に各readbackを確認しながら実行します。
 
 ### x64実音声ハーネス
 

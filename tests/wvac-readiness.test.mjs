@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
-const source = await readFile(
+const execFileAsync = promisify(execFile);
+const projectRoot = fileURLToPath(new URL("../", import.meta.url));
+const scriptPath = fileURLToPath(
   new URL("../tools/Get-WvacV1Readiness.ps1", import.meta.url),
-  "utf8",
 );
+const source = await readFile(scriptPath, "utf8");
 
 test("readiness uses exact pinned tools and fixed target identity", () => {
   assert.match(source, /Microsoft\.Windows\.WDK\.x64\.10\.0\.26100\.6584/);
@@ -29,16 +35,28 @@ test("readiness is read-only and does not expose opaque identities", () => {
   const forbidden = [
     /New-SelfSignedCertificate/i,
     /Import-Certificate/i,
+    /Export-(?:Certificate|PfxCertificate)/i,
     /Remove-Item/i,
     /Copy-Item/i,
     /New-Item/i,
     /Set-Item/i,
+    /Set-ItemProperty/i,
     /Set-Content/i,
-    /bcdedit(?:\.exe)?\s+\/set/i,
+    /Set-CimInstance|Invoke-CimMethod/i,
+    /New-Service|Set-Service|Start-Service|Stop-Service|Restart-Service/i,
+    /Set-SecureBootUEFI/i,
+    /Enable-BitLocker|Disable-BitLocker|Suspend-BitLocker|Resume-BitLocker/i,
+    /Add-BitLockerKeyProtector|Remove-BitLockerKeyProtector/i,
+    /['"]\/(?:set|deletevalue|copy|create|delete|default|displayorder|timeout|bootsequence)['"]/i,
     /manage-bde(?:\.exe)?\s+-(?:protectors|off|on)/i,
     /pnputil(?:\.exe)?\s+\/(?:add|delete|remove)/i,
+    /Enable-PnpDevice|Disable-PnpDevice/i,
     /devgen(?:\.exe)?\s+\/add/i,
+    /signtool(?:\.exe)?['"]?\s+sign/i,
+    /certutil(?:\.exe)?['"]?\s+-(?:addstore|delstore|importpfx)/i,
+    /reg(?:\.exe)?['"]?\s+(?:add|delete)/i,
     /Restart-Computer|shutdown(?:\.exe)?/i,
+    /PolicyConfig|Set-AudioDevice/i,
     /InstanceId|EndpointId|PublishedName|DriverVersion/i,
     /Get-WindowsDriver|Get-AuthenticodeSignature/i,
   ];
@@ -47,6 +65,9 @@ test("readiness is read-only and does not expose opaque identities", () => {
   }
   assert.match(source, /mutatesSystem\s*=\s*\$false/);
   assert.match(source, /ConvertTo-Json -Compress/);
+  assert.match(source, /\$WarningPreference\s*=\s*'SilentlyContinue'/);
+  assert.match(source, /\$InformationPreference\s*=\s*'SilentlyContinue'/);
+  assert.match(source, /\$ProgressPreference\s*=\s*'SilentlyContinue'/);
 });
 
 test("readiness distinguishes unknown security state from false", () => {
@@ -57,11 +78,154 @@ test("readiness distinguishes unknown security state from false", () => {
   assert.match(source, /ProductType/);
   assert.match(source, /processor\.Architecture\s+-eq\s+9/);
   assert.match(source, /processor\.AddressWidth\s+-eq\s+64/);
-  assert.match(source, /Get-ItemPropertyValue[\s\S]+?-Name PendingFileRenameOperations/);
+  assert.match(source, /Get-ItemProperty[\s\S]+?PSObject\.Properties\['PendingFileRenameOperations'\]/);
   assert.match(source, /IsNullOrWhiteSpace/);
-  assert.match(source, /pendingFileRenameRequired/);
-  assert.doesNotMatch(source, /\$null\s+-ne\s+\(Get-ItemProperty[^\n]+PendingFileRenameOperations/);
-  assert.doesNotMatch(source, /bcdedit/);
+  assert.match(source, /pendingFileRenameEntries/);
+  assert.match(source, /pendingFileRenameCount/);
+  assert.match(source, /pendingFileRenameReadSucceeded/);
+  assert.match(source, /pendingRebootReadSucceeded/);
+  assert.doesNotMatch(source, /Get-ItemPropertyValue|ErrorAction SilentlyContinue/);
   assert.doesNotMatch(source, /readyForInstall|testSigningBooted/);
   assert.match(source, /installReadinessAsserted\s*=\s*\$false/);
 });
+
+test("readiness uses exact bounded security and residue readbacks", () => {
+  assert.equal((source.match(/&\s*\$bcdedit/g) ?? []).length, 1);
+  assert.match(source, /&\s*\$bcdedit\s+'\/enum'\s+'\{current\}'/);
+  assert.match(source, /Get-BcdBoolean -Text \$bcdText -Name 'testsigning'/);
+  assert.match(source, /Get-BcdBoolean -Text \$bcdText -Name 'nointegritychecks'/);
+  assert.match(source, /NtQuerySystemInformation\(\s*103,/);
+  assert.match(source, /\$codeIntegrityOptions -band 0x2/);
+  assert.match(source, /\$codeIntegrityOptions -band 0x400/);
+  assert.match(source, /\$codeIntegrityOptions -band 0x800/);
+  assert.match(source, /\$codeIntegrityOptions -band 0x1000/);
+  assert.match(source, /SecurityServicesConfigured/);
+  assert.match(source, /SecurityServicesRunning/);
+  assert.match(source, /CodeIntegrityPolicyEnforcementStatus/);
+  assert.match(source, /PSObject\.Properties\['CodeIntegrityPolicyEnforcementStatus'\]/);
+  assert.match(source, /PSObject\.Properties\['EncryptionPercentage'\]/);
+  assert.doesNotMatch(source, /\[int\]\$deviceGuard\./);
+  assert.doesNotMatch(source, /\[(?:int|string)\]\$bitLockerVolume\./);
+  assert.match(source, /Win32_SystemDriver -Filter "Name='wvac'"/);
+  assert.match(source, /CurrentControlSet\\Services\\wvac/);
+  assert.match(source, /virtualaudiocable\.inf_\*/);
+  assert.match(source, /System32\\drivers\\wvac\.sys/);
+  assert.match(source, /targetCertificateSelectorKnown\s*=\s*\$false/);
+  assert.match(source, /targetCertificateCount\s*=\s*\$null/);
+  assert.match(source, /targetCertificatePrivateKeyCount\s*=\s*\$null/);
+  assert.match(source, /\$targetServiceCount -eq 0/);
+  assert.match(source, /\$targetServiceKeyPresent -eq \$false/);
+  assert.match(source, /\$targetDriverStoreFolderCount -eq 0/);
+  assert.match(source, /\$targetLegacyDriverBinaryPresent -eq \$false/);
+  assert.match(source, /\$pendingReboot -eq \$false/);
+});
+
+test(
+  "readiness emits one fixed privacy-safe JSON object without requiring elevation",
+  { skip: process.platform !== "win32" },
+  async () => {
+    const childEnv = { ...process.env };
+    delete childEnv.PSModulePath;
+    const powershell = join(
+      process.env.SystemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    );
+    const { stdout, stderr } = await execFileAsync(
+      powershell,
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptPath,
+      ],
+      {
+        cwd: projectRoot,
+        encoding: "utf8",
+        maxBuffer: 256 * 1024,
+        windowsHide: true,
+        env: childEnv,
+      },
+    );
+
+    assert.equal(stderr.trim(), "");
+    const lines = stdout.trim().split(/\r?\n/u);
+    assert.equal(lines.length, 1);
+    const report = JSON.parse(lines[0]);
+    assert.deepEqual(Object.keys(report), [
+      "code",
+      "platformReady",
+      "administrator",
+      "devgenReady",
+      "inf2catReady",
+      "signtoolReady",
+      "pnputilPresent",
+      "toolsReady",
+      "packagePresent",
+      "packageMatchesX64Build",
+      "targetDeviceCount",
+      "targetDriverPackageCount",
+      "targetServiceCount",
+      "targetServiceKeyPresent",
+      "targetDriverStoreFolderCount",
+      "targetLegacyDriverBinaryPresent",
+      "targetCertificateSelectorKnown",
+      "targetCertificateCount",
+      "targetCertificatePrivateKeyCount",
+      "secureBootReadSucceeded",
+      "secureBoot",
+      "hvciReadSucceeded",
+      "hvciConfigured",
+      "hvciRunning",
+      "virtualizationBasedSecurityStatus",
+      "kernelCodeIntegrityPolicyStatus",
+      "userModeCodeIntegrityPolicyStatus",
+      "codeIntegrityRuntimeReadSucceeded",
+      "codeIntegrityRuntimeEnabled",
+      "testSigningRuntimeEnabled",
+      "hvciKmciRuntimeEnabled",
+      "hvciKmciAuditModeEnabled",
+      "hvciKmciStrictModeEnabled",
+      "bitLockerReadSucceeded",
+      "bitLockerProtection",
+      "bitLockerVolumeStatus",
+      "bitLockerLockStatus",
+      "bitLockerEncryptionPercentage",
+      "bcdReadSucceeded",
+      "bcdTestSigningConfigured",
+      "bcdNoIntegrityChecksConfigured",
+      "cbsPendingRebootReadSucceeded",
+      "cbsPendingReboot",
+      "windowsUpdatePendingRebootReadSucceeded",
+      "windowsUpdatePendingReboot",
+      "pendingFileRenameReadSucceeded",
+      "pendingFileRenameCount",
+      "pendingFileRenameMentionsTarget",
+      "pendingRebootReadSucceeded",
+      "pendingReboot",
+      "manualSigningPrechecksPass",
+      "installReadinessAsserted",
+      "mutatesSystem",
+    ]);
+    for (const value of Object.values(report)) {
+      assert.equal(
+        value === null || ["boolean", "number", "string"].includes(typeof value),
+        true,
+      );
+    }
+    assert.equal(report.targetCertificateSelectorKnown, false);
+    assert.equal(report.targetCertificateCount, null);
+    assert.equal(report.targetCertificatePrivateKeyCount, null);
+    assert.equal(report.installReadinessAsserted, false);
+    assert.equal(report.mutatesSystem, false);
+    assert.doesNotMatch(
+      JSON.stringify(report),
+      /(?:[A-Za-z]:\\|Root\\|SWD\\|<PnpUtil|PnpUtil>|InstanceId|EndpointId|Subject|Issuer|Thumbprint)/i,
+    );
+  },
+);
