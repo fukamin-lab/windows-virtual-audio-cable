@@ -302,6 +302,43 @@ test("operating rules preserve autonomous read-only work and the owner boundary"
   assert.doesNotMatch(projectSeed, /Meeting\s*Copilot/iu);
 });
 
+test("meaningful clean checkpoints rotate the sole parent task recursively", async () => {
+  const [projectRules, projectSeed] = await Promise.all([
+    readFile(new URL("../AGENTS.md", import.meta.url), "utf8"),
+    readFile(new URL("../PROJECT_SEED.md", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(projectRules, /# 節目task rotation/u);
+  assert.match(projectRules, /次の親taskへのrotationを必須とする/u);
+  assert.match(projectRules, /実装、targeted test、必要なfull suite、独立review、blocking finding解消/u);
+  assert.match(projectRules, /local／remote HEAD一致、worktree clean/u);
+  assert.match(projectRules, /前回handoff以降に自動context compressionが2回以上発生した場合、次のclean checkpointで必ずrotationする/u);
+  assert.match(projectRules, /`BitLocker -> Secure Boot -> TESTSIGNING -> reboot -> certificate -> driver install -> test -> rollback -> security restoration`/u);
+  assert.match(projectRules, /outgoing親はexisting handoff skillを使い/u);
+  assert.match(projectRules, /canonical repository／visibility、branch、local HEAD、remote HEAD、handoff commit SHA、clean／dirty/u);
+  assert.match(projectRules, /relevant secondary repository SHA、nested repository／submodule/u);
+  assert.match(projectRules, /current phase／slice／blocker、次のacceptance gate、完成条件、未証明事項/u);
+  assert.match(projectRules, /pending reboot／cleanup、target device／endpoint／package／service residue/u);
+  assert.match(projectRules, /test、対象SHA、環境、build／review／live結果、evidence有効範囲と再実行条件/u);
+  assert.match(projectRules, /次に読むfile、read-only確認、edit範囲、test、Owner承認境界、停止条件/u);
+  assert.match(projectRules, /outgoing親は新task作成後にwriterを放棄し、以後edit／commit／push／system変更を行わない/u);
+  assert.match(projectRules, /`git fetch`または同等のlive remote read-back/u);
+  assert.match(projectRules, /同じGoalと同じ親modelを継続/u);
+  assert.match(projectRules, /task変更だけを理由にmodel品質を下げず/u);
+  assert.match(projectRules, /clean checkpointへ到達できず、安全な代替継続もない場合だけ`EMERGENCY_HANDOFF`を許す/u);
+  assert.match(projectRules, /staged／unstaged／untracked path/u);
+  assert.match(projectRules, /active system状態とrollback必要性、unpushed commit、local-only assetと安全な参照方法/u);
+  assert.match(projectRules, /このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。/u);
+
+  assert.match(projectSeed, /意味のある受入単位完了、material blocker／phase変更/u);
+  assert.match(projectSeed, /前回handoff後の自動context compressionが2回以上なら次のclean checkpointで必ず交代/u);
+  assert.match(projectSeed, /dirty／unreviewed／unpushed状態またはactiveなsystem mutation／rollback/u);
+  assert.match(projectSeed, /incomingはlive remoteとprivacy-safe実機baselineをread-only照合後だけ唯一のwriter/u);
+  assert.match(projectSeed, /同じGoalと同じ親modelを継続/u);
+  assert.match(projectSeed, /task変更だけを理由にmodel品質を下げない/u);
+  assert.match(projectSeed, /rotationはstanding-authorized/u);
+});
+
 test("kernel wrapper and native test share the portable C++ core", async () => {
   const core = await readFile(
     new URL("../shared/CableRingCore.h", import.meta.url),
