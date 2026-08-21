@@ -69,10 +69,19 @@ $bitLockerProtection = Get-NullableCheck {
   return [string]$volume.ProtectionStatus
 }
 
+$pendingFileRenameOperations = @(
+  Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' `
+    -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
+)
+$pendingFileRenameRequired = @(
+  $pendingFileRenameOperations | Where-Object {
+    -not [string]::IsNullOrWhiteSpace([string]$_)
+  }
+).Count -gt 0
 $pendingReboot = [bool](
   (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
   (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
-  ($null -ne (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue))
+  $pendingFileRenameRequired
 )
 
 $packageFiles = @(
@@ -84,9 +93,9 @@ $packagePresent = @($packageFiles | Where-Object { Test-Path -LiteralPath $_ -Pa
 $packageMatchesX64Build = $false
 if ($packagePresent) {
   $expectedPackageHashes = [ordered]@{
-    'VirtualAudioCable.inf' = 'CB2E0C6D79B4DBC2AED4ADCEA56697007C4FE2961B08C5454642C56788565DAC'
-    'wvac.sys' = '8A00BDB4AF6D868D98F3C72DB82C0DF86215B985A739196DEFE279B23B35F7FF'
-    'wvac.cat' = '8DB05E44F305EEC3216920A73D854B9611906F7BCF3631CB10669284BEE99ADC'
+    'VirtualAudioCable.inf' = '731F25E1E30EE649307CB47BB9D0F2051C2CB8A14A35F62BBDBDF377C65D954F'
+    'wvac.sys' = 'EE8CEA668F2B76CE5417739C1EB664F6ECFA26A926AA161E946306BE71C22B2F'
+    'wvac.cat' = 'EAF3CD955B8275F79967E05D7704A876877C7B50EDDA8849F4FC1B3D2825AA5C'
   }
   $packageMatchesX64Build = $true
   foreach ($fileName in $expectedPackageHashes.Keys) {

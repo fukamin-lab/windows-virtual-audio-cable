@@ -16,9 +16,9 @@ test("readiness uses exact pinned tools and fixed target identity", () => {
   assert.match(source, /AD37B38853566B750BF4B6CB21EEFE771E567E6CDB9C7A79C716A0E64BD23170/);
   assert.match(source, /B594728D38B271979367ABC8060A971B8E42422738009BE126710B1F5DD0FCBC/);
   assert.match(source, /010B6A17FD7803E3FC74AF1F2E89BBD2BD225AAB5F3368F4ED7D7EA4A09EB287/);
-  assert.match(source, /CB2E0C6D79B4DBC2AED4ADCEA56697007C4FE2961B08C5454642C56788565DAC/);
-  assert.match(source, /8A00BDB4AF6D868D98F3C72DB82C0DF86215B985A739196DEFE279B23B35F7FF/);
-  assert.match(source, /8DB05E44F305EEC3216920A73D854B9611906F7BCF3631CB10669284BEE99ADC/);
+  assert.match(source, /731F25E1E30EE649307CB47BB9D0F2051C2CB8A14A35F62BBDBDF377C65D954F/);
+  assert.match(source, /EE8CEA668F2B76CE5417739C1EB664F6ECFA26A926AA161E946306BE71C22B2F/);
+  assert.match(source, /EAF3CD955B8275F79967E05D7704A876877C7B50EDDA8849F4FC1B3D2825AA5C/);
   assert.match(source, /Root\\FukaminVirtualAudioCable/);
   assert.match(source, /VirtualAudioCable\.inf/);
   assert.match(source, /wvac\.sys/);
@@ -57,6 +57,10 @@ test("readiness distinguishes unknown security state from false", () => {
   assert.match(source, /ProductType/);
   assert.match(source, /processor\.Architecture\s+-eq\s+9/);
   assert.match(source, /processor\.AddressWidth\s+-eq\s+64/);
+  assert.match(source, /Get-ItemPropertyValue[\s\S]+?-Name PendingFileRenameOperations/);
+  assert.match(source, /IsNullOrWhiteSpace/);
+  assert.match(source, /pendingFileRenameRequired/);
+  assert.doesNotMatch(source, /\$null\s+-ne\s+\(Get-ItemProperty[^\n]+PendingFileRenameOperations/);
   assert.doesNotMatch(source, /bcdedit/);
   assert.doesNotMatch(source, /readyForInstall|testSigningBooted/);
   assert.match(source, /installReadinessAsserted\s*=\s*\$false/);
