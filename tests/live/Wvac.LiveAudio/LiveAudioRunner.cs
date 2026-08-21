@@ -22,15 +22,24 @@ internal static class LiveAudioRunner
         2 * CaptureSession.MaximumQueueMetadataBytes;
 
     public static async Task<LiveAudioReport> RunAsync(EndpointSet endpoints,
-        DefaultEndpointSnapshot defaults, VerifyOptions options, CancellationToken cancellationToken)
+        DefaultEndpointSnapshot defaults, VerifyOptions options, CancellationToken cancellationToken,
+        Func<bool>? endpointAttestationGuard = null)
     {
         var results = new List<object>();
         foreach (var requestedCase in options.Cases)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (endpointAttestationGuard is not null && !endpointAttestationGuard())
+            {
+                return AttestationFailure(options, results);
+            }
             var result = await RunCaseAsync(endpoints, options, requestedCase, cancellationToken)
                 .ConfigureAwait(false);
             results.Add(result.PublicDetails);
+            if (endpointAttestationGuard is not null && !endpointAttestationGuard())
+            {
+                return AttestationFailure(options, results);
+            }
             if (!defaults.IsUnchangedStrict())
             {
                 return new LiveAudioReport(ExitCode.DefaultEndpointChanged, "defaults_changed",
@@ -45,10 +54,27 @@ internal static class LiveAudioRunner
             }
         }
 
+        if (endpointAttestationGuard is not null && !endpointAttestationGuard())
+        {
+            return AttestationFailure(options, results);
+        }
+
         return new LiveAudioReport(ExitCode.Success, "verify_pass",
             new { mode = options.Mode, seconds = options.Seconds,
                 requested_seconds = options.Seconds, streaming = true, cases = results });
     }
+
+    private static LiveAudioReport AttestationFailure(VerifyOptions options,
+        IReadOnlyList<object> results) => new(ExitCode.PrerequisiteFailure,
+        "endpoint_attestation_failure", new
+        {
+            mode = options.Mode,
+            seconds = options.Seconds,
+            requested_seconds = options.Seconds,
+            streaming = true,
+            endpoint_attestation_stable = false,
+            cases = results
+        });
 
     private static async Task<LiveAudioReport> RunCaseAsync(EndpointSet endpoints,
         VerifyOptions options, string requestedCase, CancellationToken cancellationToken)

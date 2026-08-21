@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Wvac.LiveAudio;
 
@@ -19,6 +20,7 @@ internal static class Program
             {
                 "selftest" when args.Length == 1 => RunSelfTest(),
                 "probe" when args.Length == 1 => RunProbe(),
+                "probe-attested" when args is [_, "--selector-stdin"] => RunAttestedProbe(),
                 "defaults-digest" when args.Length == 1 => RunDefaultsDigest(),
                 "snapshot-digest" when args.Length == 1 => RunSnapshotDigest(),
                 "verify" => await RunVerifyAsync(args[1..]).ConfigureAwait(false),
@@ -35,11 +37,15 @@ internal static class Program
     private static int RunSelfTest()
     {
         var result = SelfTests.Run();
+        var attestation = EndpointAttestationSelfTests.Run();
+        var details = JsonSerializer.SerializeToNode(result.PublicDetails)?.AsObject() ?? [];
+        details["endpoint_attestation"] = JsonSerializer.SerializeToNode(attestation.PublicDetails);
+        var passed = result.Passed && attestation.Passed;
         return Emit(
-            result.Passed ? ExitCode.Success : ExitCode.SelfTestFailure,
-            result.Passed ? "selftest_pass" : "selftest_failure",
+            passed ? ExitCode.Success : ExitCode.SelfTestFailure,
+            passed ? "selftest_pass" : "selftest_failure",
             false,
-            result.PublicDetails);
+            details);
     }
 
     private static int RunProbe()
@@ -61,7 +67,8 @@ internal static class Program
 
         return Emit(
             endpoints.IsComplete ? ExitCode.Success : ExitCode.PrerequisiteFailure,
-            endpoints.IsComplete ? "probe_pass" : "endpoint_contract_failure",
+            endpoints.IsComplete ? "diagnostic_probe_pass" :
+                "diagnostic_endpoint_contract_failure",
             true,
             new
             {
@@ -99,6 +106,57 @@ internal static class Program
         }
     }
 
+    private static int RunAttestedProbe()
+    {
+        if (!TryReadDigestKey(out var key))
+        {
+            return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
+        }
+
+        try
+        {
+            if (!EndpointAttestationSelectorCodec.TryReadFromStandardInput(
+                    out var selector, out var selectorFailure))
+            {
+                var evaluation = EndpointAttestationEvaluation.Fail(selectorFailure);
+                var outcome = new EndpointAttestationOutcome(evaluation, false,
+                    selectorFailure,
+                    EndpointAttestationEvidence.CreateFailureHmac(selectorFailure, key));
+                return Emit(ExitCode.InvalidArguments, "endpoint_attestation_selector_failure",
+                    false, outcome.PublicDetails);
+            }
+
+            using var defaults = DefaultEndpointSnapshot.TakeStrict();
+            if (!WindowsEndpointAttestationCollector.TryOpen(selector, key, out var lease,
+                    out var failure))
+            {
+                var unchangedAfterFailure = defaults.IsUnchangedStrict();
+                return Emit(
+                    unchangedAfterFailure ? ExitCode.PrerequisiteFailure :
+                        ExitCode.DefaultEndpointChanged,
+                    unchangedAfterFailure ? "endpoint_attestation_failure" : "defaults_changed",
+                    unchangedAfterFailure, failure.PublicDetails);
+            }
+            using (lease)
+            {
+                var stable = lease.Revalidate();
+                var unchanged = defaults.IsUnchangedStrict();
+                if (!unchanged)
+                {
+                    return Emit(ExitCode.DefaultEndpointChanged, "defaults_changed", false,
+                        lease.Outcome.PublicDetails);
+                }
+                return Emit(stable ? ExitCode.Success : ExitCode.PrerequisiteFailure,
+                    stable ? "attestation_probe_pass" : "endpoint_attestation_failure",
+                    true, lease.Outcome.PublicDetails);
+            }
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
     private static int RunSnapshotDigest()
     {
         if (!TryReadDigestKey(out var key))
@@ -124,6 +182,79 @@ internal static class Program
                 audioInventoryDigest = inventoryDigest,
                 counts = inventory.PublicCounts
             });
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static async Task<int> RunAttestedVerifyCoreAsync(VerifyOptions options,
+        CancellationToken cancellationToken)
+    {
+        if (!TryReadDigestKey(out var key))
+        {
+            return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
+        }
+
+        try
+        {
+            if (!EndpointAttestationSelectorCodec.TryReadFromStandardInput(
+                    out var selector, out var selectorFailure))
+            {
+                var evaluation = EndpointAttestationEvaluation.Fail(selectorFailure);
+                var outcome = new EndpointAttestationOutcome(evaluation, false,
+                    selectorFailure,
+                    EndpointAttestationEvidence.CreateFailureHmac(selectorFailure, key));
+                return Emit(ExitCode.InvalidArguments, "endpoint_attestation_selector_failure",
+                    false, outcome.PublicDetails);
+            }
+
+            using var defaults = DefaultEndpointSnapshot.TakeStrict();
+            if (!WindowsEndpointAttestationCollector.TryOpen(selector, key, out var lease,
+                    out var failure))
+            {
+                var unchangedAfterFailure = defaults.IsUnchangedStrict();
+                return Emit(
+                    unchangedAfterFailure ? ExitCode.PrerequisiteFailure :
+                        ExitCode.DefaultEndpointChanged,
+                    unchangedAfterFailure ? "endpoint_attestation_failure" : "defaults_changed",
+                    unchangedAfterFailure, failure.PublicDetails);
+            }
+            using (lease)
+            {
+                LiveAudioReport report;
+                try
+                {
+                    report = await LiveAudioRunner.RunAsync(lease.Endpoints, defaults, options,
+                        cancellationToken, lease.Revalidate).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    var identityStable = lease.Revalidate();
+                    var defaultsUnchanged = defaults.IsUnchangedStrict();
+                    if (!defaultsUnchanged)
+                    {
+                        return Emit(ExitCode.DefaultEndpointChanged, "defaults_changed", false,
+                            lease.Outcome.PublicDetails);
+                    }
+                    return Emit(ExitCode.RuntimeFailure,
+                        identityStable ? "cancelled" : "endpoint_attestation_failure", true,
+                        lease.Outcome.PublicDetails);
+                }
+
+                var unchanged = defaults.IsUnchangedStrict();
+                var details = new
+                {
+                    endpoint_attestation = lease.Outcome.PublicDetails,
+                    audio = report.PublicDetails
+                };
+                if (!unchanged)
+                {
+                    return Emit(ExitCode.DefaultEndpointChanged, "defaults_changed", false, details);
+                }
+                return Emit(report.ExitCode, report.Status, true, details);
+            }
         }
         finally
         {
@@ -176,6 +307,12 @@ internal static class Program
 
         try
         {
+            if (options.SelectorFromStdin)
+            {
+                return await RunAttestedVerifyCoreAsync(options, cancellation.Token)
+                    .ConfigureAwait(false);
+            }
+
             using var defaults = DefaultEndpointSnapshot.TakeStrict();
             using var endpoints = EndpointSet.FindAndValidate();
             if (!endpoints.IsComplete)
@@ -205,7 +342,9 @@ internal static class Program
                     report.PublicDetails);
             }
 
-            return Emit(report.ExitCode, report.Status, true, report.PublicDetails);
+            return Emit(report.ExitCode,
+                report.ExitCode == ExitCode.Success ? "diagnostic_verify_pass" : report.Status,
+                true, report.PublicDetails);
         }
         finally
         {
@@ -237,7 +376,8 @@ internal static class ExitCode
     public const int RuntimeFailure = 8;
 }
 
-internal sealed record VerifyOptions(string Mode, IReadOnlyList<string> Cases, int Seconds)
+internal sealed record VerifyOptions(string Mode, IReadOnlyList<string> Cases, int Seconds,
+    bool SelectorFromStdin)
 {
     public bool Exclusive => StringComparer.Ordinal.Equals(Mode, "exclusive");
 
@@ -246,11 +386,22 @@ internal sealed record VerifyOptions(string Mode, IReadOnlyList<string> Cases, i
         var mode = "shared";
         var requestedCase = "all";
         var seconds = 10;
+        var selectorFromStdin = false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         for (var index = 0; index < args.Length; index++)
         {
             var name = args[index];
+            if (name == "--selector-stdin")
+            {
+                if (!seen.Add(name))
+                {
+                    options = default!;
+                    return false;
+                }
+                selectorFromStdin = true;
+                continue;
+            }
             if (name is not ("--mode" or "--case" or "--seconds") ||
                 !seen.Add(name) || ++index >= args.Length)
             {
@@ -277,10 +428,16 @@ internal sealed record VerifyOptions(string Mode, IReadOnlyList<string> Cases, i
             }
         }
 
+        if (selectorFromStdin && requestedCase == "all")
+        {
+            options = default!;
+            return false;
+        }
+
         IReadOnlyList<string> cases = requestedCase == "all"
             ? new[] { "a", "b", "simultaneous" }
             : new[] { requestedCase };
-        options = new VerifyOptions(mode, cases, seconds);
+        options = new VerifyOptions(mode, cases, seconds, selectorFromStdin);
         return true;
     }
 }

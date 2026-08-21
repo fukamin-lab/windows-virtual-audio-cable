@@ -84,9 +84,29 @@ test("x64 runbook fixes the exact target, hashes, one attempt, and audio gate", 
   assert.match(runbook, /at least 0\.6 seconds/u);
 });
 
+test("runbook fixes stdin-only endpoint attestation and its private receipt boundary", () => {
+  assert.match(runbook, /exactly four string fields.*WVAC_ENDPOINT_ATTESTATION_SELECTOR_V1/isu);
+  for (const field of ["runId", "deviceInstanceId", "publishedInf"]) {
+    assert.match(runbook, new RegExp(`\\b${field}\\b`, "u"));
+  }
+  assert.match(runbook, /maximum-2-KiB stdin stream/iu);
+  assert.match(runbook, /never through argv, an additional environment variable, stdout or a repository file/iu);
+  assert.match(runbook, /diagnostic_probe_pass/u);
+  assert.match(runbook, /diagnostic_verify_pass/u);
+  assert.match(runbook, /probe-attested --selector-stdin/u);
+  assert.match(runbook, /DriverInfPath == publishedInf.*does not prove installed package bytes/isu);
+  assert.match(runbook, /Name GUID literals are not runtime-readable/iu);
+  assert.match(runbook, /Name-GUID association is therefore indirect only.*compiled reference\/flow\/connected-subtype\/friendly-name contract/isu);
+  assert.match(runbook, /attestor alone cannot prove a Name GUID literal/iu);
+  assert.match(runbook, /protected private install receipt.*reviewed source commit\/tree.*exact INF\/SYS\/CAT and installed-INF hashes/isu);
+  assert.match(runbook, /two HMAC values to be byte-exact identical.*post-install attestation baseline/isu);
+  assert.match(runbook, /every one of the 18 verify processes.*byte-exact identical.*two-probe post-install baseline HMAC/isu);
+  assert.match(runbook, /even if that individual process reported `attested=true`.*do not retry/isu);
+});
+
 test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order", () => {
   const verifyCommands = [...runbook.matchAll(
-    /^dotnet run --project tests\/live\/Wvac\.LiveAudio\/Wvac\.LiveAudio\.csproj -c Release --no-build -- verify --mode (shared|exclusive) --case (a|b|simultaneous) --seconds (10|300|1800)$/gmu,
+    /^Get-Content -Raw -LiteralPath \$selectorPath \| dotnet run --project tests\/live\/Wvac\.LiveAudio\/Wvac\.LiveAudio\.csproj -c Release --no-build -- verify --selector-stdin --mode (shared|exclusive) --case (a|b|simultaneous) --seconds (10|300|1800)$/gmu,
   )].map((match) => [match[1], match[2], Number(match[3])]);
   assert.deepEqual(verifyCommands, [
     ["shared", "a", 10],
@@ -109,7 +129,8 @@ test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order
     ["exclusive", "simultaneous", 1_800],
   ]);
   assert.doesNotMatch(runbook, /^dotnet run[^\n]*--case all/gmu);
-  assert.match(runbook, /`--case all` is forbidden/u);
+  assert.equal((runbook.match(/^Get-Content[^\n]*verify --selector-stdin/gmu) ?? []).length, 18);
+  assert.match(runbook, /`--case all` is rejected/u);
   assert.match(runbook, /short.*10 seconds.*five-minute.*300 seconds.*thirty-minute.*1,800 seconds/isu);
   assert.match(runbook, /six five-minute payloads total 1,800 seconds \(30 minutes\)/u);
   assert.match(runbook, /six thirty-minute payloads total 10,800 seconds \(3 hours\)/u);

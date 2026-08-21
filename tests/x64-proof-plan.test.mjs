@@ -82,24 +82,32 @@ test("fresh proof plan fixes the target, one attempt, acceptance, and exact inve
       flow: "Render",
       name: "Virtual Cable A Playback",
       nameGuid: "9A24C625-D5C9-4D10-83F4-E2DE3D551A92",
+      referenceString: "TopologyCableAPlayback",
+      connectorSubtype: "KSNODETYPE_LINE_CONNECTOR",
     },
     {
       role: "cable-a-recording",
       flow: "Capture",
       name: "Virtual Cable A Recording",
       nameGuid: "1C29D82B-B067-43FF-ABFB-21F5F3C82EBC",
+      referenceString: "TopologyCableARecording",
+      connectorSubtype: "KSNODETYPE_MICROPHONE",
     },
     {
       role: "cable-b-playback",
       flow: "Render",
       name: "Virtual Cable B Playback",
       nameGuid: "7624F483-F403-4CD4-AE56-BEFA5A93DB62",
+      referenceString: "TopologyCableBPlayback",
+      connectorSubtype: "KSNODETYPE_LINE_CONNECTOR",
     },
     {
       role: "cable-b-recording",
       flow: "Capture",
       name: "Virtual Cable B Recording",
       nameGuid: "9086BBBA-6548-4F17-8330-C823FFF00A16",
+      referenceString: "TopologyCableBRecording",
+      connectorSubtype: "KSNODETYPE_MICROPHONE",
     },
   ]);
   assert.equal(plan.acceptance.installAttempts, 1);
@@ -177,9 +185,42 @@ test("fresh proof plan fixes the target, one attempt, acceptance, and exact inve
     new Set(plan.acceptance.trialMatrix.map(({ observerReceiptId }) => observerReceiptId)).size,
     18,
   );
+  assert.deepEqual(plan.acceptance.endpointAttestationContract, {
+    selectorSchema: "WVAC_ENDPOINT_ATTESTATION_SELECTOR_V1",
+    selectorTransport: "stdin-only",
+    selectorMaxBytes: 2_048,
+    selectorFields: ["schema", "runId", "deviceInstanceId", "publishedInf"],
+    probeCommand: "probe-attested --selector-stdin",
+    verifyFlag: "--selector-stdin",
+    publicSchema: "WVAC_ENDPOINT_ATTESTATION_V1",
+    targetEndpointCount: 4,
+    activeTargetEndpointCount: 4,
+    requiredTrueFields: [
+      "attested",
+      "root_contract_matched",
+      "container_binding_matched",
+      "runtime_topology_contract_matched",
+      "policy_format_volume_matched",
+      "identity_stable",
+    ],
+    requiredFailureReason: "none",
+    evidenceHmacAlgorithm: "HMAC-SHA256",
+    evidenceHmacHexLength: 64,
+    postInstallProbeCount: 2,
+    diagnosticOnlyPassStatuses: ["diagnostic_probe_pass", "diagnostic_verify_pass"],
+    driverInfPathIsPackageContentProof: false,
+    nameGuidIsRuntimeReadable: false,
+    externalSourcePackageReceiptBindingRequired: true,
+  });
   assert.deepEqual(plan.acceptance.trialEvidenceContract, {
     evidenceMode: "real-device",
     caseAllAccepted: false,
+    selectorRequired: true,
+    selectorTransport: "stdin-only",
+    endpointAttestationRequired: true,
+    attestationEvidenceHmacStableAcrossAllTrials: true,
+    attestationEvidenceHmacByteExactMatchToPostInstallBaseline: true,
+    protectedSelectorPackageReceiptBindingRequired: true,
     oneVerifyCommandPerTrial: true,
     oneObserverProcessPerTrial: true,
     observerReadyBeforeVerify: true,
@@ -312,6 +353,8 @@ test("fresh proof plan fixes the target, one attempt, acceptance, and exact inve
     sourceTree: true,
     packageSha256: true,
     toolPins: true,
+    protectedInstallSelectorReceipt: true,
+    endpointAttestationEvidenceHmac: true,
     preInstallDefaultDigest: true,
     preInstallAudioInventoryDigest: true,
     preInstallFlowStateCounts: true,
@@ -321,6 +364,16 @@ test("fresh proof plan fixes the target, one attempt, acceptance, and exact inve
   assert.ok(plan.acceptance.requirements.includes("secure-boot-on-protected-baseline"));
   assert.ok(plan.acceptance.requirements.includes("all-eighteen-trials-pass"));
   assert.ok(plan.acceptance.requirements.includes("real-monotonic-duration-proof"));
+  assert.ok(plan.acceptance.requirements.includes("stdin-only-exact-endpoint-attestation"));
+  assert.ok(plan.acceptance.requirements.includes(
+    "post-install-and-all-trial-attestation-hmac-identical",
+  ));
+  assert.ok(plan.acceptance.requirements.includes(
+    "protected-selector-package-source-receipt-binding",
+  ));
+  assert.ok(plan.acceptance.requirements.includes(
+    "runtime-driver-inf-is-not-package-content-or-name-guid-proof",
+  ));
   assert.equal(plan.mutations.length, 6);
   assert.deepEqual(
     plan.mutations.map(({ order }) => order),
@@ -348,6 +401,11 @@ test("fresh proof plan fixes the target, one attempt, acceptance, and exact inve
     plan.mutations.find(({ id }) => id === "ADD_INSTALL_ONE_DRIVER_PACKAGE").inverse,
     /Before final digest comparison/u,
   );
+  const installPackage = plan.mutations.find(
+    ({ id }) => id === "ADD_INSTALL_ONE_DRIVER_PACKAGE",
+  );
+  assert.ok(installPackage.receiptFields.includes("attestationSelectorEnvelopeDigest"));
+  assert.ok(installPackage.receiptFields.includes("postInstallAttestationEvidenceHmac"));
   assert.match(
     plan.mutations.find(({ id }) => id === "CHANGE_SECURE_BOOT_IF_REQUIRED").forward,
     /required protected On baseline.*Off or unknown baseline blocks/u,
@@ -540,10 +598,9 @@ test("once every non-owner prerequisite passes, the exact current security-state
   );
 });
 
-test("the actual repository state remains blocked before attestor, receipt, and final pin work", () => {
+test("the actual repository state keeps the attestor ready but remains blocked on receipt and pins", () => {
   const current = evidence();
   current.sourceAndToolPinsMatch = false;
-  current.endpointAttestorReady = false;
   current.protectedReceiptContractReady = false;
   current.bitLockerProtectionOn = false;
   current.bitLockerProtectionOff = true;
@@ -556,7 +613,6 @@ test("the actual repository state remains blocked before attestor, receipt, and 
       verdict: "BLOCKED",
       reasons: [
         "SOURCE_OR_TOOL_PIN_MISMATCH",
-        "ENDPOINT_ATTESTOR_NOT_READY",
         "PROTECTED_RECEIPT_CONTRACT_NOT_READY",
       ],
     },

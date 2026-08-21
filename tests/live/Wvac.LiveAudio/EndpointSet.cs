@@ -237,6 +237,17 @@ internal sealed class EndpointSet : IDisposable
 
     public MMDevice this[EndpointRole role] => _devices[role];
 
+    internal static EndpointSet FromAttested(Dictionary<EndpointRole, MMDevice> devices)
+    {
+        if (devices.Count != Contract.Count || Contract.Keys.Any(role => !devices.ContainsKey(role)))
+        {
+            throw new ArgumentException("The attested endpoint set must contain every fixed role.",
+                nameof(devices));
+        }
+
+        return new EndpointSet(devices, true, true, true, true, true);
+    }
+
     public static EndpointSet FindAndValidate()
     {
         using var enumerator = new MMDeviceEnumerator();
@@ -448,7 +459,7 @@ internal sealed class EndpointSet : IDisposable
         }
     }
 
-    private static bool SupportsContractFormat(MMDevice device)
+    internal static bool SupportsContractFormat(MMDevice device)
     {
         try
         {
@@ -463,7 +474,7 @@ internal sealed class EndpointSet : IDisposable
         }
     }
 
-    private static bool IsVolumeReady(MMDevice device)
+    internal static bool IsVolumeReady(MMDevice device)
     {
         try
         {
