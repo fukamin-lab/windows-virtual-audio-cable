@@ -15,3 +15,12 @@ marker、identity、location、owning unit、common dirのいずれかが欠落�
 # Project entrypoint
 
 PROJECT_SEED.mdをProject正本として読み、上位のworkspace／company／owning-unit規則と現在の本人指示に従う。このProjectはHOUGAへrouteする。HOUGAの実行・検証契約を読む。 無関係なdirty／untracked資産を変更しない。
+
+# Autonomous operating boundary
+
+- 現在のacceptance gateへ向け、Owner承認不要なread-only調査、source／test／diagnostic／documentation編集、build、review、反証、修正、local commit、許可済みpush、CI確認、次blocker解析を自律継続する。read-back、build/test/review成功、commit、push、進捗報告は停止条件ではない。
+- repository、Git/GitHub、Windows、endpoint、driver、service、registry、certificate store、BCD、Secure Boot、BitLocker、HVCI/KMCI、Core Audio、既定audioの確認は、exact commandがread-onlyと事前確認できる限り、管理者権限が必要でもOwner承認不要とする。raw endpoint ID、machine固有値、secret-bearing logは不要に出力・保存しない。
+- 通常commitと通常pushは、exact private canonical repository `fukamin-lab/windows-virtual-audio-cable`だけへstanding authorizationがある。push前にrepository/branch、staged/unstaged diff、secret、certificate/private key、machine固有情報、raw log、generated binary、signed package、unrelated file、test、worktreeを監査し、push後にremote HEADとCIをread-backする。
+- force push、history rewrite、repository/branch削除、Public化、release/tag/package/Pages公開、third-party共有、移管、新規external remote、secret登録、課金GitHub設定は許可外とする。
+- driver install/uninstall、device作成/削除、certificate/private key作成またはstore変更、registry/service書込み、BCD/TESTSIGNING/`nointegritychecks`、BitLocker、Secure Boot、HVCI、Windows security policy、既定または通常audio device、reboot/shutdown、その他OS/security状態変更は、exact scopeをまとめたOwner承認後だけ行う。承認要求には現在地、理由、exact操作、変更/不変状態、risk、rollback、推奨、代替、承認後の自律継続範囲を含める。
+- exact scope承認後はroutine stepごとに再確認せず完了まで継続する。scope拡大、想定外security状態、rollback不能、通常device影響、新しい再install仮説、未説明riskが判明した場合だけ停止する。

@@ -44,7 +44,7 @@ test("product SysVAD fork removes sample audio generation and capture sinks", as
   for (const file of files) {
     const source = await readFile(file, "utf8");
     assert.doesNotMatch(source, forbidden, file.pathname);
-    assert.doesNotMatch(source, /Meeting\s*Copilot|Zoom|ChatGPT/i, file.pathname);
+    assert.doesNotMatch(source, /ChappyJoin|Meeting\s*Copilot|Zoom|ChatGPT/i, file.pathname);
   }
 });
 
@@ -251,7 +251,7 @@ test("INF publishes four endpoints and prevents them becoming defaults", async (
   assert.match(inf, /NT\$ARCH\$\.10\.0\.\.\.22000/);
   assert.doesNotMatch(
     inf,
-    /PKEY_AudioDevice_Default|PKEY_AudioEndpoint_Default|FX\\|APO|Security\s*,|Meeting\s*Copilot|Zoom|ChatGPT/i,
+    /PKEY_AudioDevice_Default|PKEY_AudioEndpoint_Default|FX\\|APO|Security\s*,|ChappyJoin|Meeting\s*Copilot|Zoom|ChatGPT/i,
   );
 });
 
@@ -268,17 +268,36 @@ test("both WaveRT allocation paths fail closed when DMA mapping fails", async ()
   assert.equal((stream.match(/return STATUS_INSUFFICIENT_RESOURCES;/g) ?? []).length >= 2, true);
 });
 
-test("kernel transport is generic and contains no Meeting Copilot coupling", async () => {
+test("kernel transport is generic and contains no product coupling", async () => {
   const files = [
     new URL("../driver/transport/VirtualCableTransport.h", import.meta.url),
     new URL("../driver/transport/VirtualCableTransport.cpp", import.meta.url),
   ];
   for (const file of files) {
     const source = await readFile(file, "utf8");
-    assert.doesNotMatch(source, /Meeting\s*Copilot/i);
+    assert.doesNotMatch(source, /ChappyJoin|Meeting\s*Copilot/i);
     assert.doesNotMatch(source, /Zoom|ChatGPT/i);
     assert.doesNotMatch(source, /ExAllocatePoolWithTag\s*\(/);
   }
+});
+
+test("operating rules preserve autonomous read-only work and the owner boundary", async () => {
+  const [projectRules, projectSeed] = await Promise.all([
+    readFile(new URL("../AGENTS.md", import.meta.url), "utf8"),
+    readFile(new URL("../PROJECT_SEED.md", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(projectRules, /管理者権限が必要でもOwner承認不要/u);
+  assert.match(projectRules, /read-back、build\/test\/review成功、commit、push、進捗報告は停止条件ではない/u);
+  assert.match(projectRules, /exact private canonical repository `fukamin-lab\/windows-virtual-audio-cable`/u);
+  assert.match(projectRules, /force push、history rewrite、repository\/branch削除、Public化/u);
+  assert.match(projectRules, /driver install\/uninstall、device作成\/削除/u);
+  assert.match(projectRules, /exact scope承認後はroutine stepごとに再確認せず/u);
+
+  assert.match(projectSeed, /Secure Boot、BitLocker、BCD\/TESTSIGNING、HVCI\/KMCI、WVAC残存物、既定audio baseline/u);
+  assert.match(projectSeed, /監査済みprivate canonical push、CI確認、次blocker解析/u);
+  assert.match(projectSeed, /remote HEADとCIをread-back/u);
+  assert.match(projectSeed, /新規external remote、secret登録、証明書取得、課金GitHub設定は含めない/u);
 });
 
 test("kernel wrapper and native test share the portable C++ core", async () => {

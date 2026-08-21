@@ -36,7 +36,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - Microsoft WDK／SDK NuGet 10.0.26100.6584は本人確認後に取得し、3 packageの署名を検証済みである。
 - x64検証端末のtoolchainはVisual Studio Build Tools 17.14.39、MSVC 14.44.35207である。
 - driver install、test signing設定、HVCI設定変更、再起動は、source実装やbuildとは別の外部作用である。
-- 実機PoC直前のProject-local toolはread-only readiness確認だけに限定する。test signing、対象限定install／rollback、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioの変更は自動化せず、本人承認後に各対象をreadbackしながら行う。
+- 実機PoC直前のProject-local toolはread-only readiness確認だけに限定する。Secure Boot、BitLocker、BCD/TESTSIGNING、HVCI/KMCI、WVAC残存物、既定audio baselineを含むread-only確認は、管理者権限が必要でも本人承認なしで実行できる。test signing、対象限定install／rollback、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioの変更は自動化せず、exact scopeをまとめた本人承認後だけ行う。
 - x64検証端末へ.NET 10.0.400 SDKを導入済みで、test-only WASAPIハーネスをbuildできる。
 
 ## Decisions
@@ -52,6 +52,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - `NAudio.Wasapi`／`NAudio.Core` 2.3.0は、locked restoreするx64実音声ハーネスだけの限定依存とする。kernel driver、配布package、Meeting Copilot本体へ入れない。
 - Playback bridge pinはcustom Name GUIDを維持した`KSNODETYPE_LINE_CONNECTOR`とする。`KSNODETYPE_SPEAKER`のendpoint名はWindowsが`Speakers`へ固定する一方、`LINE_CONNECTOR`は既定無効化対象ではない。INFの`EP\0`、`PKEY_AudioEndpoint_Association=KSNODETYPE_ANY`、device software key配下の`MediaCategories`はpinned SysVADおよびMicrosoft仕様と整合するため、次の実機試験前に追加変更を重ねない。
 - 2026-08-21のdriver／PnP hard-pointでは、tools無効・機微情報なしでexact `claude-opus-5`へ限定相談した。source auditと名称非依存診断を先行する勧告を採用し、pinned SysVADと競合するINF推測は不採用とした。最終判断と検証責任はCodex側に置く。
+- 現在のacceptance gateへ向け、Owner承認不要なread-only調査、source／test／build／review、local commit、監査済みprivate canonical push、CI確認、次blocker解析は中間報告で止めず自律継続する。通常pushのstanding authorizationはexact private canonical repository `fukamin-lab/windows-virtual-audio-cable`だけに限定する。
 
 ## Open Questions
 
@@ -100,7 +101,7 @@ HOUGAで、provenance固定→user-mode transport/isolation test→driver source
 
 - private audio、endpoint ID、会議内容をrepositoryや公開logへ保存しない。
 - 削除、移動、既存driverの置換、署名設定変更、driver install/uninstall、再起動は、対象と影響を示した本人承認後だけ行う。
-- push、公開repository作成、release、binary配布、課金、証明書取得は現在の許可に含めない。
+- exact private canonical repository `fukamin-lab/windows-virtual-audio-cable`への監査済み通常pushだけはstanding authorizationに含む。force push、history rewrite、repository/branch削除、Public化、release/tag/package/Pages公開、third-party共有、移管、新規external remote、secret登録、証明書取得、課金GitHub設定は含めない。
 - upstream sourceはexact pin、allowlist、hash、license noticeを必須にし、勝手に最新版へ追随しない。
 
 ## Local endpoint
@@ -119,5 +120,6 @@ HOUGAで、provenance固定→user-mode transport/isolation test→driver source
 ## Gitと納品
 
 - local commit: 論理単位ごとにtestと独立レビュー後に行う。
-- push・公開: 現在の会話で対象と作用が明示された場合だけ行う。
+- push: exact private canonical repositoryへの通常pushは、repository/branch、全diff、secret、certificate/private key、machine固有情報、raw log、generated binary、signed package、unrelated file、test、worktreeを確認後に実行し、remote HEADとCIをread-backする。
+- 公開: repository Public化、release、package、binary配布は別の明示承認なしに行わない。
 - 最終報告: 実在するCable、実機で通った音声方向、通常環境への影響、未確認の署名・配布条件を分ける。
