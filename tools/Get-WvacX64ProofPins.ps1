@@ -209,23 +209,27 @@ function Invoke-VerifiedPinCanonicalizer {
   if (-not [string]::IsNullOrEmpty($ExpectedSha256)) {
     $arguments += ' --expected-pin-set-sha256 ' + $ExpectedSha256.ToLowerInvariant()
   }
-  $startInfo = New-Object Diagnostics.ProcessStartInfo
-  $startInfo.FileName = $NodePath
-  $startInfo.Arguments = $arguments
-  $startInfo.UseShellExecute = $false
-  $startInfo.CreateNoWindow = $true
-  $startInfo.RedirectStandardInput = $true
-  $startInfo.RedirectStandardOutput = $true
-  $startInfo.RedirectStandardError = $true
-  foreach ($name in @($startInfo.EnvironmentVariables.Keys)) {
-    if ([string]$name -like 'NODE_*') {
-      [void]$startInfo.EnvironmentVariables.Remove([string]$name)
-    }
-  }
-
-  $process = New-Object Diagnostics.Process
-  $process.StartInfo = $startInfo
+  $originalInputEncoding = [Console]::InputEncoding
+  $process = $null
   try {
+    # Windows PowerShell 5.1 otherwise prefixes redirected stdin with its UTF-8 BOM.
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+    $startInfo = New-Object Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $NodePath
+    $startInfo.Arguments = $arguments
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardInput = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    foreach ($name in @($startInfo.EnvironmentVariables.Keys)) {
+      if ([string]$name -like 'NODE_*') {
+        [void]$startInfo.EnvironmentVariables.Remove([string]$name)
+      }
+    }
+
+    $process = New-Object Diagnostics.Process
+    $process.StartInfo = $startInfo
     if (-not $process.Start()) {
       throw 'Pin verifier could not start.'
     }
@@ -244,7 +248,14 @@ function Invoke-VerifiedPinCanonicalizer {
     return $trimmed
   }
   finally {
-    $process.Dispose()
+    try {
+      if ($null -ne $process) {
+        $process.Dispose()
+      }
+    }
+    finally {
+      [Console]::InputEncoding = $originalInputEncoding
+    }
   }
 }
 

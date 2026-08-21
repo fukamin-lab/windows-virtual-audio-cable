@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   createVerifiedX64ProofPinSet,
@@ -12,10 +16,9 @@ import {
   X64_VERIFIED_PIN_SET_SCHEMA,
 } from "../src/reference/x64-proof-pins.mjs";
 
-const collectorSource = await readFile(
-  new URL("../tools/Get-WvacX64ProofPins.ps1", import.meta.url),
-  "utf8",
-);
+const collectorUrl = new URL("../tools/Get-WvacX64ProofPins.ps1", import.meta.url);
+const collectorPath = fileURLToPath(collectorUrl);
+const collectorSource = await readFile(collectorUrl, "utf8");
 const verifierSource = await readFile(
   new URL("../tools/Verify-WvacX64ProofPins.mjs", import.meta.url),
   "utf8",
@@ -23,6 +26,10 @@ const verifierSource = await readFile(
 
 function digest(character) {
   return character.repeat(64);
+}
+
+function powershellLiteral(value) {
+  return `'${value.replaceAll("'", "''")}'`;
 }
 
 function components(ids, character = "a") {
@@ -248,6 +255,18 @@ test("collector and verifier source fix the reviewed closures and expose no muta
   assert.match(collectorSource, /registeredInstallRootMatches = \$true/u);
   assert.match(collectorSource, /EnvironmentVariables\.Remove/u);
   assert.match(collectorSource, /\[string\]\$environmentName -like 'NODE_\*'/u);
+  const bomlessInputIndex = collectorSource.indexOf(
+    "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)",
+  );
+  const verifierInputWriteIndex = collectorSource.indexOf(
+    "$process.StandardInput.Write($CaptureJson)",
+  );
+  const inputEncodingRestoreIndex = collectorSource.indexOf(
+    "[Console]::InputEncoding = $originalInputEncoding",
+  );
+  assert.ok(bomlessInputIndex >= 0);
+  assert.ok(verifierInputWriteIndex > bomlessInputIndex);
+  assert.ok(inputEncodingRestoreIndex > verifierInputWriteIndex);
   assert.match(collectorSource, /Invoke-VerifiedPinCanonicalizer/u);
   assert.match(collectorSource, /ExpectedPinSetSha256/u);
   assert.match(collectorSource, /Repository state changed during pin capture\./u);
@@ -284,4 +303,79 @@ test("collector and verifier source fix the reviewed closures and expose no muta
   assert.match(verifierSource, /process\.execPath/u);
   assert.match(verifierSource, /--expected-pin-set-sha256/u);
   assert.doesNotMatch(verifierSource, /node:child_process|spawn|execFile|writeFile/iu);
+});
+
+test("Windows PowerShell sends verifier JSON without a BOM and restores its input encoding", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "wvac-pin-stdin-"));
+  try {
+    const probeVerifierPath = join(temporaryRoot, "probe-verifier.mjs");
+    const missingVerifierPath = join(temporaryRoot, "missing-verifier.mjs");
+    await writeFile(probeVerifierPath, [
+      "const chunks = [];",
+      "for await (const chunk of process.stdin) chunks.push(chunk);",
+      "const input = Buffer.concat(chunks);",
+      "if (input[0] !== 0x7b) process.exitCode = 1;",
+      "else process.stdout.write(`${JSON.stringify({ firstByte: input[0] })}\\n`);",
+    ].join("\n"), "utf8");
+
+    const powershellPath = join(
+      process.env.SystemRoot ?? "C:\\Windows",
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    );
+    const script = [
+      `$collectorPath = ${powershellLiteral(collectorPath)}`,
+      `$nodePath = ${powershellLiteral(process.execPath)}`,
+      `$probeVerifierPath = ${powershellLiteral(probeVerifierPath)}`,
+      `$missingVerifierPath = ${powershellLiteral(missingVerifierPath)}`,
+      "$tokens = $null",
+      "$errors = $null",
+      "$ast = [Management.Automation.Language.Parser]::ParseFile($collectorPath, [ref]$tokens, [ref]$errors)",
+      "if ($errors.Count -ne 0) { throw 'Collector parse failed.' }",
+      "$definition = $ast.Find({ param($candidate) $candidate -is [Management.Automation.Language.FunctionDefinitionAst] -and $candidate.Name -ceq 'Invoke-VerifiedPinCanonicalizer' }, $true)",
+      "if ($null -eq $definition) { throw 'Collector function is missing.' }",
+      "Invoke-Expression $definition.Extent.Text",
+      "$originalEncoding = [Console]::InputEncoding",
+      "try {",
+      "  [Console]::InputEncoding = [Text.UTF8Encoding]::new($true)",
+      "  $before = ([BitConverter]::ToString([Console]::InputEncoding.GetPreamble())).Replace('-', '')",
+      "  $success = Invoke-VerifiedPinCanonicalizer -NodePath $nodePath -VerifierPath $probeVerifierPath -CaptureJson '{\"schema\":\"probe\"}'",
+      "  $afterSuccess = ([BitConverter]::ToString([Console]::InputEncoding.GetPreamble())).Replace('-', '')",
+      "  $failureCaught = $false",
+      "  try {",
+      "    [void](Invoke-VerifiedPinCanonicalizer -NodePath $nodePath -VerifierPath $missingVerifierPath -CaptureJson '{\"schema\":\"probe\"}')",
+      "  } catch {",
+      "    $failureCaught = $true",
+      "  }",
+      "  $afterFailure = ([BitConverter]::ToString([Console]::InputEncoding.GetPreamble())).Replace('-', '')",
+      "  [pscustomobject][ordered]@{ before = $before; afterSuccess = $afterSuccess; afterFailure = $afterFailure; failureCaught = $failureCaught; success = $success } | ConvertTo-Json -Compress",
+      "} finally {",
+      "  [Console]::InputEncoding = $originalEncoding",
+      "}",
+    ].join("\r\n");
+    const encodedCommand = Buffer.from(script, "utf16le").toString("base64");
+    const result = spawnSync(powershellPath, [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      encodedCommand,
+    ], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const probe = JSON.parse(result.stdout.trim());
+    assert.equal(probe.before, "EFBBBF");
+    assert.equal(probe.afterSuccess, probe.before);
+    assert.equal(probe.afterFailure, probe.before);
+    assert.equal(probe.failureCaught, true);
+    assert.equal(JSON.parse(probe.success).firstByte, 0x7b);
+  } finally {
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
 });
