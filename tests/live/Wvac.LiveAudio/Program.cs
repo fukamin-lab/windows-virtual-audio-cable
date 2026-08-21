@@ -20,6 +20,7 @@ internal static class Program
                 "selftest" when args.Length == 1 => RunSelfTest(),
                 "probe" when args.Length == 1 => RunProbe(),
                 "defaults-digest" when args.Length == 1 => RunDefaultsDigest(),
+                "snapshot-digest" when args.Length == 1 => RunSnapshotDigest(),
                 "verify" => await RunVerifyAsync(args[1..]).ConfigureAwait(false),
                 _ => Emit(ExitCode.InvalidArguments, "invalid_arguments", false)
             };
@@ -76,18 +77,7 @@ internal static class Program
 
     private static int RunDefaultsDigest()
     {
-        var keyText = Environment.GetEnvironmentVariable("WVAC_DEFAULT_DIGEST_KEY");
-        if (keyText is null || keyText.Length != 64)
-        {
-            return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
-        }
-
-        byte[] key;
-        try
-        {
-            key = Convert.FromHexString(keyText);
-        }
-        catch (FormatException)
+        if (!TryReadDigestKey(out var key))
         {
             return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
         }
@@ -106,6 +96,66 @@ internal static class Program
         finally
         {
             System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static int RunSnapshotDigest()
+    {
+        if (!TryReadDigestKey(out var key))
+        {
+            return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
+        }
+
+        try
+        {
+            using var defaults = DefaultEndpointSnapshot.TakeStrict();
+            var defaultsDigest = defaults.CreateDigest(key);
+            var inventory = AudioInventorySnapshot.Take();
+            var inventoryDigest = inventory.CreateDigest(key);
+            var unchanged = defaults.IsUnchangedStrict();
+            if (!unchanged)
+            {
+                return Emit(ExitCode.DefaultEndpointChanged, "defaults_changed", false);
+            }
+
+            return Emit(ExitCode.Success, "snapshot_digest", true, new
+            {
+                defaultDigest = defaultsDigest,
+                audioInventoryDigest = inventoryDigest,
+                counts = inventory.PublicCounts
+            });
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static bool TryReadDigestKey(out byte[] key)
+    {
+        var keyText = Environment.GetEnvironmentVariable("WVAC_DEFAULT_DIGEST_KEY");
+        Environment.SetEnvironmentVariable("WVAC_DEFAULT_DIGEST_KEY", null);
+        if (keyText is null || keyText.Length != 64)
+        {
+            key = Array.Empty<byte>();
+            return false;
+        }
+
+        try
+        {
+            key = Convert.FromHexString(keyText);
+            if (key.Length == 32)
+            {
+                return true;
+            }
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+            key = Array.Empty<byte>();
+            return false;
+        }
+        catch (FormatException)
+        {
+            key = Array.Empty<byte>();
+            return false;
         }
     }
 

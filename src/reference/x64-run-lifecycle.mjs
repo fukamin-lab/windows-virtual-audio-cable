@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 export const X64_RUN_LIFECYCLE_SCHEMA_VERSION = 2;
 
-const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const GIT_OBJECT_PATTERN = /^[a-f0-9]{40}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/iu;
 const FLOW_NAMES = Object.freeze(["Render", "Capture"]);

@@ -136,6 +136,49 @@ test("readiness uses exact bounded security and residue readbacks", () => {
   assert.match(source, /targetCertificateSelectorKnown\s*=\s*\$false/);
   assert.match(source, /targetCertificateCount\s*=\s*\$null/);
   assert.match(source, /targetCertificatePrivateKeyCount\s*=\s*\$null/);
+  assert.match(
+    source,
+    /\$storeNames\s*=\s*@\('My', 'Root', 'TrustedPublisher'\)/,
+  );
+  assert.equal(
+    (source.match(/Cert:\\LocalMachine\\/g) ?? []).length,
+    1,
+  );
+  assert.match(
+    source,
+    /\$subjectPattern\s*=\s*'\^CN=WVAC Test ' \+ \$runIdPattern \+ '\$'/,
+  );
+  assert.match(
+    source,
+    /\$friendlyNamePattern\s*=\s*'\^WVAC Test ' \+ \$runIdPattern \+ '\$'/,
+  );
+  assert.match(source, /PSObject\.Properties\['Subject'\]/);
+  assert.match(source, /PSObject\.Properties\['FriendlyName'\]/);
+  assert.match(source, /PSObject\.Properties\['RawData'\]/);
+  assert.match(source, /PSObject\.Properties\['HasPrivateKey'\]/);
+  assert.match(source, /\[Security\.Cryptography\.SHA256\]::Create\(\)/);
+  assert.match(
+    source,
+    /ComputeHash\(\[byte\[\]\]\$rawDataProperty\.Value\)/,
+  );
+  const familySummarySource = source.slice(
+    source.indexOf("function Get-LegacyTestCertificateFamilySummary"),
+    source.indexOf("$isWindowsHost ="),
+  );
+  assert.doesNotMatch(familySummarySource, /SHA256\]::HashData|Get-FileHash/);
+  assert.match(
+    source,
+    /legacyTestCertificateFamilySummary\s*=\s*Get-NullableCheck/,
+  );
+  assert.match(
+    source,
+    /legacyTestCertificateFamilyReadSucceeded\s*=\s*\[bool\]\(\s*\$null -ne \$legacyTestCertificateFamilySummary/,
+  );
+  const cleanTargetSource = source.slice(
+    source.indexOf("$cleanTarget ="),
+    source.indexOf("$manualSigningPrechecksPass ="),
+  );
+  assert.doesNotMatch(cleanTargetSource, /legacyTestCertificate/);
   assert.match(source, /\$targetServiceCount -eq 0/);
   assert.match(source, /\$targetServiceKeyPresent -eq \$false/);
   assert.match(source, /\$targetDriverStoreFolderCount -eq 0/);
@@ -200,6 +243,10 @@ test(
       "targetCertificateSelectorKnown",
       "targetCertificateCount",
       "targetCertificatePrivateKeyCount",
+      "legacyTestCertificateFamilyReadSucceeded",
+      "legacyTestCertificateStoreEntryCount",
+      "legacyTestCertificateUniquePublicCount",
+      "legacyTestCertificatePrivateKeyCount",
       "secureBootReadSucceeded",
       "secureBoot",
       "hvciReadSucceeded",
@@ -248,6 +295,29 @@ test(
     assert.equal(report.targetCertificateSelectorKnown, false);
     assert.equal(report.targetCertificateCount, null);
     assert.equal(report.targetCertificatePrivateKeyCount, null);
+    if (report.legacyTestCertificateFamilyReadSucceeded) {
+      for (const field of [
+        "legacyTestCertificateStoreEntryCount",
+        "legacyTestCertificateUniquePublicCount",
+        "legacyTestCertificatePrivateKeyCount",
+      ]) {
+        assert.equal(Number.isInteger(report[field]) && report[field] >= 0, true);
+      }
+      assert.equal(
+        report.legacyTestCertificateUniquePublicCount <=
+          report.legacyTestCertificateStoreEntryCount,
+        true,
+      );
+      assert.equal(
+        report.legacyTestCertificatePrivateKeyCount <=
+          report.legacyTestCertificateStoreEntryCount,
+        true,
+      );
+    } else {
+      assert.equal(report.legacyTestCertificateStoreEntryCount, null);
+      assert.equal(report.legacyTestCertificateUniquePublicCount, null);
+      assert.equal(report.legacyTestCertificatePrivateKeyCount, null);
+    }
     if (!report.bitLockerRecoveryPasswordProtectorReadSucceeded) {
       assert.equal(report.bitLockerRecoveryPasswordProtectorCount, null);
     }

@@ -66,13 +66,17 @@ Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で
 
 `tools/Get-WvacV1Readiness.ps1`は、固定WDK／SDK toolとx64 build packageのhash、対象device／driver package／service／固定file residueの件数、Secure Boot、BitLocker、current-loader BCD、Device Guard、runtime Code Integrity、再起動待ちを読み取ります。出力はnullableな真偽値・件数・固定statusだけで、device instance ID、audio endpoint ID、BCD全文、registry値、pathを出しません。管理者権限がないqueryは`false`と誤認せず、read-succeeded fieldと`null`で未確定を示します。
 
-過去run-owned certificateの一意selectorは正本化されていないため、certificate residueは`targetCertificateSelectorKnown=false`、件数は`null`のままにし、0件とは断定しません。既定audioは通常ユーザーcontextの`defaults-digest`と`probe`で別途匿名比較します。このscriptは署名、certificate store、driver store、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioを変更せず、`installReadinessAsserted=false`を維持します。test signingと対象限定install／rollbackは自動installerにせず、本人承認後に各readbackを確認しながら実行します。
+旧試験scriptが作った固定family `WVAC Test <RunId>`（`RunId`は小文字UUID v4）については、LocalMachineの`My`、`Root`、`TrustedPublisher`だけをread-onlyで走査します。出力するのはfamily走査全体の成否、3 storeを横断したentry件数、公開DERのSHA-256で重複を除いた件数、private keyを持つentry件数だけです。subject、friendly name、thumbprint、公開DER hash、store pathは出力しません。store query、必要propertyの取得、公開DER hashのいずれかが一部でも失敗した場合は、family走査の成否を`false`、3件数をすべて`null`としてfail-closedにします。
+
+このfamily件数は過去run certificateの一意selectorではありません。0件でもfamily外のcertificateや名称を変更されたcertificateがないとは断定できず、正の件数から削除対象を一意に決めることもできません。そのため、過去run-owned certificateの一意selectorは正本化されていないという境界を維持し、`targetCertificateSelectorKnown=false`、対象件数は`null`のままです。family走査結果をcleanup selector、clean-target判定、署名可否、install-readyの証拠には使いません。既定audioは通常ユーザーcontextの`defaults-digest`と`probe`で別途匿名比較します。このscriptは署名、certificate store、driver store、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioを変更せず、`installReadinessAsserted=false`を維持します。test signingと対象限定install／rollbackは自動installerにせず、本人承認後に各readbackを確認しながら実行します。
 
 ### Fresh x64 run contract
 
 `src/reference/x64-run-lifecycle.mjs`は、将来のfresh x64試験runが使うmanifest、初期journal record、最終復元read-backを決定的に検査するpure contractです。source commit／treeとpackage／tool hash、別々に取得して完全一致した2つの匿名audio／security sample、全security queryのread-succeeded、recovery password protectorの件数とprivate HMAC digest、Ownerによるrecovery materialアクセス確認、導入前後で同一のtarget scopeと0 residueをexact shapeでfail-closedに扱います。count vectorだけでは無関係deviceの入替を検出できないため、既定endpoint digestと全audio inventory digestの一致も最終復元に必須とします。
 
-このreference moduleはOS query、file保存、command生成、承認判定、証明書作成、署名、BitLocker／BCD／PnP変更、install／rollbackを実行せず、入力証拠の取得主体を認証もしません。`phase`、digest、read-succeededを含む入力はtrusted observerから渡される前提であり、moduleの`PASS`は与えられた値どうしの整合だけを示し、2回の独立取得や過去のlifecycle実行を証明しません。`tools/Get-WvacV1Readiness.ps1`の`installReadinessAsserted=false`も変更しません。実際のrun bundle、private hash-chain journal、DPAPI key、mutation entrypoint、crash-resume可能なrestorerは、別の実装・独立review・exact scopeの本人承認が成立するまで未実装です。
+このreference moduleはOS query、file保存、command生成、承認判定、証明書作成、署名、BitLocker／BCD／PnP変更、install／rollbackを実行せず、入力証拠の取得主体を認証もしません。`phase`、digest、read-succeededを含む入力はtrusted observerから渡される前提であり、moduleの`PASS`は与えられた値どうしの整合だけを示し、2回の独立取得や過去のlifecycle実行を証明しません。`tools/Get-WvacV1Readiness.ps1`の`installReadinessAsserted=false`も変更しません。自動run bundle、private hash-chain journal、DPAPI key manager、mutation entrypoint、crash-resume可能なrestorerは未実装です。runbookにあるDPAPI envelopeを含む手順は、独立reviewとexact scopeの本人承認後だけを対象にした手動計画であり、runtime実装や実行権限ではありません。
+
+`src/reference/x64-proof-plan.mjs`は、その手前で一回限りの手動scopeを固定します。固定target／endpoint identity、fresh certificateとdevice leaf、最大1回のdevice作成・package導入、各mutationとexact inverse、shared 10秒／exclusive 300秒のacceptance、禁止する第二仮説をdeterministicに生成します。pre-approval gateは`BLOCKED`または`OWNER_APPROVAL_REQUIRED`しか返さず、`READY`／`PASS`／実行権限を生成しません。現在の非昇格read-backとpending rebootは機械的に`BLOCKED`です。実行順・abort・rollbackは[X64_FRESH_PROOF_RUNBOOK.md](X64_FRESH_PROOF_RUNBOOK.md)に固定し、技術gateと一括Owner承認が揃うまで実行しません。
 
 ### x64実音声ハーネス
 
@@ -84,12 +88,16 @@ Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で
 dotnet restore tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj --locked-mode
 dotnet build tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-restore
 dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- selftest
+# snapshot-digestを実行するprocessにはfresh 64-hex WVAC_DEFAULT_DIGEST_KEYが必要
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- snapshot-digest
 dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- probe
 dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case all --seconds 10
 dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case all --seconds 300
 ```
 
 `selftest`はdeviceを開かず、決定的PCM、alignment、exact hash、相関、gain、SNR、drop／insert、反対信号の回帰係数を検査します。`probe`と`verify`は4つのfriendly nameとflowをexact照合し、48 kHz／16-bit／stereoのshared／exclusive対応、mute解除、volume 99%以上をread-only確認します。不一致時は設定を変更せず停止します。`probe`は併せて全stateを読み、固定済みdevice description／interface nameの完全一致、friendly nameの完全一致だけ、friendly name内の合成一致だけ、のどれで候補になったかを役割別に分離します。さらに名称一致の前に全MMDeviceをRender／Capture × Active／Disabled／NotPresent／Unpluggedで集計するため、他のaudio device状態が変わらないcontrolled windowなら、導入直前と直後の件数差から未知名endpointの公開有無とstateを切り分けられます。実名、endpoint ID、pathは出力しません。
+
+`snapshot-digest`は`WVAC_DEFAULT_DIGEST_KEY`に64桁hexのfresh 32-byte secretを要求します。同じcaptureから、全6 default endpointのHMAC digest、全MMDeviceのflow／state／ID／利用可能な安定identity propertyをcanonical sortしたHMAC digest、`Render`／`Capture` × `Active`／`Disabled`／`NotPresent`／`Unplugged`／`Total`のcount vectorだけを返します。生ID・名称・path・keyは出力せず、開始から終了までのdefault変化、重複ID、unexpected state、query/property failureをfail-closedにします。NotPresent endpointでdevice instanceが既に消えている固定HRESULTだけはunknown identityとしてdigestへ残します。同じsecretを安全に保持した別process 2回の完全一致をstable baselineとし、process内では環境変数を直ちに解除してkey／一時byte列をzeroizeします。
 
 `verify`はCaptureを先に開始し、Playback signalの前後に無音区間を置きます。exclusive modeはaligned PCMの完全一致、shared modeは相関・gain・SNRに加え、10秒windowごとの相関／SNRとlag変動2 frame以内を判定します。payload前後の両Cableが無音へ戻ること、片方向時は反対Cableが無音であること、同時時は反対信号の混入係数が閾値内であることも必須です。ハーネスが保持する音声配列とMemoryStreamは終了時に消去し、endpoint ID、PCM、例外本文、pathを出力・保存しません。loopback capture、既定endpoint setter、音声file、network APIは使いません。
 

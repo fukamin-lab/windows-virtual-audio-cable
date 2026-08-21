@@ -298,6 +298,8 @@ test("operating rules preserve autonomous read-only work and the owner boundary"
   assert.match(projectSeed, /監査済みprivate canonical push、CI確認、次blocker解析/u);
   assert.match(projectSeed, /remote HEADとCIをread-back/u);
   assert.match(projectSeed, /新規external remote、secret登録、証明書取得、課金GitHub設定は含めない/u);
+  assert.match(projectSeed, /ChappyJoinとは別Project・別repository・別license/u);
+  assert.doesNotMatch(projectSeed, /Meeting\s*Copilot/iu);
 });
 
 test("kernel wrapper and native test share the portable C++ core", async () => {

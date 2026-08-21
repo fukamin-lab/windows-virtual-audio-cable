@@ -215,6 +215,14 @@ test("manifest rejects unknown shape, missing fields, dirty source, and stale id
   wrongRun.runId = "OLD-RUN-ID";
   assert.throws(() => createFreshRunManifest(wrongRun), /run id is invalid/u);
 
+  const nonV4Run = manifest();
+  nonV4Run.runId = "e5075e8b-e606-1f56-9c92-1d879cf36910";
+  assert.throws(() => createFreshRunManifest(nonV4Run), /run id is invalid/u);
+
+  const uppercaseV4Run = manifest();
+  uppercaseV4Run.runId = "E5075E8B-E606-4F56-9C92-1D879CF36910";
+  assert.throws(() => createFreshRunManifest(uppercaseV4Run), /run id is invalid/u);
+
   const wrongHash = manifest();
   wrongHash.packageSha256.sys = "not-a-hash";
   assert.throws(() => createFreshRunManifest(wrongHash), /SHA-256/u);

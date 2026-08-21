@@ -75,6 +75,87 @@ function Get-BcdBooleanElement {
   }
 }
 
+function Get-LegacyTestCertificateFamilySummary {
+  $storeNames = @('My', 'Root', 'TrustedPublisher')
+  $runIdPattern = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+  $subjectPattern = '^CN=WVAC Test ' + $runIdPattern + '$'
+  $friendlyNamePattern = '^WVAC Test ' + $runIdPattern + '$'
+  $storeEntryCount = 0
+  $privateKeyCount = 0
+  $uniquePublicDerHashes = @{}
+
+  foreach ($storeName in $storeNames) {
+    $storePath = 'Cert:\LocalMachine\' + $storeName
+    $certificates = @(Get-ChildItem -LiteralPath $storePath -ErrorAction Stop)
+
+    foreach ($certificate in $certificates) {
+      if ($null -eq $certificate) {
+        throw 'Certificate store returned an incomplete entry'
+      }
+
+      $subjectProperty = $certificate.PSObject.Properties['Subject']
+      $friendlyNameProperty = $certificate.PSObject.Properties['FriendlyName']
+      if (
+        $null -eq $subjectProperty -or
+        $null -eq $subjectProperty.Value -or
+        $null -eq $friendlyNameProperty -or
+        $null -eq $friendlyNameProperty.Value
+      ) {
+        throw 'Certificate family identity readback is incomplete'
+      }
+
+      $subjectMatches = [regex]::IsMatch(
+        [string]$subjectProperty.Value,
+        $subjectPattern,
+        [Text.RegularExpressions.RegexOptions]::CultureInvariant
+      )
+      $friendlyNameMatches = [regex]::IsMatch(
+        [string]$friendlyNameProperty.Value,
+        $friendlyNamePattern,
+        [Text.RegularExpressions.RegexOptions]::CultureInvariant
+      )
+      if (-not ($subjectMatches -or $friendlyNameMatches)) {
+        continue
+      }
+
+      $rawDataProperty = $certificate.PSObject.Properties['RawData']
+      $hasPrivateKeyProperty = $certificate.PSObject.Properties['HasPrivateKey']
+      if (
+        $null -eq $rawDataProperty -or
+        $null -eq $rawDataProperty.Value -or
+        @($rawDataProperty.Value).Count -eq 0 -or
+        $null -eq $hasPrivateKeyProperty -or
+        $null -eq $hasPrivateKeyProperty.Value
+      ) {
+        throw 'Certificate family residue readback is incomplete'
+      }
+
+      $sha256 = [Security.Cryptography.SHA256]::Create()
+      try {
+        $publicDerHashBytes = $sha256.ComputeHash([byte[]]$rawDataProperty.Value)
+      } finally {
+        $sha256.Dispose()
+      }
+      if ($null -eq $publicDerHashBytes -or @($publicDerHashBytes).Count -ne 32) {
+        throw 'Certificate public DER hash readback is incomplete'
+      }
+
+      $publicDerHash = [BitConverter]::ToString($publicDerHashBytes).Replace('-', '')
+      $uniquePublicDerHashes[$publicDerHash] = $true
+      $storeEntryCount++
+      if ([bool]$hasPrivateKeyProperty.Value) {
+        $privateKeyCount++
+      }
+    }
+  }
+
+  return [pscustomobject][ordered]@{
+    StoreEntryCount = [int]$storeEntryCount
+    UniquePublicDerCount = [int]$uniquePublicDerHashes.Count
+    PrivateKeyCount = [int]$privateKeyCount
+  }
+}
+
 $isWindowsHost = $env:OS -eq 'Windows_NT'
 $isX64Process = [Environment]::Is64BitProcess
 $os = Get-NullableCheck { Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop }
@@ -489,6 +570,27 @@ $targetLegacyDriverBinaryPresent = Get-NullableCheck {
 $targetCertificateSelectorKnown = $false
 $targetCertificateCount = $null
 $targetCertificatePrivateKeyCount = $null
+$legacyTestCertificateFamilySummary = Get-NullableCheck {
+  Get-LegacyTestCertificateFamilySummary
+}
+$legacyTestCertificateFamilyReadSucceeded = [bool](
+  $null -ne $legacyTestCertificateFamilySummary
+)
+$legacyTestCertificateStoreEntryCount = if ($legacyTestCertificateFamilyReadSucceeded) {
+  [int]$legacyTestCertificateFamilySummary.StoreEntryCount
+} else {
+  $null
+}
+$legacyTestCertificateUniquePublicCount = if ($legacyTestCertificateFamilyReadSucceeded) {
+  [int]$legacyTestCertificateFamilySummary.UniquePublicDerCount
+} else {
+  $null
+}
+$legacyTestCertificatePrivateKeyCount = if ($legacyTestCertificateFamilyReadSucceeded) {
+  [int]$legacyTestCertificateFamilySummary.PrivateKeyCount
+} else {
+  $null
+}
 
 $devgenReady = Test-PinnedTool -LiteralPath $devgen -ExpectedSha256 'AD37B38853566B750BF4B6CB21EEFE771E567E6CDB9C7A79C716A0E64BD23170'
 $inf2catReady = Test-PinnedTool -LiteralPath $inf2cat -ExpectedSha256 'B594728D38B271979367ABC8060A971B8E42422738009BE126710B1F5DD0FCBC'
@@ -536,6 +638,10 @@ $manualSigningPrechecksPass = [bool](
   targetCertificateSelectorKnown = $targetCertificateSelectorKnown
   targetCertificateCount = $targetCertificateCount
   targetCertificatePrivateKeyCount = $targetCertificatePrivateKeyCount
+  legacyTestCertificateFamilyReadSucceeded = $legacyTestCertificateFamilyReadSucceeded
+  legacyTestCertificateStoreEntryCount = $legacyTestCertificateStoreEntryCount
+  legacyTestCertificateUniquePublicCount = $legacyTestCertificateUniquePublicCount
+  legacyTestCertificatePrivateKeyCount = $legacyTestCertificatePrivateKeyCount
   secureBootReadSucceeded = $secureBootReadSucceeded
   secureBoot = $secureBoot
   hvciReadSucceeded = $hvciReadSucceeded

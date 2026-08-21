@@ -4,11 +4,11 @@
 
 ## Idea Summary
 
-Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCableを提供する。各Cableは、再生endpointへ書かれたPCM音声を対応する録音endpointから読み出せる、汎用のローカル音声transportである。Meeting Copilot固有機能はdriverへ入れない。
+Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCableを提供する。各Cableは、再生endpointへ書かれたPCM音声を対応する録音endpointから読み出せる、汎用のローカル音声transportである。ChappyJoin固有機能はdriverへ入れない。
 
 ## Why It Might Matter
 
-ブラウザ会議、音声アシスタント、配信、録音など複数アプリ間の音声を、物理ケーブルや製品固有driverへ依存せず再現可能に接続できる。Meeting Copilot Windows V1では、Zoom→ChatGPTとChatGPT→Zoomを別経路にして自己ループを防ぐ基盤になる。
+ブラウザ会議、音声アシスタント、配信、録音など複数アプリ間の音声を、物理ケーブルや製品固有driverへ依存せず再現可能に接続できる。ChappyJoin Windows V1では、Zoom→ChatGPTとChatGPT→Zoomを別経路にして自己ループを防ぐ基盤になる。
 
 ## Target User
 
@@ -19,7 +19,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 - 既存OSS候補は、2本の独立Cable、現行Windows 11、HVCI、保守可能なsource provenanceを同時に満たす確証がない。
 - 1本のloopbackや共有bufferでは、双方向接続時に自己ループ、混線、ハウリングを起こしやすい。
-- Meeting Copilot本体はGPL-3.0-onlyであり、MS-PLのWindows sample sourceを同じ製品sourceへ混在させられない。
+- ChappyJoin本体はGPL-3.0-onlyであり、MS-PLのWindows sample sourceを同じ製品sourceへ混在させられない。
 
 ## Proposed Solution
 
@@ -47,9 +47,9 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - SysVAD subtree tree: `6fa502f5bfb3de1395a6c9ffe71e322fd9e28926`
 - WIL commit: `3c00e7f1d8cf9930bbb8e5be3ef0df65c84e8928`
 - SysVADは`third_party/sysvad-provenance.json`の27-file allowlistだけをraw Git blobとして保持する。WIL、APO、sideband、SaveData、tone generator、sample endpoint／package fileは取り込まない。
-- Meeting Copilotとは別Project・別repository・別licenseで保守する。
+- ChappyJoinとは別Project・別repository・別licenseで保守する。
 - private evidence保存、公開診断UI、installer高度化は実音声PoCより先に行わない。
-- `NAudio.Wasapi`／`NAudio.Core` 2.3.0は、locked restoreするx64実音声ハーネスだけの限定依存とする。kernel driver、配布package、Meeting Copilot本体へ入れない。
+- `NAudio.Wasapi`／`NAudio.Core` 2.3.0は、locked restoreするx64実音声ハーネスだけの限定依存とする。kernel driver、配布package、ChappyJoin本体へ入れない。
 - Playback bridge pinはcustom Name GUIDを維持した`KSNODETYPE_LINE_CONNECTOR`とする。`KSNODETYPE_SPEAKER`のendpoint名はWindowsが`Speakers`へ固定する一方、`LINE_CONNECTOR`は既定無効化対象ではない。INFの`EP\0`、`PKEY_AudioEndpoint_Association=KSNODETYPE_ANY`、device software key配下の`MediaCategories`はpinned SysVADおよびMicrosoft仕様と整合するため、次の実機試験前に追加変更を重ねない。
 - 2026-08-21のdriver／PnP hard-pointでは、tools無効・機微情報なしでexact `claude-opus-5`へ限定相談した。source auditと名称非依存診断を先行する勧告を採用し、pinned SysVADと競合するINF推測は不採用とした。最終判断と検証責任はCodex側に置く。
 - 現在のacceptance gateへ向け、Owner承認不要なread-only調査、source／test／build／review、local commit、監査済みprivate canonical push、CI確認、次blocker解析は中間報告で止めず自律継続する。通常pushのstanding authorizationはexact private canonical repository `fukamin-lab/windows-virtual-audio-cable`だけに限定する。
@@ -82,7 +82,7 @@ HOUGAで、provenance固定→user-mode transport/isolation test→driver source
 
 - user-mode mockだけ、build成功だけ、endpoint列挙だけ
 - 1本のCableだけ、Cable A/Bが内部状態を共有する実装
-- Meeting Copilot専用名・専用protocolへ密結合したdriver
+- ChappyJoin専用名・専用protocolへ密結合したdriver
 - sourceを伴わないbinary、未確認の署名・HVCI・実音声経路
 
 ## 実行方法
@@ -93,9 +93,9 @@ HOUGAで、provenance固定→user-mode transport/isolation test→driver source
 ## 対象と変更範囲
 
 - 主対象Project: `C:\dev\fukamin\development\windows-virtual-audio-cable`
-- read-only参照可: Meeting Copilotの音声要件、Microsoft公式資料、pinned upstream source
+- read-only参照可: ChappyJoinの音声要件、Microsoft公式資料、pinned upstream source
 - 初期write scope: このProject内のsource、test、docs、license、build metadata
-- 触らないもの: Meeting Copilot本体のruntime、他Project、既定audio設定、registry、driver store、署名設定
+- 触らないもの: ChappyJoin本体のruntime、他Project、既定audio設定、registry、driver store、署名設定
 
 ## 制約
 
@@ -116,6 +116,7 @@ HOUGAで、provenance固定→user-mode transport/isolation test→driver source
 - UI・実機確認: x64 endpoint列挙、録音/再生、双方向連続伝送、HVCI、既定device不変、uninstall復元
 - 現在のbuild証拠: commit `d79c12d`をWindows 11 x64上でWDK／SDK NuGet 10.0.26100.6584、Visual Studio Build Tools 17.14.39、MSVC 14.44.35207を使ってbuildした。Spectre対策有効・warning 0のDebug／Release、AMD64、INF検証、catalog生成、未署名を確認済み。このbuild成功だけをdriver loadや実音声の証拠とは扱わない。
 - 現在の実音声ハーネス証拠: Windows 11 x64／.NET SDK 10.0.400でlocked restore、warning 0 build、pure `selftest`成功を確認した。driver未導入状態では`probe`／`verify`が既定audioを変えずexit 4で停止する。test-signed driverはHVCI有効のままPnP install／startまで成功したが、現行のActiveかつ完全一致名のendpoint契約を満たさず実音声前にrollbackした。visibility診断は名称一致前の全MMDeviceをflow／state別に集計し、固定候補件数も併記する。次回の導入直前・直後は各側のcount vectorが2回連続一致し、window間に他のaudio device変化がないことを確認してから比較し、条件を満たさなければ判定を中止する。endpoint ID・実名・pathを出さずにrender未公開、未知名Active、Disabled／NotPresent／Unpluggedの主要仮説を切り分けるが、count差だけをdriverへの一意な帰属証拠とは扱わない。実endpoint、shared／exclusive伝送、5分連続は未確認として扱う。
+- 現在のx64 fresh proof境界: 既存live harnessへ、同じcaptureから既定6 role、全MMDevice inventory、flow／state count vectorをprivacy-safe HMAC化する`snapshot-digest`を追加した。pure proof planは固定target、最大1回のinstall、各mutationのinverse、10秒shared／300秒exclusive、第二仮説禁止を検査するが、承認やcommand実行は行わない。手動runbookも非承認状態であり、管理者Secure Boot／BitLocker／BCD read-back未完了と1件の非WVAC pending rebootにより現在のgateは`BLOCKED`である。
 
 ## Gitと納品
 

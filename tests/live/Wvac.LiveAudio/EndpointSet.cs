@@ -488,34 +488,71 @@ internal sealed class EndpointSet : IDisposable
 
 internal sealed class DefaultEndpointSnapshot : IDisposable
 {
+    private const int EndpointNotFoundHResult = unchecked((int)0x80070490);
+
     private readonly MMDeviceEnumerator _enumerator;
     private readonly Dictionary<(DataFlow Flow, Role Role), string?> _ids;
+    private readonly bool _strict;
 
     private DefaultEndpointSnapshot(MMDeviceEnumerator enumerator,
-        Dictionary<(DataFlow Flow, Role Role), string?> ids)
+        Dictionary<(DataFlow Flow, Role Role), string?> ids,
+        bool strict)
     {
         _enumerator = enumerator;
         _ids = ids;
+        _strict = strict;
     }
 
     public static DefaultEndpointSnapshot Take()
     {
+        return Take(strict: false);
+    }
+
+    public static DefaultEndpointSnapshot TakeStrict()
+    {
+        return Take(strict: true);
+    }
+
+    private static DefaultEndpointSnapshot Take(bool strict)
+    {
         var enumerator = new MMDeviceEnumerator();
-        var ids = new Dictionary<(DataFlow, Role), string?>();
-        foreach (var flow in new[] { DataFlow.Render, DataFlow.Capture })
+        try
         {
-            foreach (var role in new[] { Role.Console, Role.Multimedia, Role.Communications })
+            var ids = new Dictionary<(DataFlow, Role), string?>();
+            foreach (var flow in new[] { DataFlow.Render, DataFlow.Capture })
             {
-                ids[(flow, role)] = TryGetDefaultId(enumerator, flow, role);
+                foreach (var role in new[] { Role.Console, Role.Multimedia, Role.Communications })
+                {
+                    ids[(flow, role)] = TryGetDefaultId(enumerator, flow, role, strict);
+                }
             }
+            return new DefaultEndpointSnapshot(enumerator, ids, strict);
         }
-        return new DefaultEndpointSnapshot(enumerator, ids);
+        catch
+        {
+            enumerator.Dispose();
+            throw;
+        }
     }
 
     public bool IsUnchanged()
     {
         return _ids.All(pair => StringComparer.Ordinal.Equals(
-            pair.Value, TryGetDefaultId(_enumerator, pair.Key.Flow, pair.Key.Role)));
+            pair.Value, TryGetDefaultId(_enumerator, pair.Key.Flow, pair.Key.Role, _strict)));
+    }
+
+    public bool IsUnchangedStrict()
+    {
+        var unchanged = true;
+        foreach (var pair in _ids)
+        {
+            var current = TryGetDefaultId(_enumerator, pair.Key.Flow, pair.Key.Role, strict: true);
+            if (!StringComparer.Ordinal.Equals(pair.Value, current))
+            {
+                unchanged = false;
+            }
+        }
+        return unchanged;
     }
 
     public string CreateDigest(ReadOnlySpan<byte> key)
@@ -560,14 +597,15 @@ internal sealed class DefaultEndpointSnapshot : IDisposable
         }
     }
 
-    private static string? TryGetDefaultId(MMDeviceEnumerator enumerator, DataFlow flow, Role role)
+    private static string? TryGetDefaultId(MMDeviceEnumerator enumerator, DataFlow flow, Role role,
+        bool strict)
     {
         try
         {
             using var device = enumerator.GetDefaultAudioEndpoint(flow, role);
             return device.ID;
         }
-        catch (COMException)
+        catch (COMException ex) when (!strict || ex.HResult == EndpointNotFoundHResult)
         {
             return null;
         }

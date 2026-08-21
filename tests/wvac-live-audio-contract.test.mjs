@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -81,6 +82,99 @@ test('live harness is fail-closed around defaults and private data', () => {
   assert.doesNotMatch(source, /SetDefaultEndpoint|IPolicyConfig/);
   assert.doesNotMatch(source, /File\.Write|FileStream|WaveFileWriter|HttpClient|TcpClient|UdpClient|Socket/);
   assert.doesNotMatch(source, /Console\.WriteLine\([^)]*(?:ID|FriendlyName)/);
+});
+
+test('snapshot digest has a canonical privacy-safe full inventory contract', () => {
+  assert.match(source, /"snapshot-digest" when args\.Length == 1 => RunSnapshotDigest\(\)/);
+  assert.match(source, /DefaultEndpointSnapshot\.TakeStrict\(\)/);
+  assert.match(source, /defaults\.IsUnchangedStrict\(\)/);
+  assert.match(source, /status[^\n]*"snapshot_digest"|"snapshot_digest"/);
+  assert.match(source, /defaultDigest = defaultsDigest/);
+  assert.match(source, /audioInventoryDigest = inventoryDigest/);
+  assert.match(source, /counts = inventory\.PublicCounts/);
+  assert.match(source, /Render = _counts\[DataFlow\.Render\]\.PublicDetails/);
+  assert.match(source, /Capture = _counts\[DataFlow\.Capture\]\.PublicDetails/);
+  assert.match(source, /public object PublicDetails => new[\s\S]*Active,[\s\S]*Disabled,[\s\S]*NotPresent,[\s\S]*Unplugged,[\s\S]*Total/);
+
+  assert.match(source, /CapturedFlows[\s\S]*DataFlow\.Render,[\s\S]*DataFlow\.Capture/);
+  assert.match(source, /CapturedStates[\s\S]*DeviceState\.Active,[\s\S]*DeviceState\.Disabled,[\s\S]*DeviceState\.NotPresent,[\s\S]*DeviceState\.Unplugged/);
+  assert.match(source, /foreach \(var flow in CapturedFlows\)[\s\S]*foreach \(var state in CapturedStates\)[\s\S]*EnumerateAudioEndPoints\(flow, state\)/);
+  assert.match(source, /entries\.Add\(new AudioInventoryEntry\([\s\S]*counts\[flow\]\.Observe\(observedState\)/);
+  assert.match(source, /Endpoint state changed during capture/);
+  assert.match(source, /Endpoint identity is missing or duplicated/);
+  assert.match(source, /PKEY_Device_DeviceDesc/);
+  assert.match(source, /PKEY_DeviceInterface_FriendlyName/);
+  assert.match(source, /PKEY_Device_FriendlyName/);
+  assert.match(source, /SnapshotIdentityKind\.Unknown, null/);
+  assert.match(source, /state == DeviceState\.NotPresent[\s\S]*NoSuchDeviceInstanceHResult/);
+
+  assert.match(source, /WVAC_AUDIO_INVENTORY_SNAPSHOT_V1/);
+  assert.match(source, /IncrementalHash\.CreateHMAC\(HashAlgorithmName\.SHA256, keyCopy\)/);
+  assert.match(source, /OrderBy\(item => \(int\)item\.Flow\)[\s\S]*ThenBy\(item => \(int\)item\.State\)[\s\S]*ThenBy\(item => item\.EndpointId, StringComparer\.Ordinal\)/);
+  assert.match(source, /AppendString\(hmac, entry\.EndpointId\)/);
+  assert.match(source, /AppendNullableString\(hmac, entry\.Identity\.Value\)/);
+  assert.match(source, /CryptographicOperations\.ZeroMemory\(keyCopy\)/);
+  assert.match(source, /CryptographicOperations\.ZeroMemory\(key\)/);
+  assert.match(source, /Environment\.SetEnvironmentVariable\("WVAC_DEFAULT_DIGEST_KEY", null\)/);
+  assert.match(source, /catch \(Exception ex\)[\s\S]*"runtime_failure"/);
+
+  // The public snapshot payload is deliberately constructed from digests and counts only.
+  const publicSnapshotBlock = source.match(/return Emit\(ExitCode\.Success, "snapshot_digest"[\s\S]*?\n\s*}\);/)?.[0];
+  assert.ok(publicSnapshotBlock);
+  assert.doesNotMatch(publicSnapshotBlock, /EndpointId|FriendlyName|DeviceDescription|Identity\.Value|key/);
+});
+
+test('snapshot inventory canonical encoding is order-independent and includes unknown identities', () => {
+  const appendInt32 = (parts, value) => {
+    const encoded = Buffer.alloc(4);
+    encoded.writeInt32LE(value);
+    parts.push(encoded);
+  };
+  const appendString = (parts, value) => {
+    const encoded = Buffer.from(value, 'utf8');
+    appendInt32(parts, encoded.length);
+    parts.push(encoded);
+  };
+  const appendNullableString = (parts, value) => {
+    parts.push(Buffer.from([value === null ? 0 : 1]));
+    if (value !== null) appendString(parts, value);
+  };
+  const ordinalCompare = (left, right) => left === right ? 0 : left < right ? -1 : 1;
+  const digest = entries => {
+    const parts = [];
+    appendString(parts, 'WVAC_AUDIO_INVENTORY_SNAPSHOT_V1');
+    appendInt32(parts, entries.length);
+    const ordered = [...entries].sort((left, right) =>
+      left.flow - right.flow ||
+      left.state - right.state ||
+      ordinalCompare(left.endpointId, right.endpointId) ||
+      left.identityKind - right.identityKind ||
+      ordinalCompare(left.identityValue ?? '', right.identityValue ?? ''));
+    for (const entry of ordered) {
+      appendInt32(parts, entry.flow);
+      appendInt32(parts, entry.state);
+      appendString(parts, entry.endpointId);
+      appendInt32(parts, entry.identityKind);
+      appendNullableString(parts, entry.identityValue);
+    }
+    return crypto.createHmac('sha256', Buffer.alloc(32, 0x5a))
+      .update(Buffer.concat(parts))
+      .digest('hex')
+      .toUpperCase();
+  };
+
+  const entries = [
+    { flow: 1, state: 4, endpointId: 'endpoint-a', identityKind: 0, identityValue: null },
+    { flow: 0, state: 1, endpointId: 'endpoint-b', identityKind: 1, identityValue: 'Known B' },
+  ];
+  const expected = digest(entries);
+  assert.equal(expected, '048B08146D21896D4246FF4E97676F496F5C653D48A4CD7EF0465C1AC0E0438F');
+  assert.equal(digest([...entries].reverse()), expected);
+  assert.notEqual(digest(entries.filter(entry => entry.identityKind !== 0)), expected);
+  assert.notEqual(digest(entries.map(entry => entry.identityKind === 0
+    ? { ...entry, identityKind: 1, identityValue: 'Now known' }
+    : entry)), expected);
+  assert.match(expected, /^[0-9A-F]{64}$/);
 });
 
 test('live harness keeps pure selftest bounded', () => {
