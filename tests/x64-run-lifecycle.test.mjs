@@ -100,6 +100,7 @@ function manifest() {
       readiness: digest("1"),
       observer: digest("2"),
       liveHarness: digest("3"),
+      protectedReceipts: digest("8"),
       devgen: digest("4"),
       inf2cat: digest("5"),
       signtool: digest("6"),
@@ -299,7 +300,7 @@ test("initial journal record binds only the canonical manifest and has no mutati
     "installAttempts",
     "retryCount",
   ]);
-  assert.equal(record.schemaVersion, 2);
+  assert.equal(record.schemaVersion, 3);
   assert.equal(record.phase, "initialized");
   assert.equal(record.mutationStarted, false);
   assert.equal(record.restorationRequired, false);

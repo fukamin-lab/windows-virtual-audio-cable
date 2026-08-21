@@ -34,6 +34,7 @@ function planInput() {
       readiness: digest("1"),
       observer: digest("2"),
       liveHarness: digest("3"),
+      protectedReceipts: digest("8"),
       devgen: digest("4"),
       inf2cat: digest("5"),
       signtool: digest("6"),
@@ -598,10 +599,10 @@ test("once every non-owner prerequisite passes, the exact current security-state
   );
 });
 
-test("the actual repository state keeps the attestor ready but remains blocked on receipt and pins", () => {
+test("the actual repository state keeps the attestor and receipt contract ready but remains blocked on pins", () => {
   const current = evidence();
   current.sourceAndToolPinsMatch = false;
-  current.protectedReceiptContractReady = false;
+  current.protectedReceiptContractReady = true;
   current.bitLockerProtectionOn = false;
   current.bitLockerProtectionOff = true;
   current.recoveryMaterialAccessConfirmed = false;
@@ -611,10 +612,7 @@ test("the actual repository state keeps the attestor ready but remains blocked o
     assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: current }),
     {
       verdict: "BLOCKED",
-      reasons: [
-        "SOURCE_OR_TOOL_PIN_MISMATCH",
-        "PROTECTED_RECEIPT_CONTRACT_NOT_READY",
-      ],
+      reasons: ["SOURCE_OR_TOOL_PIN_MISMATCH"],
     },
   );
 });

@@ -102,6 +102,22 @@ test("runbook fixes stdin-only endpoint attestation and its private receipt boun
   assert.match(runbook, /two HMAC values to be byte-exact identical.*post-install attestation baseline/isu);
   assert.match(runbook, /every one of the 18 verify processes.*byte-exact identical.*two-probe post-install baseline HMAC/isu);
   assert.match(runbook, /even if that individual process reported `attested=true`.*do not retry/isu);
+  assert.match(runbook, /WVAC_PROTECTED_ROLLBACK_SELECTOR_V1.*manifestSha256.*sourceAndPackageBindingSha256/isu);
+  assert.match(runbook, /exact per-forward shape.*certificate.*signed INF\/SYS\/CAT.*BitLocker.*Secure Boot.*TESTSIGNING.*root device.*published-INF/isu);
+  assert.match(runbook, /post-install probe envelope stores the complete fixed snapshot and attestation public JSON plus both process exits/iu);
+  assert.match(runbook, /internal `FAIL`.*cannot be hidden by an outer `pass=true`/isu);
+  assert.match(runbook, /canonical journal-record read\/write limit is 260 KiB/iu);
+  assert.match(runbook, /complete successful lifecycle uses at most 168 records.*hard 256-record limit/isu);
+  assert.match(runbook, /General requests retain this small hash-only closure even near the stdin limit/iu);
+  assert.match(runbook, /`mutation-complete` intent additionally exact-binds the complete private request and rollback selector/iu);
+  assert.match(runbook, /immediately following permanent `append-commit`.*intent full-record SHA-256.*complete payload/isu);
+  assert.match(runbook, /terminal full `mutation-complete` intent.*strictly revalidated.*recover only its exact selector.*always becomes a `receipt-failure` abort/isu);
+  assert.match(runbook, /commit `\.tmp` tail.*journal-invalid.*never promotes, deletes or repairs/isu);
+  assert.match(runbook, /failure before the intent temporary file can be created.*prior chain unchanged/isu);
+  assert.match(runbook, /any helper append failure is an external rollback-only boundary.*never retry/isu);
+  assert.match(runbook, /64-hex copy through `WVAC_DEFAULT_DIGEST_KEY`/u);
+  assert.match(runbook, /every later boot.*encoded as a 64-hex copy/isu);
+  assert.doesNotMatch(runbook, /Base64 copy through `WVAC_DEFAULT_DIGEST_KEY`/u);
 });
 
 test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order", () => {
@@ -137,6 +153,10 @@ test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order
   assert.match(runbook, /five-minute stage occupies at least 36 minutes/iu);
   assert.match(runbook, /thirty-minute stage occupies at least 3 hours 30 minutes/iu);
   assert.match(runbook, /60,000.*360,000.*2,100,000/isu);
+  assert.match(runbook, /one canonical 18-entry matrix/iu);
+  assert.match(runbook, /`order`, `id`, `stageOrder`, `stage`, `mode`, `case`, `seconds`, `observerDurationMilliseconds`, `verifyReceiptId` and `observerReceiptId`/u);
+  assert.match(runbook, /828c7da9273fca8bbf276c95f7555bd29de85b4ddf127866e80df752f91229b6/u);
+  assert.match(runbook, /trialMatrixSha256/u);
 });
 
 test("every real trial has a distinct observer and receipt bound to real elapsed proof", () => {
@@ -149,7 +169,7 @@ test("every real trial has a distinct observer and receipt bound to real elapsed
   assert.match(runbook, /final public summary must be PASS and its process exit must be 0/u);
   assert.match(runbook, /All 18 hashes of each kind must be distinct/u);
   assert.match(runbook, /verifyReceiptSha256.*observerReceiptSha256/u);
-  assert.match(runbook, /same `RunId`, reviewed source commit\/tree, package hashes, seven tool pins/isu);
+  assert.match(runbook, /same `RunId`, reviewed source commit\/tree, package hashes, eight tool pins/isu);
   assert.match(runbook, /pre-install default\/full-inventory\/count-vector baseline/isu);
   assert.match(runbook, /system-monotonic and unbiased elapsed seconds to be at least the trial seconds/u);
   assert.match(runbook, /duration_requirement_met=true/u);
@@ -193,7 +213,7 @@ test("every mutation has an exact bounded restoration and final proof", () => {
     /identical default digest.*identical full inventory digest.*identical flow\/state count vector/isu,
     /Before the final digest comparison.*certificate/isu,
     /Before the final digest comparison.*signed package subtree/isu,
-    /Only after the final digest comparison.*DPAPI envelope.*private run directory/isu,
+    /Delete both exact DPAPI envelopes.*private run directory only after every restoration obligation is resolved.*`final-restoration`.*`seal`/isu,
   ]) {
     assert.match(runbook, pattern);
   }
@@ -211,6 +231,13 @@ test("cleanup uncertainty cannot suppress known security restoration", () => {
   assert.match(runbook, /Regardless of the outcome of steps 1-5.*TESTSIGNING restoration/isu);
   assert.match(runbook, /Secure Boot.*required On baseline.*target-asset cleanup is incomplete/isu);
   assert.match(runbook, /BitLocker restoration path.*target-asset cleanup is incomplete/isu);
+  assert.match(runbook, /each inverse can be attempted only once/iu);
+  assert.match(runbook, /`rollback-unavailable`.*`selector-not-recoverable`.*`selector-ambiguous`/isu);
+  assert.match(runbook, /never retries, guesses, clears the unresolved mutation or reaches `final-restoration`/isu);
+  assert.match(runbook, /If any target cleanup, selector or security read-back remains unresolved, do not delete the protected journal.*endpoint selector.*private run directory/isu);
+  assert.match(runbook, /only durable recovery evidence and `restoration_required` signal/iu);
+  assert.match(runbook, /Retain that Owner\+SYSTEM protected run for explicit incident handoff/iu);
+  assert.match(runbook, /deleting only `assets\\digest-key\.dpapi`.*permanently `NOT_PROVEN`.*journal\/selector\/run directory still remain/isu);
 });
 
 test("runbook requires lowercase UUID v4 and a Secure Boot On baseline", () => {

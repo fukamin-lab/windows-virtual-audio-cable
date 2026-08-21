@@ -1,6 +1,6 @@
 import { canonicalSha256 } from "./x64-run-lifecycle.mjs";
 
-export const X64_FRESH_PROOF_PLAN_SCHEMA_VERSION = 2;
+export const X64_FRESH_PROOF_PLAN_SCHEMA_VERSION = 3;
 
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const GIT_OBJECT_PATTERN = /^[a-f0-9]{40}$/u;
@@ -10,6 +10,7 @@ const TOOL_PIN_NAMES = Object.freeze([
   "readiness",
   "observer",
   "liveHarness",
+  "protectedReceipts",
   "devgen",
   "inf2cat",
   "signtool",
@@ -279,6 +280,9 @@ const TRIAL_MATRIX = deepFreeze(TRIAL_STAGES.flatMap((stage) => (
     };
   }))
 )));
+
+export const X64_FRESH_PROOF_TRIAL_MATRIX = TRIAL_MATRIX;
+export const X64_FRESH_PROOF_TRIAL_MATRIX_SHA256 = canonicalSha256(TRIAL_MATRIX);
 
 const ACCEPTANCE = deepFreeze({
   installAttempts: 1,
