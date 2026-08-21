@@ -71,7 +71,9 @@ test("the retained MS-PL text matches the pinned upstream hash", async () => {
 });
 
 test("Git attributes preserve raw blobs and bound fork whitespace exceptions", async () => {
-  const attributes = await readFile(new URL("../.gitattributes", import.meta.url), "utf8");
+  const attributes = (
+    await readFile(new URL("../.gitattributes", import.meta.url), "utf8")
+  ).replace(/\r\n?/g, "\n");
   const expectedAttributes = [
     "LICENSE -text -whitespace",
     "third_party/sysvad/** text eol=lf -whitespace",

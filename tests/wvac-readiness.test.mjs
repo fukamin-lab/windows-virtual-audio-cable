@@ -50,6 +50,8 @@ test("readiness is read-only and does not expose opaque identities", () => {
 });
 
 test("readiness distinguishes unknown security state from false", () => {
+  assert.match(source, /\$isWindowsHost\s*=\s*\$env:OS/);
+  assert.doesNotMatch(source, /\$isWindows(?![A-Za-z0-9_])/i);
   assert.match(source, /root\\Microsoft\\Windows\\DeviceGuard/);
   assert.match(source, /return \$null/);
   assert.match(source, /ProductType/);

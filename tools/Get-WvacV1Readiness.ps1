@@ -42,7 +42,7 @@ function Get-NullableCheck {
   }
 }
 
-$isWindows = $env:OS -eq 'Windows_NT'
+$isWindowsHost = $env:OS -eq 'Windows_NT'
 $isX64Process = [Environment]::Is64BitProcess
 $os = Get-NullableCheck { Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop }
 $processor = Get-NullableCheck { Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1 }
@@ -119,7 +119,7 @@ $inf2catReady = Test-PinnedTool -LiteralPath $inf2cat -ExpectedSha256 'B594728D3
 $signtoolReady = Test-PinnedTool -LiteralPath $signtool -ExpectedSha256 '010B6A17FD7803E3FC74AF1F2E89BBD2BD225AAB5F3368F4ED7D7EA4A09EB287'
 $pnputilPresent = Test-Path -LiteralPath $pnputil -PathType Leaf
 $toolsReady = $devgenReady -and $inf2catReady -and $signtoolReady -and $pnputilPresent
-$platformReady = $isWindows -and $isX64Process -and $isX64Machine -and $isWindows11Workstation
+$platformReady = $isWindowsHost -and $isX64Process -and $isX64Machine -and $isWindows11Workstation
 $cleanTarget = $targetDeviceCount -eq 0 -and $targetDriverPackageCount -eq 0
 $manualSigningPrechecksPass = $platformReady -and $isAdministrator -and $toolsReady -and $packageMatchesX64Build -and $cleanTarget
 
