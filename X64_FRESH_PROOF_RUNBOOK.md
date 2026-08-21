@@ -50,7 +50,18 @@ The run must use the repository-pinned WDK/SDK 10.0.26100.6584 tools. Their fixe
 | Inf2Cat | `B594728D38B271979367ABC8060A971B8E42422738009BE126710B1F5DD0FCBC` |
 | SignTool | `010B6A17FD7803E3FC74AF1F2E89BBD2BD225AAB5F3368F4ED7D7EA4A09EB287` |
 
-The exact committed source commit/tree, readiness script, ChappyJoin default observer, built live harness and `%SystemRoot%\System32\pnputil.exe` hashes must be captured after the final clean build. A Windows update or source change invalidates those captured pins and requires a new read-only review; it does not authorize a substitute tool.
+The exact committed source commit/tree, readiness script, ChappyJoin default observer, built live harness, built protected-receipt helper and `%SystemRoot%\System32\pnputil.exe` must be captured after the final clean build and private-canonical push. Run this read-only collector twice from the WVAC root in separate fixed x64 Windows PowerShell 5.1 processes and require byte-identical one-line verified output:
+
+```powershell
+$fixedWindowsPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+& $fixedWindowsPowerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\tools\Get-WvacX64ProofPins.ps1
+```
+
+The collector performs a live `ls-remote` read-back plus a GitHub metadata read-back and requires both repositories to be unarchived/private and clean on `main`, with local HEAD, `origin/main` and the private canonical live remote equal. It rejects every nonempty process-local `NODE_*` or .NET host override, proves that its executing host is the fixed x64 Windows PowerShell 5.1 binary, and proves that the fixed Program Files .NET root matches every registered x64 install root. It then invokes the exact captured Node executable with all `NODE_*` values removed from that child environment; the internal pure verifier self-checks its executing Node hash/version/architecture before it derives, rather than accepts, the eight tool pins. `readiness`, `observer`, `liveHarness` and `protectedReceipts` are domain-separated bounded execution-closure digests; DevGen, Inf2Cat, SignTool and PnPUtil are direct file SHA-256 values. The observer closure includes its fixed Node -> Windows PowerShell -> C# source chain, both runtime hosts and the ChappyJoin commit/tree. Both .NET closures include the fixed runtime-loadable output set, selected `dotnet.exe`, hostfxr and the complete selected Microsoft.NETCore.App directory. PDB files are required as the only allowed non-runtime output but are excluded from the execution-closure digests. This is a bounded execution closure, not an attestation of every Windows DLL or the whole OS.
+
+The raw capture stays in memory and only the verified pin set is emitted; neither contains an absolute path, RunId, selector or authority, and neither is written to Git or the production receipt root. Independently review the fixed closure policy and the stable verified output, then retain only both privacy-safe repository commit IDs and `pinSetSha256` in the private handoff/approval evidence. A Windows update, runtime change or source change invalidates the pin-set digest and requires a new read-only capture and review; it does not authorize a substitute tool. Re-run the same collector with `-ExpectedPinSetSha256 <approved-pin-set-sha256>` after the preliminary reboot and immediately before Phase 1. Any mismatch returns nonzero and stops before RunId or run-asset creation.
+
+Git, GitHub CLI and Node resolve only from their fixed Program Files locations; PnPUtil, BCDedit and Windows PowerShell resolve only from `[Environment]::SystemDirectory`. After verification, the collector repeats both complete repository captures and requires the branch, HEAD, tree, tracking/live remote, cleanliness and private-canonical metadata to be byte-equivalent to the opening capture before it emits anything.
 
 ## Closed approval scope
 
@@ -76,23 +87,23 @@ Approval does not include a second device-create/install attempt, another certif
 
 All checks are read-only. A nullable/unknown value is failure, not Off or zero.
 
-1. Git is clean at a reviewed commit/tree; `origin` is the exact private canonical repository; the package and all tool pins match.
+1. The two stable verified pin-set captures above succeed after final push, match byte-for-byte, have an independently reviewed closure policy/output and bind the clean WVAC and ChappyJoin commits/trees to their equal local, tracking and live private-canonical `main` heads. The fixed package hashes and all eight derived tool pins match.
 2. An elevated Windows PowerShell 5.1 process executes the same hash-pinned `tools/Get-WvacV1Readiness.ps1` twice in separate child processes. Both one-line JSON results are byte/field stable and have `administrator=true`, `mutatesSystem=false`, and all Secure Boot, BitLocker, BCD, HVCI/KMCI, runtime Code Integrity, pending-reboot and target-residue read-success fields true.
 3. The boot/code-integrity and encrypted-volume arrival baselines are exact: Secure Boot On; TESTSIGNING absent or explicit Off and runtime disabled; `nointegritychecks` absent; HVCI configured/running; KMCI enabled/strict/not audit; C: FullyEncrypted, Unlocked and 100%. Unknown, partially encrypted or locked volume state remains technically `BLOCKED`. Protection Off alone may reach `OWNER_APPROVAL_REQUIRED` only through the bounded protection-restoration prerequisite below; it is not a protected run baseline.
 4. At least one RecoveryPassword protector exists. This technical read-back remains mandatory before requesting approval.
 5. The approval request asks the Owner to explicitly confirm access to usable recovery material in the same grouped response, without printing, copying to the repository, or recording the protector ID/key in public evidence. `recoveryMaterialAccessConfirmed=false` may reach `OWNER_APPROVAL_REQUIRED` so the question can be asked, but an omitted or ambiguous confirmation forbids Phase 0 and every later operation.
 6. Device, driver package, service, service key, DriverStore folder and fixed legacy binary target residue are all read successfully and zero/absent. The fixed legacy certificate-family scan succeeds and returns zero entries/public certificates/private keys. That family scan is not a deletion selector and does not prove unrelated certificates absent.
-7. With one fresh 32-byte secret held outside stdout/logs, two separate `snapshot-digest` processes return identical default digest, full audio-inventory digest and Render/Capture x Active/Disabled/NotPresent/Unplugged count vectors. Two `probe` processes also return stable visibility; target absence is the expected pre-install result.
-8. The default-endpoint observer passes a 1.5-second live preflight, including process exit matching its final summary. Its READY receipt is point-in-time only; final summary remains authoritative.
-9. The pure self-test and all source/native tests pass. Failed or retried checks remain part of the run record.
+7. With one fresh 32-byte secret held outside stdout/logs, two separate `snapshot-digest` processes return identical default digest, full audio-inventory digest and Render/Capture x Active/Disabled/NotPresent/Unplugged count vectors. Two separate selector-free `probe` processes return byte-stable privacy-safe visibility with the expected target-absent status and exit 4. The target-absent attestor smoke also returns its fixed privacy-safe `root_not_found` boundary without changing defaults.
+8. The hash-pinned default-endpoint observer passes a 1.5-second live preflight, including READY, final PASS and process exit 0. Its READY receipt is point-in-time only; final summary remains authoritative.
+9. WVAC core and native tests, ChappyJoin observer tests, the built LiveAudio `selftest` and built ProtectedReceipts `selftest` all pass. A read-only ProtectedReceipts production `verify` of a missing root returns its fixed not-found result without creating it; the production receipt root is separately read successfully and remains absent before and after every autonomous check. Failed or retried checks remain part of the run record.
 10. If `pendingReboot=true`, the operation is exactly classified as the non-WVAC Edge Update operation above and the requested grouped scope includes Phase 0. An unclassified pending reboot is `BLOCKED`. The classified state may reach `OWNER_APPROVAL_REQUIRED`, but `pendingReboot=false` remains an absolute post-reboot precondition for Phase 1 and every later mutation.
 11. If BitLocker Protection is Off while every item above is otherwise exact, the grouped scope includes only the prerequisite `Resume-BitLocker` before Phase 0. Protection On must then be proved by two new stable elevated samples before any reboot or other mutation. Failure or drift stops without reboot and never authorizes restoring the arrival Off state.
 
-The current elevated samples satisfy item 2, the non-Protection parts of item 3, item 4 and the readiness portions of item 6. Protection Off invokes item 11, usable recovery-material access remains for item 5, and the classified pending reboot invokes item 10. The exact endpoint/root runtime attestor and protected receipt contract are implemented and pure-tested, but no installed target has passed the attestor and final clean source/tool pins have not been captured. The repository projection is therefore `protectedReceiptContractReady=true` and `sourceAndToolPinsMatch=false`; the overall gate remains `BLOCKED`, so no approval request or mutation is ready yet. Once the remaining autonomous pin gate passes, items 5, 10 and 11 are intentionally resolved in one grouped Owner response, not separate approvals.
+The gate never accepts a caller-supplied `sourceAndToolPinsMatch` boolean. It validates a domain-separated verified pin set, requires two byte-stable pin-set capture samples, exact-binds the independent-review evidence to that set's `pinSetSha256`, and requires separate fail-closed evidence for both repositories' tests, both built selftests, missing-root verification, stable target-absent probes, target-absent attestor smoke, observer preflight and production-root absence. Until the final post-push capture and those checks succeed, the verdict remains `BLOCKED`. Once they succeed, Protection Off invokes item 11, usable recovery-material access remains for item 5, and the classified pending reboot invokes item 10; those three Owner-bound items are intentionally resolved in one grouped response, not separate approvals. No installed target has yet passed the attestor and no real WVAC audio trial has yet run.
 
 ## Fresh identities and private receipts
 
-After approval, generate one lowercase UUID v4 `RunId` in the exact form `xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx`. Reject uppercase, non-v4 or otherwise non-canonical values before creating any run asset. It defines only planned identities:
+The pre-approval gate consumes the verified pin set and read-only evidence only; it neither accepts nor creates a plan or RunId. Only after the grouped approval, successful Protection On prerequisite, single preliminary reboot, two stable post-reboot elevated samples, and an exact pin-set recapture may Phase 1 generate one lowercase UUID v4 `RunId` in the exact form `xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx`. `createFreshProofPlanFromPinSet` must receive that fresh RunId, the recaptured pin set and the approved pre-approval `pinSetSha256`; it rejects any mismatch before creating a run asset. Reject uppercase, non-v4 or otherwise non-canonical values. The RunId defines only planned identities:
 
 - certificate subject: `CN=WVAC Test <RunId>`;
 - certificate friendly name: `WVAC Test <RunId>`;
@@ -137,11 +148,38 @@ After the command, take two separate elevated readiness samples. Continue only i
 
 ### Phase 0: clear the classified pending operation
 
-Only after the protection prerequisite has produced two stable Protection On samples, perform the single approved preliminary reboot before creating signing assets or changing any other security state. After boot, run the same elevated readiness script twice. Continue only if both samples are stable, all privileged fields are known, target residue is zero, Secure Boot is On, the protected BitLocker and code-integrity baselines are exact, and `pendingReboot=false`. If pending reboot remains, do not reboot a second time: stop for fresh classification and scope. If any other gate fails, stop without starting the WVAC mutation sequence; the grouped approval does not waive or replace this post-reboot gate. Only when every gate passes may execution proceed to Phase 1.
+Only after the protection prerequisite has produced two stable Protection On samples, perform the single approved preliminary reboot before creating signing assets or changing any other security state. After boot, first complete the Phase 1 fixed resolution-and-recapture block through the expected-digest check without generating a RunId or run asset, then run `$readinessScript` twice through the fixed Windows PowerShell host. Continue only if both samples are stable, all privileged fields are known, target residue is zero, Secure Boot is On, the protected BitLocker and code-integrity baselines are exact, and `pendingReboot=false`. If pending reboot remains, do not reboot a second time: stop for fresh classification and scope. If any other gate fails, stop without starting the WVAC mutation sequence; the grouped approval does not waive or replace this post-reboot gate. Only when every gate passes may execution proceed to Phase 1.
 
 ### Phase 1: create the fresh run and baselines
 
-Only inside the already approved Phase 1, the Owner process generates a fresh independent 32-byte harness privacy-digest key in memory. Before any run directory exists, it encodes and passes only a 64-hex copy through `WVAC_DEFAULT_DIGEST_KEY` to each bounded harness child, clears that child environment value immediately and zeroizes every decoded child copy. Capture two stable pre-install `snapshot-digest` results and two stable `probe` visibility results with that same key. Retain the original byte array only in the Owner process long enough to build the manifest and initialize protected storage; never print it or put it in argv.
+In a fresh Owner Windows PowerShell process whose Node and .NET override variables are absent, resolve the proof executables exactly once from the same fixed locations used by the collector:
+
+```powershell
+$wvacRoot = (Get-Item -LiteralPath '.').FullName
+$developmentRoot = Split-Path -Parent $wvacRoot
+$observerRoot = Join-Path $developmentRoot 'meeting-copilot'
+$programFilesRoot = [Environment]::GetFolderPath('ProgramFiles')
+$systemDirectory = [Environment]::SystemDirectory
+$fixedWindowsPowerShell = Join-Path $systemDirectory 'WindowsPowerShell\v1.0\powershell.exe'
+$observerNode = Join-Path $programFilesRoot 'nodejs\node.exe'
+$dotnetRoot = Join-Path $programFilesRoot 'dotnet'
+$readinessScript = Join-Path $wvacRoot 'tools\Get-WvacV1Readiness.ps1'
+$pinCollector = Join-Path $wvacRoot 'tools\Get-WvacX64ProofPins.ps1'
+$liveHarness = Join-Path $wvacRoot 'tests\live\Wvac.LiveAudio\bin\Release\net10.0-windows10.0.26100.0\win-x64\Wvac.LiveAudio.exe'
+$protectedReceipts = Join-Path $wvacRoot 'tests\live\Wvac.ProtectedReceipts\bin\Release\net10.0-windows10.0.26100.0\win-x64\Wvac.ProtectedReceipts.exe'
+$devgen = Join-Path $wvacRoot 'packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\tools\10.0.26100.0\x64\devgen.exe'
+$inf2cat = Join-Path $wvacRoot 'packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\bin\10.0.26100.0\x86\Inf2Cat.exe'
+$signtool = Join-Path $wvacRoot 'packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584\c\bin\10.0.26100.0\x64\signtool.exe'
+$pnputil = Join-Path $systemDirectory 'pnputil.exe'
+$bcdedit = Join-Path $systemDirectory 'bcdedit.exe'
+& $fixedWindowsPowerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $pinCollector -ExpectedPinSetSha256 '<approved-pin-set-sha256>'
+if ($LASTEXITCODE -ne 0) { throw 'Approved pin set is no longer exact.' }
+$env:DOTNET_ROOT_X64 = $dotnetRoot
+```
+
+Use only these variables with PowerShell's call operator for every proof executable; PATH/bare-name launches, `npm run` and `dotnet run` are forbidden. Setting `DOTNET_ROOT_X64` is process-local only; clear it after the last helper child, and do not set a machine/user environment value or any roll-forward/additional-deps/shared-store override. Only after the collector succeeds may Phase 1 generate the fresh RunId and instantiate the pin-bound plan. Then the Owner process generates a fresh independent 32-byte harness privacy-digest key in memory. Before any run directory exists, it encodes and passes only a 64-hex copy through `WVAC_DEFAULT_DIGEST_KEY` to each bounded harness child, clears that child environment value immediately and zeroizes every decoded child copy. Capture two stable pre-install `snapshot-digest` results and two stable `probe` visibility results with that same key. Retain the original byte array only in the Owner process long enough to build the manifest and initialize protected storage; never print it or put it in argv.
+
+This resolution-and-recapture block is a per-boot invariant. After the preliminary, Secure-Boot-off, TESTSIGNING-on and restoration reboots, each new Owner process must repeat it and match the approved `pinSetSha256` before the first forward readiness/helper/observer/mutation-tool execution. No path or process-local binding survives a reboot by assumption. A mismatch after a forward mutation starts rollback and makes the run `NOT_PROVEN`; it never suppresses best-effort execution of already-known exact TESTSIGNING, Secure Boot or BitLocker security inverses, even when the pin verifier or receipt helper is unavailable during restoration.
 
 Pass the resulting strict private initialize request through stdin to the hash-pinned `Wvac.ProtectedReceipts initialize --request-stdin`. The manifest includes the exact canonical matrix digest `trialMatrixSha256=828c7da9273fca8bbf276c95f7555bd29de85b4ddf127866e80df752f91229b6` in addition to the reviewed source/package/eight-tool/baseline/target/residue fields. This is the only production initialization: it internally derives one private run directory outside the repository under `%LOCALAPPDATA%\WvacTest\manual\<RunId>`, creates the protected strict `assets` boundary, rejects reparse points, restricts access to the current Owner and SYSTEM and refuses a second run. The manifest therefore contains baselines already captured with the separate harness key; there is no dependency on the helper-generated journal key. Production initialize has not been executed while preparing this contract.
 
@@ -150,7 +188,7 @@ Immediately after successful initialize, the same Owner process protects the ret
 Run the existing ChappyJoin observer preflight:
 
 ```powershell
-npm run check:windows:default-observer -- --duration-ms 1500 --heartbeat-ms 250 --emit-ready
+& $observerNode scripts/windows/default-endpoint-observer.mjs check --duration-ms 1500 --heartbeat-ms 250 --emit-ready
 ```
 
 The default observer runs from the ChappyJoin project root. The live harness commands run from this WVAC project root.
@@ -161,7 +199,7 @@ Copy only the pinned canonical INF/SYS/CAT into `<RunDir>\assets\package` and ve
 
 Create one two-day, non-exportable RSA-3072 SHA-256 certificate in LocalMachine `My` with only DigitalSignature key usage, code-signing EKU `1.3.6.1.5.5.7.3.3`, Microsoft Software Key Storage Provider and the exact fresh subject/friendly name. Export only its public DER and import that exact DER into LocalMachine `Root` and `TrustedPublisher`. Require one matching thumbprint/DER in each of `My`, `Root` and `TrustedPublisher`, and a private key only in `My`.
 
-Sign the run-copy SYS, remove only the run-copy CAT, regenerate it with the pinned Inf2Cat using `/os:10_25H2_X64 /uselocaltime`, and sign the new CAT. Verify the SYS and CAT signatures, signer thumbprint, and both SYS and INF membership in the CAT. Re-read all three canonical package hashes to prove the source was unchanged.
+Sign the run-copy SYS only with `$signtool`, remove only the run-copy CAT, regenerate it only with `$inf2cat` using `/os:10_25H2_X64 /uselocaltime`, and sign the new CAT only with `$signtool`. Verify the SYS and CAT signatures, signer thumbprint, and both SYS and INF membership in the CAT. Re-read all three canonical package hashes to prove the source was unchanged.
 
 If any step fails, remove only the captured fresh certificate/key/store copies and exact run copy, prove the certificate-family counts and canonical hashes returned to baseline, and stop. Do not enter the security phase.
 
@@ -169,15 +207,15 @@ If any step fails, remove only the captured fresh certificate/key/store copies a
 
 When the baseline has BitLocker Protection On, suspend only C: with `RebootCount 0` immediately before the first boot-policy/firmware change. Confirm Protection Off without decrypting the volume or changing protectors. Protection remains suspended until explicit final resume.
 
-From the required Secure Boot On baseline, the Owner physically disables it and reboots. Read back Secure Boot Off, BitLocker suspended, TESTSIGNING still at baseline, `nointegritychecks` absent, and HVCI/KMCI still enforced.
+From the required Secure Boot On baseline, the Owner physically disables it and reboots. In the new Owner process, repeat the fixed resolution-and-recapture block before any forward read-back or helper use. Then read back Secure Boot Off, BitLocker suspended, TESTSIGNING still at baseline, `nointegritychecks` absent, and HVCI/KMCI still enforced.
 
 Set only the current loader TESTSIGNING element:
 
-```text
-bcdedit /set {current} testsigning on
+```powershell
+& $bcdedit /set '{current}' testsigning on
 ```
 
-Reboot once. Continue only after two stable elevated samples prove runtime TESTSIGNING enabled, Secure Boot at the approved temporary value, BitLocker still suspended, `nointegritychecks` absent, HVCI configured/running and KMCI enabled/strict/not audit. Any null or drift starts restoration; it never authorizes an HVCI or integrity-policy change.
+Reboot once. In the new Owner process, repeat the fixed resolution-and-recapture block before any forward read-back, helper or observer use. Continue only after two stable elevated samples prove runtime TESTSIGNING enabled, Secure Boot at the approved temporary value, BitLocker still suspended, `nointegritychecks` absent, HVCI configured/running and KMCI enabled/strict/not audit. Any null or drift starts restoration; it never authorizes an HVCI or integrity-policy change.
 
 ### Phase 4: one install and bounded audio proof
 
@@ -185,14 +223,14 @@ Start a separate ChappyJoin install-window default observer before device creati
 
 Create exactly one ROOT test device:
 
-```text
-devgen /add /bus ROOT /instanceid WVAC_<RunId-without-hyphens> /hardwareid Root\FukaminVirtualAudioCable
+```powershell
+& $devgen /add /bus ROOT /instanceid WVAC_<RunId-without-hyphens> /hardwareid Root\FukaminVirtualAudioCable
 ```
 
 Require exactly one new device matching the fixed hardware ID and planned leaf, then privately capture its exact device instance ID. Add/install exactly one run-owned package:
 
-```text
-pnputil /add-driver <RunDir>\assets\package\VirtualAudioCable.inf /install
+```powershell
+& $pnputil /add-driver <RunDir>\assets\package\VirtualAudioCable.inf /install
 ```
 
 Require exactly one matching package delta, privately capture its exact published `oem#.inf`, and verify provider `Fukamin Lab`, original name `VirtualAudioCable.inf`, installed INF hash, service `wvac`, DriverStore binary hash and one target device. An unexpected reboot request, count other than +1/+1, ambiguous selector, ordinary-device error, default digest change or HVCI/KMCI drift immediately starts rollback.
@@ -202,8 +240,8 @@ Run `snapshot-digest` twice and diagnostic `probe` twice. The two post-install c
 Then stream the same protected selector to two separate attested probes, without echoing it:
 
 ```powershell
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- probe-attested --selector-stdin
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- probe-attested --selector-stdin
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness probe-attested --selector-stdin
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness probe-attested --selector-stdin
 ```
 
 Each must exit 0 with `status=attestation_probe_pass`, `defaults_unchanged=true`, schema `WVAC_ENDPOINT_ATTESTATION_V1`, `attested=true`, all six contract/stability booleans true, target/Active counts both 4, `failure_reason=none`, and one 64-hex `evidence_hmac_sha256`. Require the two HMAC values to be byte-exact identical under the same run key and retain that value as the protected post-install attestation baseline. The attestor checks actual CfgMgr root properties and all-state MMDevice ContainerIds, connected filter InstanceId/ContainerId/KSCATEGORY_AUDIO/ReferenceString, connected-side line/microphone subtype, flow/name/policy/format/volume and distinct endpoint/filter/reference identities. It registers notification before collection, brackets root before/after, holds the exact role-mapped devices and rejects any notification or identity churn without retry.
@@ -213,7 +251,7 @@ If the four-role contract is absent, different, Disabled, NotPresent, Unplugged,
 Only after the exact four-role gate passes, wait for the install-window observer to finish and require its final summary and process exit to agree on PASS. Then run the existing analyzer self-test once. Its fast/synthetic checks do not count as any real trial:
 
 ```powershell
-dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- selftest
+& $liveHarness selftest
 ```
 
 The real trial matrix is fixed below. `Payload total` is real analyzer payload time; each row also has its own observer window and receipt overhead.
@@ -227,35 +265,35 @@ The real trial matrix is fixed below. `Payload total` is real analyzer payload t
 For every row below, first start a fresh ChappyJoin observer in a separate process from the ChappyJoin root, using that stage's exact observer duration and a fresh lowercase UUID v4:
 
 ```powershell
-npm run check:windows:default-observer -- --duration-ms <ObserverMs> --heartbeat-ms 250 --run-set-id <fresh-trial-observer-uuid> --emit-ready
+& $observerNode scripts/windows/default-endpoint-observer.mjs check --duration-ms <ObserverMs> --heartbeat-ms 250 --run-set-id <fresh-trial-observer-uuid> --emit-ready
 ```
 
 Capture the observer READY JSON synchronously into that trial's private observer receipt and wait for READY before starting the corresponding verify command. For every command, `$selectorPath` resolves to the same protected private selector captured from this install; `Get-Content` is piped only to the child stdin and is never separately emitted. Run exactly these 18 commands, once each and in this order. Each command uses one case and `--selector-stdin`; `--case all` is rejected by the attested path. Selector-free `verify` is diagnostic-only and can return only `diagnostic_verify_pass`, never the required proof status:
 
 ```powershell
 # Stage 1: short, trials 1-6
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case a --seconds 10
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case b --seconds 10
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case simultaneous --seconds 10
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case a --seconds 10
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case b --seconds 10
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case simultaneous --seconds 10
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case a --seconds 10
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case b --seconds 10
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case simultaneous --seconds 10
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case a --seconds 10
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case b --seconds 10
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case simultaneous --seconds 10
 
 # Stage 2: five-minute, trials 7-12
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case a --seconds 300
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case b --seconds 300
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case simultaneous --seconds 300
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case a --seconds 300
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case b --seconds 300
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case simultaneous --seconds 300
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case a --seconds 300
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case b --seconds 300
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case simultaneous --seconds 300
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case a --seconds 300
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case b --seconds 300
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case simultaneous --seconds 300
 
 # Stage 3: thirty-minute, trials 13-18
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case a --seconds 1800
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case b --seconds 1800
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode shared --case simultaneous --seconds 1800
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case a --seconds 1800
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case b --seconds 1800
-Get-Content -Raw -LiteralPath $selectorPath | dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --selector-stdin --mode exclusive --case simultaneous --seconds 1800
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case a --seconds 1800
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case b --seconds 1800
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode shared --case simultaneous --seconds 1800
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case a --seconds 1800
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case b --seconds 1800
+Get-Content -Raw -LiteralPath $selectorPath | & $liveHarness verify --selector-stdin --mode exclusive --case simultaneous --seconds 1800
 ```
 
 After each verify process closes, capture its single fixed JSON and exact exit code into that trial's private verify receipt. The outer result must be `status=verify_pass` and `defaults_unchanged=true`. `details.endpoint_attestation` must have schema `WVAC_ENDPOINT_ATTESTATION_V1`, `attested=true`, both counts 4, all contract/stability booleans true, `failure_reason=none`, and a 64-hex `evidence_hmac_sha256`; bind that digest and the private selector/package receipt into this trial envelope. The final attestation HMAC from every one of the 18 verify processes must be byte-exact identical to the retained two-probe post-install baseline HMAC. A different HMAC proves cross-process root/endpoint/filter/selector identity drift and immediately makes the run `NOT_PROVEN`, even if that individual process reported `attested=true`; do not retry the trial. `details.audio` must contain the requested mode/seconds and exactly one case object. That case object must bind `test_case`, `mode`, `seconds`, `requested_seconds`, `streaming=true`, both exact clock names, both real elapsed values, expected/processed frames and windows, playback completion and per-active-cable playback/capture frame counts, duration/sleep-gap results, the bounded/configured retained-memory scalars, the signal/isolation profile and block evidence described below, and `capture_complete`／`integrity_pass`／`isolation_pass`. Both case duration fields must equal the matrix seconds. Require both system-monotonic and unbiased elapsed seconds to be at least the trial seconds, `duration_requirement_met=true`, `sleep_gap_detected=false`, expected and processed frame/window counts equal, every active cable's playback/capture frames equal expected frames, `playback_complete=true`, all three case acceptance booleans true, and all retained/configured bounds at or below `retained_pcm_limit_bytes=33554432`.
@@ -274,23 +312,23 @@ Rollback runs after success or failure. It never broadens selectors. Target-asse
 
 1. Remove only the privately captured exact device instance:
 
-   ```text
-   pnputil /remove-device <exact-created-device-instance-id>
+   ```powershell
+   & $pnputil /remove-device <exact-created-device-instance-id>
    ```
 
 2. After that device is absent, delete only the privately captured published INF, without `/uninstall`, `/force` or `/reboot`:
 
-   ```text
-   pnputil /delete-driver <exact-captured-oem-inf>
+   ```powershell
+   & $pnputil /delete-driver <exact-captured-oem-inf>
    ```
 
 3. Prove target device/package/service/service-key/DriverStore-folder/legacy-binary residue is zero. If an exact removal reports a reboot requirement, residue remains, or its actual selector is ambiguous, record the unresolved state and preserve every known selector. Do not use manual service/registry/file cleanup, guess a selector or introduce a new cleanup hypothesis. Skip only the unsafe or unavailable exact target cleanup and continue immediately with the remaining fixed rollback, including all security inverses.
 4. Before the final digest comparison, remove the fresh public certificate from `TrustedPublisher` and `Root` only after thumbprint and DER hash both match the receipt. Remove the exact `My` certificate with its private key only after the same identity checks. Do not act on family-name matches alone. If certificate identity is ambiguous, record and retain it rather than guessing, then continue security restoration; final restoration cannot pass with that unresolved delta.
 5. Before the final digest comparison, delete only the exact signed package subtree. Retain the protected digest-key envelope and run directory until after that comparison.
 6. Regardless of the outcome of steps 1-5, make the best-effort exact TESTSIGNING restoration attempt from the captured baseline:
-   - baseline element absent: `bcdedit /deletevalue {current} testsigning`;
-   - baseline element present and explicit Off: `bcdedit /set {current} testsigning off`.
-7. Reboot and make the approved physical best-effort restoration of Secure Boot to the required On baseline during this restoration reboot, even when target-asset cleanup is incomplete.
+   - baseline element absent: `& $bcdedit /deletevalue '{current}' testsigning`;
+   - baseline element present and explicit Off: `& $bcdedit /set '{current}' testsigning off`.
+7. Reboot and make the approved physical best-effort restoration of Secure Boot to the required On baseline during this restoration reboot, even when target-asset cleanup is incomplete. In the new Owner process, attempt the fixed expected-digest recapture before proof/helper use; a mismatch keeps the run `NOT_PROVEN` but never delays the remaining fixed security restoration or read-back.
 8. Continue the captured BitLocker restoration path even when target-asset cleanup is incomplete. Before resuming protection, verify TESTSIGNING exact baseline and runtime disabled, `nointegritychecks` absent, Secure Boot On, HVCI configured/running and KMCI enabled/strict/not audit. Then run `Resume-BitLocker -MountPoint "C:"` and verify C: returned to FullyEncrypted, Unlocked, 100%, Protection On. If a security inverse or its prerequisite read-back fails, record restoration as incomplete, do not invent a substitute mutation, and continue every other independent known-baseline restoration and read-back that is still safe.
 9. Take two stable elevated readiness samples and two stable `snapshot-digest` samples using the original HMAC key. Require zero target residue, zero fresh certificate/private-key/store-copy delta, exact security baseline, `pendingReboot=false`, identical default digest, identical full inventory digest and identical flow/state count vector.
 10. Verify ordinary audio smoke behavior, canonical package hashes and Git cleanliness. Clear `WVAC_DEFAULT_DIGEST_KEY` and zeroize every plaintext privacy-key copy immediately after each child use. If any target cleanup, selector or security read-back remains unresolved, do not delete the protected journal, endpoint selector, helper key, privacy-key envelope or private run directory: they are the only durable recovery evidence and `restoration_required` signal. Retain that Owner+SYSTEM protected run for explicit incident handoff; if a separate privacy decision requires deleting only `assets\digest-key.dpapi`, the run remains permanently `NOT_PROVEN` and the journal/selector/run directory still remain. Delete both exact DPAPI envelopes and the exact private run directory only after every restoration obligation is resolved, `final-restoration` has been appended, `seal` has been read back as valid, and all needed receipt evidence has been captured.

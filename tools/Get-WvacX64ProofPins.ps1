@@ -1,0 +1,463 @@
+[CmdletBinding()]
+param(
+  [ValidatePattern('^[a-fA-F0-9]{64}$')]
+  [string]$ExpectedPinSetSha256
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+$WarningPreference = 'SilentlyContinue'
+$InformationPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+
+function Test-ReparsePoint {
+  param([Parameter(Mandatory = $true)][IO.FileSystemInfo]$Item)
+
+  return [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+function Get-StrictDirectory {
+  param([Parameter(Mandatory = $true)][string]$LiteralPath)
+
+  $item = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+  if (-not $item.PSIsContainer -or (Test-ReparsePoint -Item $item)) {
+    throw 'Required directory is missing or is a reparse point.'
+  }
+  return $item
+}
+
+function Get-StrictLeaf {
+  param([Parameter(Mandatory = $true)][string]$LiteralPath)
+
+  $item = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+  if ($item.PSIsContainer -or (Test-ReparsePoint -Item $item)) {
+    throw 'Required file is missing or is a reparse point.'
+  }
+  return $item
+}
+
+function Get-StrictSha256 {
+  param([Parameter(Mandatory = $true)][string]$LiteralPath)
+
+  $item = Get-StrictLeaf -LiteralPath $LiteralPath
+  return (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+}
+
+function New-ClosureComponent {
+  param(
+    [Parameter(Mandatory = $true)][string]$Id,
+    [Parameter(Mandatory = $true)][string]$LiteralPath
+  )
+
+  return [pscustomobject][ordered]@{
+    id = $Id
+    sha256 = Get-StrictSha256 -LiteralPath $LiteralPath
+  }
+}
+
+function Get-FixedOutputClosure {
+  param(
+    [Parameter(Mandatory = $true)][string]$Root,
+    [Parameter(Mandatory = $true)][string[]]$AllowedNames,
+    [Parameter(Mandatory = $true)][string[]]$RuntimeNames
+  )
+
+  $rootItem = Get-StrictDirectory -LiteralPath $Root
+  $items = @(Get-ChildItem -LiteralPath $rootItem.FullName -Force -ErrorAction Stop)
+  if ($items.Count -ne $AllowedNames.Count) {
+    throw 'Built output does not match the fixed file policy.'
+  }
+  foreach ($item in $items) {
+    if ($item.PSIsContainer -or (Test-ReparsePoint -Item $item) -or -not ($AllowedNames -ccontains $item.Name)) {
+      throw 'Built output does not match the fixed file policy.'
+    }
+  }
+  foreach ($name in $AllowedNames) {
+    if (-not (@($items.Name) -ccontains $name)) {
+      throw 'Built output does not match the fixed file policy.'
+    }
+  }
+  $components = @()
+  foreach ($name in $RuntimeNames) {
+    $components += New-ClosureComponent -Id ('output/' + $name) -LiteralPath (Join-Path $rootItem.FullName $name)
+  }
+  return @($components)
+}
+
+function Get-DirectoryFileClosure {
+  param([Parameter(Mandatory = $true)][string]$Root)
+
+  $rootItem = Get-StrictDirectory -LiteralPath $Root
+  $prefix = $rootItem.FullName.TrimEnd('\') + '\'
+  $items = @(Get-ChildItem -LiteralPath $rootItem.FullName -Recurse -Force -ErrorAction Stop)
+  foreach ($item in $items) {
+    if (Test-ReparsePoint -Item $item) {
+      throw 'Runtime closure contains a reparse point.'
+    }
+  }
+  $files = @($items | Where-Object { -not $_.PSIsContainer })
+  if ($files.Count -eq 0 -or $files.Count -gt 512) {
+    throw 'Runtime closure has an invalid file count.'
+  }
+  $components = @()
+  foreach ($file in $files) {
+    if (-not $file.FullName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+      throw 'Runtime closure escaped its fixed root.'
+    }
+    $relative = $file.FullName.Substring($prefix.Length).Replace('\', '/')
+    $components += New-ClosureComponent -Id $relative -LiteralPath $file.FullName
+  }
+  return @($components | Sort-Object -Property id)
+}
+
+function Invoke-StrictGit {
+  param(
+    [Parameter(Mandatory = $true)][string]$GitPath,
+    [Parameter(Mandatory = $true)][string]$RepositoryRoot,
+    [Parameter(Mandatory = $true)][string[]]$Arguments
+  )
+
+  $output = @(& $GitPath '-C' $RepositoryRoot @Arguments 2>$null)
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Git read-back failed.'
+  }
+  return @($output)
+}
+
+function Get-RepositoryCapture {
+  param(
+    [Parameter(Mandatory = $true)][string]$GitPath,
+    [Parameter(Mandatory = $true)][string]$GhPath,
+    [Parameter(Mandatory = $true)][string]$RepositoryRoot,
+    [Parameter(Mandatory = $true)][string]$ExpectedOrigin,
+    [Parameter(Mandatory = $true)][string]$RepositorySlug
+  )
+
+  $root = Get-StrictDirectory -LiteralPath $RepositoryRoot
+  $branch = [string](@(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('symbolic-ref', '--short', 'HEAD'))[0])
+  $head = [string](@(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('rev-parse', 'HEAD'))[0])
+  $tree = [string](@(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('rev-parse', 'HEAD^{tree}'))[0])
+  $trackingHead = [string](@(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('rev-parse', 'refs/remotes/origin/main'))[0])
+  $origin = [string](@(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('remote', 'get-url', 'origin'))[0])
+  $status = @(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('status', '--porcelain=v1', '--untracked-files=all'))
+  $remoteLines = @(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('ls-remote', '--refs', 'origin', 'refs/heads/main'))
+  if ($remoteLines.Count -ne 1 -or $remoteLines[0] -notmatch '^(?<sha>[a-f0-9]{40})\s+refs/heads/main$') {
+    throw 'Git live remote read-back was not exact.'
+  }
+  $remoteMetadataLines = @(& $GhPath 'repo' 'view' $RepositorySlug '--json' 'nameWithOwner,isPrivate,isArchived' 2>$null)
+  if ($LASTEXITCODE -ne 0 -or $remoteMetadataLines.Count -ne 1) {
+    throw 'Private repository metadata read-back failed.'
+  }
+  $remoteMetadata = $remoteMetadataLines[0] | ConvertFrom-Json -ErrorAction Stop
+  $privateRemote = [bool](
+    $remoteMetadata.nameWithOwner -ceq $RepositorySlug -and
+    $remoteMetadata.isPrivate -eq $true -and
+    $remoteMetadata.isArchived -eq $false
+  )
+
+  return [pscustomobject][ordered]@{
+    branch = $branch
+    head = $head
+    tree = $tree
+    trackingHead = $trackingHead
+    remoteHead = $Matches['sha']
+    clean = [bool]($status.Count -eq 0)
+    canonicalOrigin = [bool]($origin -ceq $ExpectedOrigin)
+    privateRemote = $privateRemote
+    liveRemoteRead = $true
+  }
+}
+
+function Get-HighestVersionDirectory {
+  param(
+    [Parameter(Mandatory = $true)][string]$Root,
+    [Parameter(Mandatory = $true)][string]$RequiredPrefix
+  )
+
+  $rootItem = Get-StrictDirectory -LiteralPath $Root
+  $candidates = @()
+  foreach ($directory in @(Get-ChildItem -LiteralPath $rootItem.FullName -Directory -Force -ErrorAction Stop)) {
+    if (Test-ReparsePoint -Item $directory) {
+      throw 'Runtime version directory is a reparse point.'
+    }
+    $version = $null
+    if (
+      $directory.Name.StartsWith($RequiredPrefix, [StringComparison]::Ordinal) -and
+      [Version]::TryParse($directory.Name, [ref]$version)
+    ) {
+      $candidates += [pscustomobject]@{ Item = $directory; Version = $version }
+    }
+  }
+  if ($candidates.Count -eq 0) {
+    throw 'Required runtime version is missing.'
+  }
+  return @($candidates | Sort-Object -Property Version)[-1]
+}
+
+function Invoke-VerifiedPinCanonicalizer {
+  param(
+    [Parameter(Mandatory = $true)][string]$NodePath,
+    [Parameter(Mandatory = $true)][string]$VerifierPath,
+    [Parameter(Mandatory = $true)][string]$CaptureJson,
+    [string]$ExpectedSha256
+  )
+
+  if ($NodePath.Contains('"') -or $VerifierPath.Contains('"')) {
+    throw 'Pin verifier launch path is invalid.'
+  }
+  $arguments = '"' + $VerifierPath + '" verify'
+  if (-not [string]::IsNullOrEmpty($ExpectedSha256)) {
+    $arguments += ' --expected-pin-set-sha256 ' + $ExpectedSha256.ToLowerInvariant()
+  }
+  $startInfo = New-Object Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $NodePath
+  $startInfo.Arguments = $arguments
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardInput = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  foreach ($name in @($startInfo.EnvironmentVariables.Keys)) {
+    if ([string]$name -like 'NODE_*') {
+      [void]$startInfo.EnvironmentVariables.Remove([string]$name)
+    }
+  }
+
+  $process = New-Object Diagnostics.Process
+  $process.StartInfo = $startInfo
+  try {
+    if (-not $process.Start()) {
+      throw 'Pin verifier could not start.'
+    }
+    $process.StandardInput.Write($CaptureJson)
+    $process.StandardInput.Close()
+    $stdout = $process.StandardOutput.ReadToEnd()
+    [void]$process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+      throw 'Pin verifier rejected the capture.'
+    }
+    $trimmed = $stdout.TrimEnd("`r", "`n")
+    if ([string]::IsNullOrEmpty($trimmed) -or $trimmed.Contains("`r") -or $trimmed.Contains("`n")) {
+      throw 'Pin verifier output was not one line.'
+    }
+    return $trimmed
+  }
+  finally {
+    $process.Dispose()
+  }
+}
+
+try {
+  if ($env:OS -cne 'Windows_NT') {
+    throw 'This collector requires Windows.'
+  }
+  if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+    throw 'This collector requires Windows PowerShell 5.1.'
+  }
+  if (-not [Environment]::Is64BitProcess) {
+    throw 'This collector requires a 64-bit process.'
+  }
+  foreach ($environmentName in @(
+    'DOTNET_ROOT',
+    'DOTNET_ROOT_X64',
+    'DOTNET_ROLL_FORWARD',
+    'DOTNET_ROLL_FORWARD_TO_PRERELEASE',
+    'DOTNET_STARTUP_HOOKS',
+    'DOTNET_ADDITIONAL_DEPS',
+    'DOTNET_SHARED_STORE',
+    'DOTNET_HOST_PATH'
+  )) {
+    if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($environmentName, 'Process'))) {
+      throw 'A .NET host override is present.'
+    }
+  }
+  foreach ($environmentName in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+    if (
+      (
+        [string]$environmentName -like 'NODE_*' -or
+        [string]$environmentName -like 'CORECLR_*PROFIL*' -or
+        [string]$environmentName -like 'COR_*PROFIL*'
+      ) -and
+      -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable([string]$environmentName, 'Process'))
+    ) {
+      throw 'A Node or .NET code-injection override is present.'
+    }
+  }
+
+  $projectRoot = Split-Path -Parent $PSScriptRoot
+  $developmentRoot = Split-Path -Parent $projectRoot
+  $observerRoot = Join-Path $developmentRoot 'meeting-copilot'
+  $programFilesRoot = [Environment]::GetFolderPath('ProgramFiles')
+  $systemDirectory = [Environment]::SystemDirectory
+  $gitPath = Join-Path $programFilesRoot 'Git\cmd\git.exe'
+  $ghPath = Join-Path $programFilesRoot 'GitHub CLI\gh.exe'
+  $nodePath = Join-Path $programFilesRoot 'nodejs\node.exe'
+  $windowsPowerShellPath = Join-Path $systemDirectory 'WindowsPowerShell\v1.0\powershell.exe'
+  $bcdeditPath = Join-Path $systemDirectory 'bcdedit.exe'
+  $pnputilPath = Join-Path $systemDirectory 'pnputil.exe'
+  $dotnetRoot = Join-Path $programFilesRoot 'dotnet'
+  $dotnetPath = Join-Path $dotnetRoot 'dotnet.exe'
+  $verifierPath = Join-Path $projectRoot 'tools\Verify-WvacX64ProofPins.mjs'
+
+  $currentPowerShellPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+  if (
+    -not [IO.Path]::GetFullPath($currentPowerShellPath).Equals(
+      [IO.Path]::GetFullPath($windowsPowerShellPath),
+      [StringComparison]::OrdinalIgnoreCase
+    )
+  ) {
+    throw 'Executing Windows PowerShell host is not the fixed x64 host.'
+  }
+
+  $nodeVersionOutput = @(& $nodePath '--version' 2>$null)
+  if ($LASTEXITCODE -ne 0 -or $nodeVersionOutput.Count -ne 1 -or $nodeVersionOutput[0] -notmatch '^v(?<version>(?:22|24)\.\d+\.\d+)$') {
+    throw 'Node runtime identity is invalid.'
+  }
+  $nodeVersion = $Matches['version']
+  $nodeArchitectureOutput = @(& $nodePath '-p' 'process.arch' 2>$null)
+  if ($LASTEXITCODE -ne 0 -or $nodeArchitectureOutput.Count -ne 1 -or $nodeArchitectureOutput[0] -cne 'x64') {
+    throw 'Node runtime architecture is invalid.'
+  }
+
+  $runtimeDirectory = Get-HighestVersionDirectory -Root (Join-Path $dotnetRoot 'shared\Microsoft.NETCore.App') -RequiredPrefix '10.0.'
+  $hostFxrDirectory = Get-HighestVersionDirectory -Root (Join-Path $dotnetRoot 'host\fxr') -RequiredPrefix '10.0.'
+  $registeredRoots = @()
+  foreach ($registryKey in @(
+    'HKLM:\SOFTWARE\dotnet\Setup\InstalledVersions\x64',
+    'HKLM:\SOFTWARE\WOW6432Node\dotnet\Setup\InstalledVersions\x64'
+  )) {
+    if (Test-Path -LiteralPath $registryKey -PathType Container -ErrorAction Stop) {
+      $properties = Get-ItemProperty -LiteralPath $registryKey -ErrorAction Stop
+      $installLocationProperty = $properties.PSObject.Properties['InstallLocation']
+      if (
+        $null -ne $installLocationProperty -and
+        -not [string]::IsNullOrWhiteSpace([string]$installLocationProperty.Value)
+      ) {
+        $registeredRoots += [IO.Path]::GetFullPath([string]$installLocationProperty.Value).TrimEnd('\')
+      }
+    }
+  }
+  $fixedDotnetRoot = [IO.Path]::GetFullPath($dotnetRoot).TrimEnd('\')
+  if (
+    $registeredRoots.Count -eq 0 -or
+    @($registeredRoots | Where-Object { -not $_.Equals($fixedDotnetRoot, [StringComparison]::OrdinalIgnoreCase) }).Count -ne 0
+  ) {
+    throw 'Registered x64 .NET install root does not match the fixed root.'
+  }
+
+  $packageRoot = Join-Path $projectRoot 'driver\out\package\Release\Package'
+  $liveOutputRoot = Join-Path $projectRoot 'tests\live\Wvac.LiveAudio\bin\Release\net10.0-windows10.0.26100.0\win-x64'
+  $receiptsOutputRoot = Join-Path $projectRoot 'tests\live\Wvac.ProtectedReceipts\bin\Release\net10.0-windows10.0.26100.0\win-x64'
+  $wdkRoot = Join-Path $projectRoot 'packages\Microsoft.Windows.WDK.x64.10.0.26100.6584'
+  $sdkRoot = Join-Path $projectRoot 'packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584'
+
+  $repositoryCapture = [pscustomobject][ordered]@{
+    wvac = Get-RepositoryCapture -GitPath $gitPath -GhPath $ghPath -RepositoryRoot $projectRoot -ExpectedOrigin 'https://github.com/fukamin-lab/windows-virtual-audio-cable.git' -RepositorySlug 'fukamin-lab/windows-virtual-audio-cable'
+    observer = Get-RepositoryCapture -GitPath $gitPath -GhPath $ghPath -RepositoryRoot $observerRoot -ExpectedOrigin 'https://github.com/fukamin-lab/ChappyJoin.git' -RepositorySlug 'fukamin-lab/ChappyJoin'
+  }
+
+  $readinessComponents = @(
+    New-ClosureComponent -Id 'source/tools/Get-WvacV1Readiness.ps1' -LiteralPath (Join-Path $projectRoot 'tools\Get-WvacV1Readiness.ps1')
+    New-ClosureComponent -Id 'system/bcdedit.exe' -LiteralPath $bcdeditPath
+  )
+  $observerComponents = @(
+    New-ClosureComponent -Id 'source/scripts/core/audio-routing-plan.mjs' -LiteralPath (Join-Path $observerRoot 'scripts\core\audio-routing-plan.mjs')
+    New-ClosureComponent -Id 'source/scripts/core/default-endpoint-observer-containment.mjs' -LiteralPath (Join-Path $observerRoot 'scripts\core\default-endpoint-observer-containment.mjs')
+    New-ClosureComponent -Id 'source/scripts/core/default-endpoint-observer.mjs' -LiteralPath (Join-Path $observerRoot 'scripts\core\default-endpoint-observer.mjs')
+    New-ClosureComponent -Id 'source/scripts/core/diagnostic-redaction.mjs' -LiteralPath (Join-Path $observerRoot 'scripts\core\diagnostic-redaction.mjs')
+    New-ClosureComponent -Id 'source/scripts/windows/audio-poc.mjs' -LiteralPath (Join-Path $observerRoot 'scripts\windows\audio-poc.mjs')
+    New-ClosureComponent -Id 'source/scripts/windows/CoreAudioEndpointObserver.cs' -LiteralPath (Join-Path $observerRoot 'scripts\windows\CoreAudioEndpointObserver.cs')
+    New-ClosureComponent -Id 'source/scripts/windows/default-endpoint-observer.mjs' -LiteralPath (Join-Path $observerRoot 'scripts\windows\default-endpoint-observer.mjs')
+    New-ClosureComponent -Id 'source/scripts/windows/JobContainedProcessHost.cs' -LiteralPath (Join-Path $observerRoot 'scripts\windows\JobContainedProcessHost.cs')
+    New-ClosureComponent -Id 'source/scripts/windows/job-contained-default-endpoint-observer.mjs' -LiteralPath (Join-Path $observerRoot 'scripts\windows\job-contained-default-endpoint-observer.mjs')
+    New-ClosureComponent -Id 'source/scripts/windows/Start-JobContainedDefaultEndpointObserver.ps1' -LiteralPath (Join-Path $observerRoot 'scripts\windows\Start-JobContainedDefaultEndpointObserver.ps1')
+    New-ClosureComponent -Id 'source/scripts/windows/Watch-DefaultAudioEndpoints.ps1' -LiteralPath (Join-Path $observerRoot 'scripts\windows\Watch-DefaultAudioEndpoints.ps1')
+  )
+
+  $liveAllowedNames = @(
+    'Microsoft.Windows.SDK.NET.dll',
+    'NAudio.Core.dll',
+    'NAudio.Wasapi.dll',
+    'WinRT.Runtime.dll',
+    'Wvac.LiveAudio.deps.json',
+    'Wvac.LiveAudio.dll',
+    'Wvac.LiveAudio.exe',
+    'Wvac.LiveAudio.pdb',
+    'Wvac.LiveAudio.runtimeconfig.json'
+  )
+  $liveRuntimeNames = @($liveAllowedNames | Where-Object { $_ -cne 'Wvac.LiveAudio.pdb' })
+  $receiptAllowedNames = @(
+    'Microsoft.Windows.SDK.NET.dll',
+    'WinRT.Runtime.dll',
+    'Wvac.ProtectedReceipts.deps.json',
+    'Wvac.ProtectedReceipts.dll',
+    'Wvac.ProtectedReceipts.exe',
+    'Wvac.ProtectedReceipts.pdb',
+    'Wvac.ProtectedReceipts.runtimeconfig.json'
+  )
+  $receiptRuntimeNames = @($receiptAllowedNames | Where-Object { $_ -cne 'Wvac.ProtectedReceipts.pdb' })
+
+  $capture = [pscustomobject][ordered]@{
+    schema = 'WVAC_X64_PIN_CAPTURE_V1'
+    mutatesSystem = $false
+    repositories = $repositoryCapture
+    packageSha256 = [pscustomobject][ordered]@{
+      inf = Get-StrictSha256 -LiteralPath (Join-Path $packageRoot 'VirtualAudioCable.inf')
+      sys = Get-StrictSha256 -LiteralPath (Join-Path $packageRoot 'wvac.sys')
+      cat = Get-StrictSha256 -LiteralPath (Join-Path $packageRoot 'wvac.cat')
+    }
+    closures = [pscustomobject][ordered]@{
+      readiness = @($readinessComponents)
+      observer = @($observerComponents)
+      liveHarness = @(Get-FixedOutputClosure -Root $liveOutputRoot -AllowedNames $liveAllowedNames -RuntimeNames $liveRuntimeNames)
+      protectedReceipts = @(Get-FixedOutputClosure -Root $receiptsOutputRoot -AllowedNames $receiptAllowedNames -RuntimeNames $receiptRuntimeNames)
+    }
+    runtimes = [pscustomobject][ordered]@{
+      node = [pscustomobject][ordered]@{
+        version = $nodeVersion
+        architecture = 'x64'
+        sha256 = Get-StrictSha256 -LiteralPath $nodePath
+      }
+      windowsPowerShell = [pscustomobject][ordered]@{
+        version = '5.1'
+        architecture = 'x64'
+        sha256 = Get-StrictSha256 -LiteralPath $windowsPowerShellPath
+      }
+      dotnet = [pscustomobject][ordered]@{
+        runtimeVersion = $runtimeDirectory.Version.ToString()
+        hostFxrVersion = $hostFxrDirectory.Version.ToString()
+        architecture = 'x64'
+        registeredInstallRootMatches = $true
+        executableSha256 = Get-StrictSha256 -LiteralPath $dotnetPath
+        hostFxrComponents = @(Get-DirectoryFileClosure -Root $hostFxrDirectory.Item.FullName)
+        netCoreComponents = @(Get-DirectoryFileClosure -Root $runtimeDirectory.Item.FullName)
+      }
+    }
+    directTools = [pscustomobject][ordered]@{
+      devgen = Get-StrictSha256 -LiteralPath (Join-Path $wdkRoot 'c\tools\10.0.26100.0\x64\devgen.exe')
+      inf2cat = Get-StrictSha256 -LiteralPath (Join-Path $wdkRoot 'c\bin\10.0.26100.0\x86\Inf2Cat.exe')
+      signtool = Get-StrictSha256 -LiteralPath (Join-Path $sdkRoot 'c\bin\10.0.26100.0\x64\signtool.exe')
+      pnputil = Get-StrictSha256 -LiteralPath $pnputilPath
+    }
+  }
+
+  $captureJson = $capture | ConvertTo-Json -Compress -Depth 12
+  $verifiedJson = Invoke-VerifiedPinCanonicalizer -NodePath $nodePath -VerifierPath $verifierPath -CaptureJson $captureJson -ExpectedSha256 $ExpectedPinSetSha256
+  $postRepositoryCapture = [pscustomobject][ordered]@{
+    wvac = Get-RepositoryCapture -GitPath $gitPath -GhPath $ghPath -RepositoryRoot $projectRoot -ExpectedOrigin 'https://github.com/fukamin-lab/windows-virtual-audio-cable.git' -RepositorySlug 'fukamin-lab/windows-virtual-audio-cable'
+    observer = Get-RepositoryCapture -GitPath $gitPath -GhPath $ghPath -RepositoryRoot $observerRoot -ExpectedOrigin 'https://github.com/fukamin-lab/ChappyJoin.git' -RepositorySlug 'fukamin-lab/ChappyJoin'
+  }
+  if (
+    ($repositoryCapture | ConvertTo-Json -Compress -Depth 4) -cne
+    ($postRepositoryCapture | ConvertTo-Json -Compress -Depth 4)
+  ) {
+    throw 'Repository state changed during pin capture.'
+  }
+  [Console]::Out.WriteLine($verifiedJson)
+  exit 0
+}
+catch {
+  [Console]::Error.WriteLine('WVAC x64 pin capture failed.')
+  exit 1
+}

@@ -7,7 +7,7 @@ const runbook = await readFile(
   "utf8",
 );
 
-test("x64 runbook is explicitly non-authorizing and current state remains blocked", () => {
+test("x64 runbook is explicitly non-authorizing and preserves the historical blocked checkpoint", () => {
   assert.match(runbook, /does not authorize any action/u);
   assert.match(runbook, /As of 2026-08-21 the overall proof gate is `BLOCKED`/u);
   assert.match(runbook, /two separate elevated Windows PowerShell 5\.1 samples are field-stable/iu);
@@ -37,6 +37,38 @@ test("x64 runbook is explicitly non-authorizing and current state remains blocke
   );
 });
 
+test("runbook derives an exact path-free verified pin set before approval and rechecks it", () => {
+  assert.match(
+    runbook,
+    /\[Environment\]::SystemDirectory.*WindowsPowerShell\\v1\.0\\powershell\.exe/isu,
+  );
+  assert.match(runbook, /\$fixedWindowsPowerShell.*Get-WvacX64ProofPins\.ps1/isu);
+  assert.match(runbook, /live `ls-remote` read-back/iu);
+  assert.match(runbook, /local HEAD, `origin\/main` and the private canonical live remote equal/iu);
+  assert.match(runbook, /eight tool pins.*domain-separated bounded execution-closure digests/isu);
+  assert.match(runbook, /DevGen, Inf2Cat, SignTool and PnPUtil are direct file SHA-256/u);
+  assert.match(runbook, /Node -> Windows PowerShell -> C# source chain/iu);
+  assert.match(runbook, /complete selected Microsoft\.NETCore\.App directory/u);
+  assert.match(runbook, /PDB files are required.*excluded from the execution-closure digests/isu);
+  assert.match(runbook, /only the verified pin set is emitted.*neither contains an absolute path, RunId, selector or authority/isu);
+  assert.match(runbook, /neither is written to Git or the production receipt root/iu);
+  assert.match(runbook, /-ExpectedPinSetSha256 <approved-pin-set-sha256>/u);
+  assert.match(runbook, /Any mismatch returns nonzero and stops before RunId/iu);
+  assert.match(runbook, /rejects every nonempty process-local `NODE_\*` or \.NET host override/iu);
+  assert.match(runbook, /executing host is the fixed x64 Windows PowerShell 5\.1 binary/iu);
+  assert.match(runbook, /fixed Program Files \.NET root matches every registered x64 install root/iu);
+  assert.match(runbook, /all `NODE_\*` values removed.*self-checks its executing Node hash\/version\/architecture/isu);
+  assert.match(runbook, /fixed Program Files locations.*`\[Environment\]::SystemDirectory`/isu);
+  assert.match(runbook, /repeats both complete repository captures.*byte-equivalent to the opening capture/isu);
+  assert.match(runbook, /fresh Owner Windows PowerShell process.*Node and \.NET override variables are absent/iu);
+  assert.match(runbook, /Setting `DOTNET_ROOT_X64` is process-local only/iu);
+  assert.match(runbook, /do not set a machine\/user environment value.*roll-forward\/additional-deps\/shared-store override/isu);
+  assert.match(runbook, /never accepts a caller-supplied `sourceAndToolPinsMatch` boolean/u);
+  assert.match(runbook, /requires two byte-stable pin-set capture samples/iu);
+  assert.match(runbook, /exact-binds the independent-review evidence.*`pinSetSha256`/iu);
+  assert.match(runbook, /independently reviewed closure policy\/output/iu);
+});
+
 test("BitLocker protection is restored and proved before the single preliminary reboot", () => {
   const resume = runbook.indexOf("Resume-BitLocker -MountPoint \"C:\"");
   const protectionReadback = runbook.indexOf("two stable elevated read-backs proving Protection On");
@@ -51,6 +83,17 @@ test("BitLocker protection is restored and proved before the single preliminary 
   assert.match(runbook, /If pending reboot remains, do not reboot a second time/u);
   assert.match(runbook, /Only when every gate passes may execution proceed to Phase 1/u);
   assert.match(runbook, /all stop and final paths preserve or restore On/u);
+  assert.match(
+    runbook,
+    /pre-approval gate.*neither accepts nor creates a plan or RunId.*Only after the grouped approval.*preliminary reboot.*Phase 1 generate one lowercase UUID v4/isu,
+  );
+  assert.match(runbook, /createFreshProofPlanFromPinSet.*approved pre-approval `pinSetSha256`/isu);
+  assert.match(
+    runbook,
+    /per-boot invariant.*preliminary, Secure-Boot-off, TESTSIGNING-on and restoration reboots/isu,
+  );
+  assert.match(runbook, /No path or process-local binding survives a reboot by assumption/iu);
+  assert.match(runbook, /mismatch.*never suppresses best-effort execution.*security inverses/isu);
 });
 
 test("x64 runbook fixes the exact target, hashes, one attempt, and audio gate", () => {
@@ -122,7 +165,7 @@ test("runbook fixes stdin-only endpoint attestation and its private receipt boun
 
 test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order", () => {
   const verifyCommands = [...runbook.matchAll(
-    /^Get-Content -Raw -LiteralPath \$selectorPath \| dotnet run --project tests\/live\/Wvac\.LiveAudio\/Wvac\.LiveAudio\.csproj -c Release --no-build -- verify --selector-stdin --mode (shared|exclusive) --case (a|b|simultaneous) --seconds (10|300|1800)$/gmu,
+    /^Get-Content -Raw -LiteralPath \$selectorPath \| & \$liveHarness verify --selector-stdin --mode (shared|exclusive) --case (a|b|simultaneous) --seconds (10|300|1800)$/gmu,
   )].map((match) => [match[1], match[2], Number(match[3])]);
   assert.deepEqual(verifyCommands, [
     ["shared", "a", 10],
@@ -144,7 +187,8 @@ test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order
     ["exclusive", "b", 1_800],
     ["exclusive", "simultaneous", 1_800],
   ]);
-  assert.doesNotMatch(runbook, /^dotnet run[^\n]*--case all/gmu);
+  assert.doesNotMatch(runbook, /^(?:Get-Content[^\n]*\|\s*)?dotnet run\b/gmu);
+  assert.doesNotMatch(runbook, /^npm run\b/gmu);
   assert.equal((runbook.match(/^Get-Content[^\n]*verify --selector-stdin/gmu) ?? []).length, 18);
   assert.match(runbook, /`--case all` is rejected/u);
   assert.match(runbook, /short.*10 seconds.*five-minute.*300 seconds.*thirty-minute.*1,800 seconds/isu);
@@ -207,8 +251,8 @@ test("every mutation has an exact bounded restoration and final proof", () => {
     /TESTSIGNING element.*restore its exact baseline presence\/value/isu,
     /Create exactly one ROOT device.*remove only the captured device instance/isu,
     /add\/install exactly one run-owned driver package.*captured published OEM INF/isu,
-    /baseline element absent: `bcdedit \/deletevalue \{current\} testsigning`/u,
-    /baseline element present and explicit Off: `bcdedit \/set \{current\} testsigning off`/u,
+    /baseline element absent: `& \$bcdedit \/deletevalue '\{current\}' testsigning`/u,
+    /baseline element present and explicit Off: `& \$bcdedit \/set '\{current\}' testsigning off`/u,
     /two stable elevated readiness samples and two stable `snapshot-digest` samples/isu,
     /identical default digest.*identical full inventory digest.*identical flow\/state count vector/isu,
     /Before the final digest comparison.*certificate/isu,
@@ -256,10 +300,35 @@ test("runbook forbids broad or second-hypothesis mutation", () => {
   assert.match(runbook, /nointegritychecks.*invariants/isu);
   assert.match(runbook, /HVCI.*KMCI.*invariants/isu);
   assert.match(runbook, /Never change default audio/isu);
-  assert.doesNotMatch(runbook, /pnputil[^\n]*\/force/iu);
+  assert.doesNotMatch(runbook, /(?:pnputil|\$pnputil)[^\n]*\/force/iu);
   assert.doesNotMatch(runbook, /nointegritychecks\s+(?:on|off)/iu);
-  assert.doesNotMatch(runbook, /pnputil \/delete-driver \*/iu);
+  assert.doesNotMatch(runbook, /(?:pnputil|\$pnputil) \/delete-driver \*/iu);
   assert.doesNotMatch(runbook, /OLD-RUN-ID|d79c12d|WvacBuild/iu);
+});
+
+test("every proof executable is resolved from a fixed path and never launched by bare name", () => {
+  for (const variable of [
+    "observerNode",
+    "liveHarness",
+    "protectedReceipts",
+    "devgen",
+    "inf2cat",
+    "signtool",
+    "pnputil",
+    "bcdedit",
+  ]) {
+    assert.match(runbook, new RegExp(`\\$${variable} = Join-Path`, "u"));
+  }
+  for (const command of ["devgen", "pnputil", "bcdedit", "Inf2Cat", "signtool", "node.exe"]) {
+    assert.doesNotMatch(
+      runbook,
+      new RegExp(`^\\s*${command}(?:\\.exe)?\\s+\\/`, "imu"),
+    );
+  }
+  assert.match(runbook, /Use only these variables with PowerShell's call operator/iu);
+  assert.match(runbook, /& \$devgen \/add/iu);
+  assert.match(runbook, /& \$pnputil \/add-driver/iu);
+  assert.match(runbook, /& \$bcdedit \/set '\{current\}' testsigning on/iu);
 });
 
 test("runbook links only primary Microsoft command references", () => {

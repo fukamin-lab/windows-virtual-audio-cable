@@ -1,0 +1,287 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+import {
+  createVerifiedX64ProofPinSet,
+  normalizeVerifiedX64ProofPinSet,
+  X64_PROOF_FIXED_DIRECT_TOOL_SHA256,
+  X64_PROOF_FIXED_PACKAGE_SHA256,
+  X64_PROOF_PIN_CAPTURE_SCHEMA,
+  X64_PROOF_PIN_COMPONENT_IDS,
+  X64_VERIFIED_PIN_SET_SCHEMA,
+} from "../src/reference/x64-proof-pins.mjs";
+
+const collectorSource = await readFile(
+  new URL("../tools/Get-WvacX64ProofPins.ps1", import.meta.url),
+  "utf8",
+);
+const verifierSource = await readFile(
+  new URL("../tools/Verify-WvacX64ProofPins.mjs", import.meta.url),
+  "utf8",
+);
+
+function digest(character) {
+  return character.repeat(64);
+}
+
+function components(ids, character = "a") {
+  return ids.map((id, index) => ({
+    id,
+    sha256: digest(((Number.parseInt(character, 16) + index) % 16).toString(16)),
+  }));
+}
+
+function repository(head, tree) {
+  return {
+    branch: "main",
+    head,
+    tree,
+    trackingHead: head,
+    remoteHead: head,
+    clean: true,
+    canonicalOrigin: true,
+    privateRemote: true,
+    liveRemoteRead: true,
+  };
+}
+
+function rawCapture() {
+  return {
+    schema: X64_PROOF_PIN_CAPTURE_SCHEMA,
+    mutatesSystem: false,
+    repositories: {
+      wvac: repository("1".repeat(40), "2".repeat(40)),
+      observer: repository("3".repeat(40), "4".repeat(40)),
+    },
+    packageSha256: structuredClone(X64_PROOF_FIXED_PACKAGE_SHA256),
+    closures: {
+      readiness: components(X64_PROOF_PIN_COMPONENT_IDS.readiness, "1"),
+      observer: components(X64_PROOF_PIN_COMPONENT_IDS.observer, "2"),
+      liveHarness: components(X64_PROOF_PIN_COMPONENT_IDS.liveHarness, "3"),
+      protectedReceipts: components(
+        X64_PROOF_PIN_COMPONENT_IDS.protectedReceipts,
+        "4",
+      ),
+    },
+    runtimes: {
+      node: {
+        version: "22.14.0",
+        architecture: "x64",
+        sha256: digest("5"),
+      },
+      windowsPowerShell: {
+        version: "5.1",
+        architecture: "x64",
+        sha256: digest("6"),
+      },
+      dotnet: {
+        runtimeVersion: "10.0.11",
+        hostFxrVersion: "10.0.11",
+        architecture: "x64",
+        registeredInstallRootMatches: true,
+        executableSha256: digest("7"),
+        hostFxrComponents: [{ id: "hostfxr.dll", sha256: digest("8") }],
+        netCoreComponents: [
+          { id: "System.Private.CoreLib.dll", sha256: digest("9") },
+          { id: "coreclr.dll", sha256: digest("a") },
+          { id: "hostpolicy.dll", sha256: digest("b") },
+        ],
+      },
+    },
+    directTools: {
+      ...structuredClone(X64_PROOF_FIXED_DIRECT_TOOL_SHA256),
+      pnputil: digest("c"),
+    },
+  };
+}
+
+test("verified pin sets are deterministic, ordered, domain-separated, and privacy-safe", () => {
+  const input = rawCapture();
+  const expected = createVerifiedX64ProofPinSet(input);
+  const reordered = structuredClone(input);
+  for (const name of Object.keys(reordered.closures)) reordered.closures[name].reverse();
+  reordered.runtimes.dotnet.netCoreComponents.reverse();
+  const actual = createVerifiedX64ProofPinSet(reordered);
+
+  assert.deepEqual(actual, expected);
+  assert.equal(actual.schema, X64_VERIFIED_PIN_SET_SCHEMA);
+  assert.equal(actual.mutatesSystem, false);
+  assert.equal(actual.sourceCommit, input.repositories.wvac.head);
+  assert.equal(actual.observerSourceCommit, input.repositories.observer.head);
+  assert.notEqual(actual.toolPins.readiness, actual.toolPins.observer);
+  assert.notEqual(actual.toolPins.liveHarness, actual.toolPins.protectedReceipts);
+  assert.match(actual.pinSetSha256, /^[a-f0-9]{64}$/u);
+  assert.doesNotMatch(
+    JSON.stringify(actual),
+    /(?:[A-Z]:\\|RunId|runId|authority|approval|privateKey|thumbprint)/u,
+  );
+  assert.ok(Object.isFrozen(actual));
+  assert.ok(Object.isFrozen(actual.toolPins));
+});
+
+test("fixed closure policy rejects missing, extra, and duplicate components", () => {
+  const missing = rawCapture();
+  missing.closures.observer.pop();
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(missing),
+    /fixed component policy/u,
+  );
+
+  const extra = rawCapture();
+  extra.closures.liveHarness.push({ id: "output/unreviewed.dll", sha256: digest("d") });
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(extra),
+    /fixed component policy/u,
+  );
+
+  const duplicate = rawCapture();
+  duplicate.runtimes.dotnet.netCoreComponents.push({
+    id: "CORECLR.DLL",
+    sha256: digest("d"),
+  });
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(duplicate),
+    /duplicate component id/u,
+  );
+});
+
+test("repository cleanliness, canonical identity, and live remote equality are mandatory", () => {
+  for (const mutate of [
+    (input) => { input.repositories.wvac.clean = false; },
+    (input) => { input.repositories.wvac.canonicalOrigin = false; },
+    (input) => { input.repositories.wvac.privateRemote = false; },
+    (input) => { input.repositories.wvac.liveRemoteRead = false; },
+    (input) => { input.repositories.wvac.trackingHead = "5".repeat(40); },
+    (input) => { input.repositories.observer.remoteHead = "6".repeat(40); },
+    (input) => { input.repositories.observer.branch = "feature"; },
+  ]) {
+    const input = rawCapture();
+    mutate(input);
+    assert.throws(() => createVerifiedX64ProofPinSet(input));
+  }
+});
+
+test("fixed package and WDK tools reject drift while runtime and pnputil drift repin", () => {
+  const baseline = createVerifiedX64ProofPinSet(rawCapture());
+
+  const packageDrift = rawCapture();
+  packageDrift.packageSha256.sys = digest("d");
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(packageDrift),
+    /fixed SHA-256/u,
+  );
+
+  const toolDrift = rawCapture();
+  toolDrift.directTools.inf2cat = digest("e");
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(toolDrift),
+    /fixed SHA-256/u,
+  );
+
+  const pnputilDrift = rawCapture();
+  pnputilDrift.directTools.pnputil = digest("d");
+  const repinnedPnputil = createVerifiedX64ProofPinSet(pnputilDrift);
+  assert.notEqual(repinnedPnputil.toolPins.pnputil, baseline.toolPins.pnputil);
+  assert.notEqual(repinnedPnputil.pinSetSha256, baseline.pinSetSha256);
+
+  const runtimeDrift = rawCapture();
+  runtimeDrift.runtimes.dotnet.netCoreComponents[0].sha256 = digest("e");
+  const repinnedRuntime = createVerifiedX64ProofPinSet(runtimeDrift);
+  assert.notEqual(repinnedRuntime.toolPins.liveHarness, baseline.toolPins.liveHarness);
+  assert.notEqual(
+    repinnedRuntime.toolPins.protectedReceipts,
+    baseline.toolPins.protectedReceipts,
+  );
+
+  const unregisteredRuntime = rawCapture();
+  unregisteredRuntime.runtimes.dotnet.registeredInstallRootMatches = false;
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(unregisteredRuntime),
+    /install root is not the registered x64 root/u,
+  );
+});
+
+test("verified pin set normalization rejects content, digest, and shape drift", () => {
+  const verified = createVerifiedX64ProofPinSet(rawCapture());
+  assert.deepEqual(normalizeVerifiedX64ProofPinSet(structuredClone(verified)), verified);
+
+  const contentDrift = structuredClone(verified);
+  contentDrift.toolPins.pnputil = digest("d");
+  assert.throws(
+    () => normalizeVerifiedX64ProofPinSet(contentDrift),
+    /digest does not match/u,
+  );
+
+  const digestDrift = structuredClone(verified);
+  digestDrift.pinSetSha256 = digest("e");
+  assert.throws(
+    () => normalizeVerifiedX64ProofPinSet(digestDrift),
+    /digest does not match/u,
+  );
+
+  const extra = structuredClone(verified);
+  extra.absolutePath = "C:\\private";
+  assert.throws(() => normalizeVerifiedX64ProofPinSet(extra), /invalid shape/u);
+});
+
+test("collector and verifier source fix the reviewed closures and expose no mutation surface", () => {
+  assert.match(collectorSource, /WVAC_X64_PIN_CAPTURE_V1/u);
+  assert.match(collectorSource, /git\.exe/iu);
+  assert.match(collectorSource, /gh\.exe/iu);
+  assert.match(collectorSource, /Git\\cmd\\git\.exe/u);
+  assert.match(collectorSource, /GitHub CLI\\gh\.exe/u);
+  assert.match(collectorSource, /nodejs\\node\.exe/u);
+  assert.match(collectorSource, /\[Environment\]::SystemDirectory/u);
+  assert.doesNotMatch(collectorSource, /Get-Command\s+'(?:git|gh|node)\.exe'/iu);
+  assert.match(collectorSource, /nameWithOwner,isPrivate,isArchived/u);
+  assert.match(collectorSource, /ls-remote.*refs\/heads\/main/isu);
+  assert.match(collectorSource, /status.*--porcelain=v1.*--untracked-files=all/isu);
+  assert.match(collectorSource, /ConvertTo-Json -Compress/u);
+  assert.match(collectorSource, /mutatesSystem = \$false/u);
+  assert.match(collectorSource, /DOTNET_ROOT_X64/u);
+  assert.match(collectorSource, /DOTNET_STARTUP_HOOKS/u);
+  assert.match(collectorSource, /CORECLR_\*PROFIL\*/u);
+  assert.match(collectorSource, /COR_\*PROFIL\*/u);
+  assert.match(collectorSource, /GetCurrentProcess\(\)\.MainModule\.FileName/u);
+  assert.match(collectorSource, /InstalledVersions\\x64/u);
+  assert.match(collectorSource, /registeredInstallRootMatches = \$true/u);
+  assert.match(collectorSource, /EnvironmentVariables\.Remove/u);
+  assert.match(collectorSource, /\[string\]\$environmentName -like 'NODE_\*'/u);
+  assert.match(collectorSource, /Invoke-VerifiedPinCanonicalizer/u);
+  assert.match(collectorSource, /ExpectedPinSetSha256/u);
+  assert.match(collectorSource, /Repository state changed during pin capture\./u);
+  assert.equal(
+    (collectorSource.match(/Get-RepositoryCapture -GitPath \$gitPath/gmu) ?? []).length,
+    4,
+  );
+  assert.match(collectorSource, /Wvac\.LiveAudio\.pdb/u);
+  assert.match(collectorSource, /Wvac\.ProtectedReceipts\.pdb/u);
+  assert.match(collectorSource, /-cne 'Wvac\.LiveAudio\.pdb'/u);
+  assert.match(collectorSource, /-cne 'Wvac\.ProtectedReceipts\.pdb'/u);
+  for (const ids of Object.values(X64_PROOF_PIN_COMPONENT_IDS)) {
+    for (const id of ids) {
+      const collectorLiteral = id.startsWith("output/") ? id.slice("output/".length) : id;
+      assert.ok(collectorSource.includes(`'${collectorLiteral}'`));
+    }
+  }
+  for (const forbidden of [
+    /\bNew-Item\b/iu,
+    /\bSet-Content\b/iu,
+    /\bAdd-Content\b/iu,
+    /\bRemove-Item\b/iu,
+    /\bCopy-Item\b/iu,
+    /\bMove-Item\b/iu,
+    /\bStart-Process\b/iu,
+    /\bResume-BitLocker\b/iu,
+    /\bSuspend-BitLocker\b/iu,
+    /\bbcdedit(?:\.exe)?\s+\/(?:set|deletevalue)\b/iu,
+    /\bpnputil(?:\.exe)?\s+\/(?:add-driver|delete-driver)\b/iu,
+  ]) {
+    assert.doesNotMatch(collectorSource, forbidden);
+  }
+  assert.match(verifierSource, /MAXIMUM_CAPTURE_BYTES/u);
+  assert.match(verifierSource, /process\.execPath/u);
+  assert.match(verifierSource, /--expected-pin-set-sha256/u);
+  assert.doesNotMatch(verifierSource, /node:child_process|spawn|execFile|writeFile/iu);
+});

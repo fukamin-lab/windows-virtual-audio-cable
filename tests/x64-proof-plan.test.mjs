@@ -6,8 +6,16 @@ import {
   X64_FRESH_PROOF_PLAN_SCHEMA_VERSION,
   assessPreApprovalGate,
   createFreshProofPlan,
+  createFreshProofPlanFromPinSet,
   createPlannedProofRecord,
 } from "../src/reference/x64-proof-plan.mjs";
+import {
+  createVerifiedX64ProofPinSet,
+  X64_PROOF_FIXED_DIRECT_TOOL_SHA256,
+  X64_PROOF_FIXED_PACKAGE_SHA256,
+  X64_PROOF_PIN_CAPTURE_SCHEMA,
+  X64_PROOF_PIN_COMPONENT_IDS,
+} from "../src/reference/x64-proof-pins.mjs";
 
 const liveRunnerSource = await readFile(
   new URL("./live/Wvac.LiveAudio/LiveAudioRunner.cs", import.meta.url),
@@ -16,6 +24,70 @@ const liveRunnerSource = await readFile(
 
 function digest(character) {
   return character.repeat(64);
+}
+
+function pinComponents(ids, character) {
+  return ids.map((id) => ({ id, sha256: digest(character) }));
+}
+
+function pinRepository(head, tree) {
+  return {
+    branch: "main",
+    head,
+    tree,
+    trackingHead: head,
+    remoteHead: head,
+    clean: true,
+    canonicalOrigin: true,
+    privateRemote: true,
+    liveRemoteRead: true,
+  };
+}
+
+function pinSet() {
+  return createVerifiedX64ProofPinSet({
+    schema: X64_PROOF_PIN_CAPTURE_SCHEMA,
+    mutatesSystem: false,
+    repositories: {
+      wvac: pinRepository("1".repeat(40), "2".repeat(40)),
+      observer: pinRepository("3".repeat(40), "4".repeat(40)),
+    },
+    packageSha256: structuredClone(X64_PROOF_FIXED_PACKAGE_SHA256),
+    closures: {
+      readiness: pinComponents(X64_PROOF_PIN_COMPONENT_IDS.readiness, "1"),
+      observer: pinComponents(X64_PROOF_PIN_COMPONENT_IDS.observer, "2"),
+      liveHarness: pinComponents(X64_PROOF_PIN_COMPONENT_IDS.liveHarness, "3"),
+      protectedReceipts: pinComponents(
+        X64_PROOF_PIN_COMPONENT_IDS.protectedReceipts,
+        "4",
+      ),
+    },
+    runtimes: {
+      node: { version: "22.14.0", architecture: "x64", sha256: digest("5") },
+      windowsPowerShell: {
+        version: "5.1",
+        architecture: "x64",
+        sha256: digest("6"),
+      },
+      dotnet: {
+        runtimeVersion: "10.0.11",
+        hostFxrVersion: "10.0.11",
+        architecture: "x64",
+        registeredInstallRootMatches: true,
+        executableSha256: digest("7"),
+        hostFxrComponents: [{ id: "hostfxr.dll", sha256: digest("8") }],
+        netCoreComponents: [
+          { id: "System.Private.CoreLib.dll", sha256: digest("9") },
+          { id: "coreclr.dll", sha256: digest("a") },
+          { id: "hostpolicy.dll", sha256: digest("b") },
+        ],
+      },
+    },
+    directTools: {
+      ...structuredClone(X64_PROOF_FIXED_DIRECT_TOOL_SHA256),
+      pnputil: digest("c"),
+    },
+  });
 }
 
 function planInput() {
@@ -47,7 +119,19 @@ function evidence(value = true) {
   return {
     elevatedSamplesStable: value,
     elevatedReadbackComplete: value,
-    sourceAndToolPinsMatch: value,
+    pinSetCaptureSamplesStable: value,
+    pinSetIndependentReviewPassed: value,
+    wvacCoreTestsPassed: value,
+    wvacNativeTestsPassed: value,
+    chappyObserverTestsPassed: value,
+    liveHarnessSelftestPassed: value,
+    protectedReceiptsSelftestPassed: value,
+    protectedReceiptsMissingRootVerifyPassed: value,
+    targetAbsentProbeSamplesStable: value,
+    targetAbsentAttestorSmokePassed: value,
+    observerPreflightPassed: value,
+    productionReceiptRootReadSucceeded: value,
+    productionReceiptRootAbsent: value,
     endpointAttestorReady: value,
     protectedReceiptContractReady: value,
     bootAndCodeIntegrityBaselineExact: value,
@@ -65,6 +149,7 @@ function evidence(value = true) {
     audioSamplesStable: value,
     defaultDigestCaptured: value,
     audioInventoryDigestCaptured: value,
+    independentlyReviewedPinSetSha256: pinSet().pinSetSha256,
   };
 }
 
@@ -481,8 +566,8 @@ test("planned selectors are fresh and deterministic without pretending captured 
 });
 
 test("the pre-approval gate can only block or request Owner approval", () => {
-  const plan = createFreshProofPlan(planInput());
-  assert.deepEqual(assessPreApprovalGate({ plan, evidence: evidence() }), {
+  const pins = pinSet();
+  assert.deepEqual(assessPreApprovalGate({ pinSet: pins, evidence: evidence() }), {
     verdict: "OWNER_APPROVAL_REQUIRED",
     reasons: ["OS_SECURITY_DEVICE_AND_REBOOT_MUTATIONS_REQUIRE_OWNER_APPROVAL"],
   });
@@ -490,7 +575,7 @@ test("the pre-approval gate can only block or request Owner approval", () => {
   const pendingPreliminaryReboot = evidence();
   pendingPreliminaryReboot.pendingReboot = true;
   pendingPreliminaryReboot.pendingRebootExactlyClassifiedNonTarget = true;
-  assert.deepEqual(assessPreApprovalGate({ plan, evidence: pendingPreliminaryReboot }), {
+  assert.deepEqual(assessPreApprovalGate({ pinSet: pins, evidence: pendingPreliminaryReboot }), {
     verdict: "OWNER_APPROVAL_REQUIRED",
     reasons: [
       "GROUPED_OWNER_APPROVAL_INCLUDES_ONE_CLASSIFIED_PRELIMINARY_REBOOT_AFTER_PROTECTION_ON_AND_CONDITIONAL_MUTATIONS",
@@ -500,7 +585,7 @@ test("the pre-approval gate can only block or request Owner approval", () => {
   const ownerMustConfirmRecoveryAccess = evidence();
   ownerMustConfirmRecoveryAccess.recoveryMaterialAccessConfirmed = false;
   assert.deepEqual(assessPreApprovalGate({
-    plan,
+    pinSet: pins,
     evidence: ownerMustConfirmRecoveryAccess,
   }), {
     verdict: "OWNER_APPROVAL_REQUIRED",
@@ -515,7 +600,7 @@ test("the pre-approval gate can only block or request Owner approval", () => {
   rebootAndRecoveryConfirmation.pendingRebootExactlyClassifiedNonTarget = true;
   rebootAndRecoveryConfirmation.recoveryMaterialAccessConfirmed = false;
   assert.deepEqual(assessPreApprovalGate({
-    plan,
+    pinSet: pins,
     evidence: rebootAndRecoveryConfirmation,
   }), {
     verdict: "OWNER_APPROVAL_REQUIRED",
@@ -528,7 +613,7 @@ test("the pre-approval gate can only block or request Owner approval", () => {
   const protectionMustBeRestored = evidence();
   protectionMustBeRestored.bitLockerProtectionOn = false;
   protectionMustBeRestored.bitLockerProtectionOff = true;
-  assert.deepEqual(assessPreApprovalGate({ plan, evidence: protectionMustBeRestored }), {
+  assert.deepEqual(assessPreApprovalGate({ pinSet: pins, evidence: protectionMustBeRestored }), {
     verdict: "OWNER_APPROVAL_REQUIRED",
     reasons: [
       "GROUPED_OWNER_APPROVAL_FIRST_RESUMES_BITLOCKER_AND_REQUIRES_TWO_STABLE_PROTECTION_ON_READBACKS_BEFORE_ANY_REBOOT",
@@ -538,10 +623,20 @@ test("the pre-approval gate can only block or request Owner approval", () => {
 
   const unclassifiedPendingReboot = evidence();
   unclassifiedPendingReboot.pendingReboot = true;
-  assert.deepEqual(assessPreApprovalGate({ plan, evidence: unclassifiedPendingReboot }), {
+  assert.deepEqual(assessPreApprovalGate({ pinSet: pins, evidence: unclassifiedPendingReboot }), {
     verdict: "BLOCKED",
     reasons: ["PENDING_REBOOT_NOT_EXACTLY_CLASSIFIED_NON_TARGET"],
   });
+
+  const stalePendingRebootClassification = evidence();
+  stalePendingRebootClassification.pendingRebootExactlyClassifiedNonTarget = true;
+  assert.deepEqual(
+    assessPreApprovalGate({ pinSet: pins, evidence: stalePendingRebootClassification }),
+    {
+      verdict: "BLOCKED",
+      reasons: ["PENDING_REBOOT_CLASSIFICATION_WITHOUT_PENDING_REBOOT"],
+    },
+  );
 
   const blockedEvidence = evidence();
   blockedEvidence.elevatedSamplesStable = false;
@@ -552,7 +647,7 @@ test("the pre-approval gate can only block or request Owner approval", () => {
   blockedEvidence.recoveryMaterialAccessConfirmed = false;
   blockedEvidence.pendingReboot = true;
   blockedEvidence.pendingRebootExactlyClassifiedNonTarget = true;
-  assert.deepEqual(assessPreApprovalGate({ plan, evidence: blockedEvidence }), {
+  assert.deepEqual(assessPreApprovalGate({ pinSet: pins, evidence: blockedEvidence }), {
     verdict: "BLOCKED",
     reasons: [
       "ELEVATED_SAMPLES_NOT_STABLE",
@@ -573,7 +668,7 @@ test("the pre-approval gate can only block or request Owner approval", () => {
     blockedEvidence,
   ]) {
     assert.doesNotMatch(
-      assessPreApprovalGate({ plan, evidence: currentEvidence }).verdict,
+      assessPreApprovalGate({ pinSet: pins, evidence: currentEvidence }).verdict,
       /READY|PASS/u,
     );
   }
@@ -587,7 +682,7 @@ test("once every non-owner prerequisite passes, the exact current security-state
   current.pendingReboot = true;
   current.pendingRebootExactlyClassifiedNonTarget = true;
   assert.deepEqual(
-    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: current }),
+    assessPreApprovalGate({ pinSet: pinSet(), evidence: current }),
     {
       verdict: "OWNER_APPROVAL_REQUIRED",
       reasons: [
@@ -599,9 +694,9 @@ test("once every non-owner prerequisite passes, the exact current security-state
   );
 });
 
-test("the actual repository state keeps the attestor and receipt contract ready but remains blocked on pins", () => {
+test("an unreviewed verified pin set remains blocked without weakening other evidence", () => {
   const current = evidence();
-  current.sourceAndToolPinsMatch = false;
+  current.pinSetIndependentReviewPassed = false;
   current.protectedReceiptContractReady = true;
   current.bitLockerProtectionOn = false;
   current.bitLockerProtectionOff = true;
@@ -609,11 +704,91 @@ test("the actual repository state keeps the attestor and receipt contract ready 
   current.pendingReboot = true;
   current.pendingRebootExactlyClassifiedNonTarget = true;
   assert.deepEqual(
-    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: current }),
+    assessPreApprovalGate({ pinSet: pinSet(), evidence: current }),
     {
       verdict: "BLOCKED",
-      reasons: ["SOURCE_OR_TOOL_PIN_MISMATCH"],
+      reasons: ["PIN_SET_INDEPENDENT_REVIEW_NOT_PASSED"],
     },
+  );
+});
+
+test("independent pin review is exact-bound to the supplied pin-set digest", () => {
+  const current = evidence();
+  current.independentlyReviewedPinSetSha256 = digest("f");
+  assert.deepEqual(
+    assessPreApprovalGate({ pinSet: pinSet(), evidence: current }),
+    {
+      verdict: "BLOCKED",
+      reasons: ["INDEPENDENTLY_REVIEWED_PIN_SET_DIGEST_MISMATCH"],
+    },
+  );
+});
+
+test("each autonomous source and read-only prerequisite fails closed", () => {
+  const required = [
+    ["pinSetCaptureSamplesStable", "PIN_SET_CAPTURE_SAMPLES_NOT_STABLE"],
+    ["pinSetIndependentReviewPassed", "PIN_SET_INDEPENDENT_REVIEW_NOT_PASSED"],
+    ["wvacCoreTestsPassed", "WVAC_CORE_TESTS_NOT_PASSED"],
+    ["wvacNativeTestsPassed", "WVAC_NATIVE_TESTS_NOT_PASSED"],
+    ["chappyObserverTestsPassed", "CHAPPY_OBSERVER_TESTS_NOT_PASSED"],
+    ["liveHarnessSelftestPassed", "LIVE_HARNESS_SELFTEST_NOT_PASSED"],
+    ["protectedReceiptsSelftestPassed", "PROTECTED_RECEIPTS_SELFTEST_NOT_PASSED"],
+    [
+      "protectedReceiptsMissingRootVerifyPassed",
+      "PROTECTED_RECEIPTS_MISSING_ROOT_VERIFY_NOT_PASSED",
+    ],
+    ["targetAbsentProbeSamplesStable", "TARGET_ABSENT_PROBE_SAMPLES_NOT_STABLE"],
+    ["targetAbsentAttestorSmokePassed", "TARGET_ABSENT_ATTESTOR_SMOKE_NOT_PASSED"],
+    ["observerPreflightPassed", "OBSERVER_PREFLIGHT_NOT_PASSED"],
+    ["productionReceiptRootReadSucceeded", "PRODUCTION_RECEIPT_ROOT_UNREADABLE"],
+    ["productionReceiptRootAbsent", "PRODUCTION_RECEIPT_ROOT_PRESENT"],
+  ];
+  for (const [name, reason] of required) {
+    const current = evidence();
+    current[name] = false;
+    assert.deepEqual(assessPreApprovalGate({ pinSet: pinSet(), evidence: current }), {
+      verdict: "BLOCKED",
+      reasons: [reason],
+    });
+  }
+});
+
+test("pre-approval has no RunId and Phase 1 alone instantiates a fresh pin-bound plan", () => {
+  const pins = pinSet();
+  assert.throws(
+    () => assessPreApprovalGate({
+      pinSet: pins,
+      runId: "e5075e8b-e606-4f56-9c92-1d879cf36910",
+      evidence: evidence(),
+    }),
+    /invalid shape/u,
+  );
+  const plan = createFreshProofPlanFromPinSet({
+    runId: "e5075e8b-e606-4f56-9c92-1d879cf36910",
+    approvedPinSetSha256: pins.pinSetSha256,
+    pinSet: pins,
+  });
+  assert.equal(plan.runId, "e5075e8b-e606-4f56-9c92-1d879cf36910");
+  assert.equal(plan.sourceCommit, pins.sourceCommit);
+  assert.equal(plan.sourceTree, pins.sourceTree);
+  assert.deepEqual(plan.packageSha256, pins.packageSha256);
+  assert.deepEqual(plan.toolPins, pins.toolPins);
+
+  assert.throws(
+    () => createFreshProofPlanFromPinSet({
+      runId: "e5075e8b-e606-4f56-9c92-1d879cf36910",
+      approvedPinSetSha256: digest("f"),
+      pinSet: pins,
+    }),
+    /approved pre-approval snapshot/u,
+  );
+  assert.throws(
+    () => createFreshProofPlanFromPinSet({
+      runId: "OLD-RUN-ID",
+      approvedPinSetSha256: pins.pinSetSha256,
+      pinSet: pins,
+    }),
+    /run id is invalid/u,
   );
 });
 
@@ -645,7 +820,7 @@ test("the plan rejects dirty, stale, incomplete, and extra inputs", () => {
   const badGate = evidence();
   badGate.ownerApproval = true;
   assert.throws(
-    () => assessPreApprovalGate({ plan: planInput(), evidence: badGate }),
+    () => assessPreApprovalGate({ pinSet: pinSet(), evidence: badGate }),
     /invalid shape/u,
   );
 });
@@ -654,7 +829,7 @@ test("a Secure Boot Off or unknown baseline remains technically blocked", () => 
   const secureBootOff = evidence();
   secureBootOff.bootAndCodeIntegrityBaselineExact = false;
   assert.deepEqual(
-    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: secureBootOff }),
+    assessPreApprovalGate({ pinSet: pinSet(), evidence: secureBootOff }),
     {
       verdict: "BLOCKED",
       reasons: ["BOOT_AND_CODE_INTEGRITY_BASELINE_NOT_EXACT"],
@@ -668,7 +843,7 @@ test("an incomplete, locked, or partially encrypted BitLocker volume remains blo
   invalidVolume.bitLockerProtectionOn = false;
   invalidVolume.bitLockerProtectionOff = true;
   assert.deepEqual(
-    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: invalidVolume }),
+    assessPreApprovalGate({ pinSet: pinSet(), evidence: invalidVolume }),
     {
       verdict: "BLOCKED",
       reasons: ["BITLOCKER_VOLUME_BASELINE_NOT_EXACT"],
@@ -680,7 +855,7 @@ test("an unknown or contradictory BitLocker protection state remains blocked", (
   const unknown = evidence();
   unknown.bitLockerProtectionOn = false;
   assert.deepEqual(
-    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: unknown }),
+    assessPreApprovalGate({ pinSet: pinSet(), evidence: unknown }),
     {
       verdict: "BLOCKED",
       reasons: ["BITLOCKER_PROTECTION_STATE_NOT_EXACT"],
@@ -690,7 +865,7 @@ test("an unknown or contradictory BitLocker protection state remains blocked", (
   const contradictory = evidence();
   contradictory.bitLockerProtectionOff = true;
   assert.deepEqual(
-    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: contradictory }),
+    assessPreApprovalGate({ pinSet: pinSet(), evidence: contradictory }),
     {
       verdict: "BLOCKED",
       reasons: ["BITLOCKER_PROTECTION_STATE_NOT_EXACT"],

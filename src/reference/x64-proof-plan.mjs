@@ -1,4 +1,5 @@
 import { canonicalSha256 } from "./x64-run-lifecycle.mjs";
+import { normalizeVerifiedX64ProofPinSet } from "./x64-proof-pins.mjs";
 
 export const X64_FRESH_PROOF_PLAN_SCHEMA_VERSION = 3;
 
@@ -16,10 +17,22 @@ const TOOL_PIN_NAMES = Object.freeze([
   "signtool",
   "pnputil",
 ]);
-const EVIDENCE_NAMES = Object.freeze([
+const BOOLEAN_EVIDENCE_NAMES = Object.freeze([
   "elevatedSamplesStable",
   "elevatedReadbackComplete",
-  "sourceAndToolPinsMatch",
+  "pinSetCaptureSamplesStable",
+  "pinSetIndependentReviewPassed",
+  "wvacCoreTestsPassed",
+  "wvacNativeTestsPassed",
+  "chappyObserverTestsPassed",
+  "liveHarnessSelftestPassed",
+  "protectedReceiptsSelftestPassed",
+  "protectedReceiptsMissingRootVerifyPassed",
+  "targetAbsentProbeSamplesStable",
+  "targetAbsentAttestorSmokePassed",
+  "observerPreflightPassed",
+  "productionReceiptRootReadSucceeded",
+  "productionReceiptRootAbsent",
   "endpointAttestorReady",
   "protectedReceiptContractReady",
   "bootAndCodeIntegrityBaselineExact",
@@ -37,6 +50,10 @@ const EVIDENCE_NAMES = Object.freeze([
   "audioSamplesStable",
   "defaultDigestCaptured",
   "audioInventoryDigestCaptured",
+]);
+const EVIDENCE_NAMES = Object.freeze([
+  ...BOOLEAN_EVIDENCE_NAMES,
+  "independentlyReviewedPinSetSha256",
 ]);
 
 function isEnumerableDataProperty(value, key) {
@@ -560,6 +577,31 @@ export function createFreshProofPlan(input) {
   });
 }
 
+export function createFreshProofPlanFromPinSet(input) {
+  requirePlainObject(input, [
+    "runId",
+    "approvedPinSetSha256",
+    "pinSet",
+  ], "Fresh proof plan pin-set input");
+  const pinSet = normalizeVerifiedX64ProofPinSet(input.pinSet);
+  const approvedPinSetSha256 = normalizeSha256(
+    input.approvedPinSetSha256,
+    "Fresh proof plan approved pin-set digest",
+  );
+  if (pinSet.pinSetSha256 !== approvedPinSetSha256) {
+    throw new TypeError("Fresh proof plan pin set does not match the approved pre-approval snapshot");
+  }
+  return createFreshProofPlan({
+    schemaVersion: X64_FRESH_PROOF_PLAN_SCHEMA_VERSION,
+    runId: input.runId,
+    sourceCommit: pinSet.sourceCommit,
+    sourceTree: pinSet.sourceTree,
+    sourceClean: true,
+    packageSha256: pinSet.packageSha256,
+    toolPins: pinSet.toolPins,
+  });
+}
+
 function normalizeCanonicalPlan(value, label) {
   requirePlainObject(value, [
     "schemaVersion",
@@ -607,18 +649,40 @@ export function createPlannedProofRecord(plan) {
 }
 
 export function assessPreApprovalGate(input) {
-  requirePlainObject(input, ["plan", "evidence"], "Pre-approval gate input");
-  normalizeCanonicalPlan(input.plan, "Pre-approval gate plan");
+  requirePlainObject(input, ["pinSet", "evidence"], "Pre-approval gate input");
+  const pinSet = normalizeVerifiedX64ProofPinSet(input.pinSet);
   requirePlainObject(input.evidence, EVIDENCE_NAMES, "Pre-approval evidence");
-  const evidence = Object.fromEntries(EVIDENCE_NAMES.map((name) => [
+  const evidence = Object.fromEntries(BOOLEAN_EVIDENCE_NAMES.map((name) => [
     name,
     requireBoolean(input.evidence[name], `Pre-approval evidence.${name}`),
   ]));
+  const independentlyReviewedPinSetSha256 = normalizeSha256(
+    input.evidence.independentlyReviewedPinSetSha256,
+    "Pre-approval evidence.independentlyReviewedPinSetSha256",
+  );
   const reasons = [];
+  if (independentlyReviewedPinSetSha256 !== pinSet.pinSetSha256) {
+    reasons.push("INDEPENDENTLY_REVIEWED_PIN_SET_DIGEST_MISMATCH");
+  }
   const requiredTrue = [
     ["elevatedSamplesStable", "ELEVATED_SAMPLES_NOT_STABLE"],
     ["elevatedReadbackComplete", "ELEVATED_READBACK_INCOMPLETE"],
-    ["sourceAndToolPinsMatch", "SOURCE_OR_TOOL_PIN_MISMATCH"],
+    ["pinSetCaptureSamplesStable", "PIN_SET_CAPTURE_SAMPLES_NOT_STABLE"],
+    ["pinSetIndependentReviewPassed", "PIN_SET_INDEPENDENT_REVIEW_NOT_PASSED"],
+    ["wvacCoreTestsPassed", "WVAC_CORE_TESTS_NOT_PASSED"],
+    ["wvacNativeTestsPassed", "WVAC_NATIVE_TESTS_NOT_PASSED"],
+    ["chappyObserverTestsPassed", "CHAPPY_OBSERVER_TESTS_NOT_PASSED"],
+    ["liveHarnessSelftestPassed", "LIVE_HARNESS_SELFTEST_NOT_PASSED"],
+    ["protectedReceiptsSelftestPassed", "PROTECTED_RECEIPTS_SELFTEST_NOT_PASSED"],
+    [
+      "protectedReceiptsMissingRootVerifyPassed",
+      "PROTECTED_RECEIPTS_MISSING_ROOT_VERIFY_NOT_PASSED",
+    ],
+    ["targetAbsentProbeSamplesStable", "TARGET_ABSENT_PROBE_SAMPLES_NOT_STABLE"],
+    ["targetAbsentAttestorSmokePassed", "TARGET_ABSENT_ATTESTOR_SMOKE_NOT_PASSED"],
+    ["observerPreflightPassed", "OBSERVER_PREFLIGHT_NOT_PASSED"],
+    ["productionReceiptRootReadSucceeded", "PRODUCTION_RECEIPT_ROOT_UNREADABLE"],
+    ["productionReceiptRootAbsent", "PRODUCTION_RECEIPT_ROOT_PRESENT"],
     ["endpointAttestorReady", "ENDPOINT_ATTESTOR_NOT_READY"],
     ["protectedReceiptContractReady", "PROTECTED_RECEIPT_CONTRACT_NOT_READY"],
     ["bootAndCodeIntegrityBaselineExact", "BOOT_AND_CODE_INTEGRITY_BASELINE_NOT_EXACT"],
@@ -640,6 +704,9 @@ export function assessPreApprovalGate(input) {
   }
   if (evidence.pendingReboot && !evidence.pendingRebootExactlyClassifiedNonTarget) {
     reasons.push("PENDING_REBOOT_NOT_EXACTLY_CLASSIFIED_NON_TARGET");
+  }
+  if (!evidence.pendingReboot && evidence.pendingRebootExactlyClassifiedNonTarget) {
+    reasons.push("PENDING_REBOOT_CLASSIFICATION_WITHOUT_PENDING_REBOOT");
   }
   if (reasons.length > 0) {
     return deepFreeze({ verdict: "BLOCKED", reasons });
