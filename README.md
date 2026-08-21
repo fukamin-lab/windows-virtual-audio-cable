@@ -68,6 +68,12 @@ Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で
 
 過去run-owned certificateの一意selectorは正本化されていないため、certificate residueは`targetCertificateSelectorKnown=false`、件数は`null`のままにし、0件とは断定しません。既定audioは通常ユーザーcontextの`defaults-digest`と`probe`で別途匿名比較します。このscriptは署名、certificate store、driver store、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioを変更せず、`installReadinessAsserted=false`を維持します。test signingと対象限定install／rollbackは自動installerにせず、本人承認後に各readbackを確認しながら実行します。
 
+### Fresh x64 run contract
+
+`src/reference/x64-run-lifecycle.mjs`は、将来のfresh x64試験runが使うmanifest、初期journal record、最終復元read-backを決定的に検査するpure contractです。source commit／treeとpackage／tool hash、別々に取得して完全一致した2つの匿名audio／security sample、全security queryのread-succeeded、recovery password protectorの件数とprivate HMAC digest、Ownerによるrecovery materialアクセス確認、導入前後で同一のtarget scopeと0 residueをexact shapeでfail-closedに扱います。count vectorだけでは無関係deviceの入替を検出できないため、既定endpoint digestと全audio inventory digestの一致も最終復元に必須とします。
+
+このreference moduleはOS query、file保存、command生成、承認判定、証明書作成、署名、BitLocker／BCD／PnP変更、install／rollbackを実行せず、入力証拠の取得主体を認証もしません。`phase`、digest、read-succeededを含む入力はtrusted observerから渡される前提であり、moduleの`PASS`は与えられた値どうしの整合だけを示し、2回の独立取得や過去のlifecycle実行を証明しません。`tools/Get-WvacV1Readiness.ps1`の`installReadinessAsserted=false`も変更しません。実際のrun bundle、private hash-chain journal、DPAPI key、mutation entrypoint、crash-resume可能なrestorerは、別の実装・独立review・exact scopeの本人承認が成立するまで未実装です。
+
 ### x64実音声ハーネス
 
 `tests/live/Wvac.LiveAudio`はdriverを変更せず、4 endpointをexplicitに開いてCable A/Bの伝送と分離を測るtest-only .NET consoleです。`net10.0-windows10.0.26100.0`／`win-x64`専用で、`NAudio.Wasapi`と`NAudio.Core` 2.3.0だけを直接参照します。umbrella `NAudio` packageは使いません。
