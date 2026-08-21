@@ -4,7 +4,7 @@ namespace Wvac.LiveAudio;
 
 internal static class Program
 {
-    private const int MaximumSeconds = 300;
+    private const int MaximumSeconds = 1_800;
 
     public static async Task<int> Main(string[] args)
     {
@@ -44,10 +44,10 @@ internal static class Program
 
     private static int RunProbe()
     {
-        using var defaults = DefaultEndpointSnapshot.Take();
+        using var defaults = DefaultEndpointSnapshot.TakeStrict();
         using var endpoints = EndpointSet.FindAndValidate();
         var visibility = EndpointSet.InspectVisibility();
-        var unchanged = defaults.IsUnchanged();
+        var unchanged = defaults.IsUnchangedStrict();
 
         if (!unchanged)
         {
@@ -84,9 +84,9 @@ internal static class Program
 
         try
         {
-            using var defaults = DefaultEndpointSnapshot.Take();
+            using var defaults = DefaultEndpointSnapshot.TakeStrict();
             var digest = defaults.CreateDigest(key);
-            var unchanged = defaults.IsUnchanged();
+            var unchanged = defaults.IsUnchangedStrict();
             return Emit(
                 unchanged ? ExitCode.Success : ExitCode.DefaultEndpointChanged,
                 unchanged ? "defaults_digest" : "defaults_changed",
@@ -176,12 +176,12 @@ internal static class Program
 
         try
         {
-            using var defaults = DefaultEndpointSnapshot.Take();
+            using var defaults = DefaultEndpointSnapshot.TakeStrict();
             using var endpoints = EndpointSet.FindAndValidate();
             if (!endpoints.IsComplete)
             {
                 return Emit(ExitCode.PrerequisiteFailure, "endpoint_contract_failure",
-                    defaults.IsUnchanged(), new { endpoint_contract = false });
+                    defaults.IsUnchangedStrict(), new { endpoint_contract = false });
             }
 
             LiveAudioReport report;
@@ -192,13 +192,13 @@ internal static class Program
             }
             catch (OperationCanceledException)
             {
-                var unchangedAfterCancellation = defaults.IsUnchanged();
+                var unchangedAfterCancellation = defaults.IsUnchangedStrict();
                 return Emit(
                     unchangedAfterCancellation ? ExitCode.RuntimeFailure : ExitCode.DefaultEndpointChanged,
                     unchangedAfterCancellation ? "cancelled" : "defaults_changed",
                     unchangedAfterCancellation);
             }
-            var unchanged = defaults.IsUnchanged();
+            var unchanged = defaults.IsUnchangedStrict();
             if (!unchanged)
             {
                 return Emit(ExitCode.DefaultEndpointChanged, "defaults_changed", false,

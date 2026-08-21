@@ -4,9 +4,18 @@ using NAudio.CoreAudioApi;
 
 namespace Wvac.LiveAudio;
 
+internal enum SignalProfile
+{
+    IndependentStereo,
+    QuadratureTone
+}
+
 internal static class DeterministicSignal
 {
     public static byte[] Create(int cable, int frames)
+        => Create(cable, frames, SignalProfile.IndependentStereo);
+
+    public static byte[] Create(int cable, int frames, SignalProfile profile)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frames);
         if (cable is not (1 or 2))
@@ -15,8 +24,39 @@ internal static class DeterministicSignal
         }
 
         var bytes = new byte[checked(frames * EndpointSet.BytesPerFrame)];
-        for (var frame = 0; frame < frames; frame++)
+        Fill(cable, 0, bytes, profile);
+        return bytes;
+    }
+
+    public static void Fill(int cable, long startFrame, Span<byte> destination)
+        => Fill(cable, startFrame, destination, SignalProfile.IndependentStereo);
+
+    public static void Fill(int cable, long startFrame, Span<byte> destination,
+        SignalProfile profile)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(startFrame);
+        if (cable is not (1 or 2))
         {
+            throw new ArgumentOutOfRangeException(nameof(cable));
+        }
+        if (destination.Length % EndpointSet.BytesPerFrame != 0)
+        {
+            throw new ArgumentException("PCM destination must contain whole frames.",
+                nameof(destination));
+        }
+        if (profile is not (SignalProfile.IndependentStereo or SignalProfile.QuadratureTone))
+            throw new ArgumentOutOfRangeException(nameof(profile));
+        if (profile == SignalProfile.QuadratureTone)
+        {
+            QuadratureToneSignal.Fill(cable, startFrame, destination);
+            return;
+        }
+
+        var frames = destination.Length / EndpointSet.BytesPerFrame;
+        for (var relativeFrame = 0; relativeFrame < frames; relativeFrame++)
+        {
+            var frame = checked(startFrame + relativeFrame);
+            var offset = relativeFrame * EndpointSet.BytesPerFrame;
             for (var channel = 0; channel < EndpointSet.Channels; channel++)
             {
                 var state = unchecked((ulong)(uint)frame
@@ -27,12 +67,10 @@ internal static class DeterministicSignal
                 state = (state ^ (state >> 30)) * 0xBF58476D1CE4E5B9UL;
                 state = (state ^ (state >> 27)) * 0x94D049BB133111EBUL;
                 state ^= state >> 31;
-                BinaryPrimitives.WriteInt16LittleEndian(
-                    bytes.AsSpan(frame * EndpointSet.BytesPerFrame + channel * 2),
+                BinaryPrimitives.WriteInt16LittleEndian(destination[(offset + channel * 2)..],
                     unchecked((short)(state >> 48)));
             }
         }
-        return bytes;
     }
 
     public static byte[] MixHalf(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
@@ -47,6 +85,97 @@ internal static class DeterministicSignal
                 (short)Math.Clamp(a / 2 + b / 2, short.MinValue, short.MaxValue));
         }
         return output;
+    }
+}
+
+internal static class QuadratureToneSignal
+{
+    public const int BlockFrames = EndpointSet.SampleRate / 10;
+    public const int CableABin = 97;
+    public const int CableBBin = 211;
+    public const int Amplitude = 24_000;
+    public const double ConversionErrorPerSample = 0.5;
+    // Pinned by selftest after serializing cable A then cable B as little-endian PCM16.
+    public const string ExpectedLookupHash =
+        "0439E4856216D524A1D2365994AE38B7304B506098E9ED5DBB784FF0A22F23E2";
+    public const long RetainedLookupPcmBytes = 2L * BlockFrames *
+        EndpointSet.Channels * sizeof(short);
+
+    private static readonly short[] CableALookup = CreateLookup(CableABin);
+    private static readonly short[] CableBLookup = CreateLookup(CableBBin);
+    public static string LookupHash { get; } = ComputeLookupHash();
+    public static bool LookupHashValid => LookupHash == ExpectedLookupHash;
+    public static bool GainHeadroomValid => Amplitude * 1.005 < short.MaxValue;
+
+    public static void Fill(int cable, long startFrame, Span<byte> destination)
+    {
+        if (cable is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(cable));
+        ArgumentOutOfRangeException.ThrowIfNegative(startFrame);
+        if (destination.Length % EndpointSet.BytesPerFrame != 0)
+            throw new ArgumentException("PCM destination must contain whole frames.",
+                nameof(destination));
+        var lookup = cable == 1 ? CableALookup : CableBLookup;
+        var phase = checked((int)(startFrame % BlockFrames));
+        var frames = destination.Length / EndpointSet.BytesPerFrame;
+        for (var relativeFrame = 0; relativeFrame < frames; relativeFrame++)
+        {
+            var sourceFrame = (phase + relativeFrame) % BlockFrames;
+            var source = sourceFrame * EndpointSet.Channels;
+            var destinationOffset = relativeFrame * EndpointSet.BytesPerFrame;
+            BinaryPrimitives.WriteInt16LittleEndian(destination[destinationOffset..],
+                lookup[source]);
+            BinaryPrimitives.WriteInt16LittleEndian(destination[(destinationOffset + 2)..],
+                lookup[source + 1]);
+        }
+    }
+
+    public static short GetDesignSample(int column, int frame)
+    {
+        if (column is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(column));
+        if (frame is < 0 or >= BlockFrames)
+            throw new ArgumentOutOfRangeException(nameof(frame));
+        var lookup = column < 2 ? CableALookup : CableBLookup;
+        return lookup[frame * EndpointSet.Channels + column % 2];
+    }
+
+    private static short[] CreateLookup(int bin)
+    {
+        var lookup = new short[BlockFrames * EndpointSet.Channels];
+        for (var frame = 0; frame < BlockFrames; frame++)
+        {
+            var phase = 2 * Math.PI * bin * frame / BlockFrames;
+            lookup[frame * EndpointSet.Channels] = Quantize(Math.Cos(phase));
+            lookup[frame * EndpointSet.Channels + 1] = Quantize(Math.Sin(phase));
+        }
+        return lookup;
+    }
+
+    private static short Quantize(double value) => checked((short)Math.Round(
+        Amplitude * value, MidpointRounding.AwayFromZero));
+
+    private static string ComputeLookupHash()
+    {
+        var bytes = new byte[checked((CableALookup.Length + CableBLookup.Length) *
+            sizeof(short))];
+        try
+        {
+            var offset = 0;
+            foreach (var sample in CableALookup)
+            {
+                BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(offset), sample);
+                offset += sizeof(short);
+            }
+            foreach (var sample in CableBLookup)
+            {
+                BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(offset), sample);
+                offset += sizeof(short);
+            }
+            return Convert.ToHexString(SHA256.HashData(bytes));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 }
 
@@ -541,12 +670,21 @@ internal static class SelfTests
 {
     private const string ExpectedThreeSecondCableAHash =
         "34B3A62B282FAD4933E1C22466F8905E2DE2EF2BC990A34534B5065E60553762";
-
     public static SelfTestResult Run()
     {
         var a = DeterministicSignal.Create(1, EndpointSet.SampleRate * 3);
         var b = DeterministicSignal.Create(2, EndpointSet.SampleRate * 3);
         var same = DeterministicSignal.Create(1, EndpointSet.SampleRate * 3);
+        var tone = DeterministicSignal.Create(1, EndpointSet.SampleRate * 3,
+            SignalProfile.QuadratureTone);
+        var toneRandomAccess = new byte[257 * EndpointSet.BytesPerFrame];
+        DeterministicSignal.Fill(1, 1_234, toneRandomAccess,
+            SignalProfile.QuadratureTone);
+        var toneHash = Convert.ToHexString(SHA256.HashData(tone));
+        var toneRandomAccessParity = toneRandomAccess.AsSpan().SequenceEqual(
+            tone.AsSpan(1_234 * EndpointSet.BytesPerFrame, toneRandomAccess.Length));
+        var toneHeadroom = QuadratureToneSignal.GainHeadroomValid;
+        var toneLookupHashPinned = QuadratureToneSignal.LookupHashValid;
         var leading = new byte[EndpointSet.BytesPerSecond];
         var capture = new byte[leading.Length + a.Length + EndpointSet.BytesPerSecond];
         a.CopyTo(capture.AsSpan(leading.Length));
@@ -701,8 +839,10 @@ internal static class SelfTests
             endpointFlowVisibility.DisabledCount == 2 &&
             endpointFlowVisibility.NotPresentCount == 1 &&
             endpointFlowVisibility.UnpluggedCount == 1;
+        var streaming = StreamingSelfTests.Run();
 
         var passed = deterministic && hash == ExpectedThreeSecondCableAHash &&
+                     toneLookupHashPinned && toneRandomAccessParity && toneHeadroom &&
                      metrics.MarkerFound && metrics.ExactBytes &&
                      metrics.Correlation == 1 && metrics.Gain == 1 && metrics.Rmse == 0 &&
                      Math.Abs(coefficients.Own - 1) < 0.000001 &&
@@ -719,11 +859,13 @@ internal static class SelfTests
                      Math.Abs(mixedCoefficients.Own - 0.5) < 0.0001 &&
                      Math.Abs(mixedCoefficients.Opposite - 0.5) < 0.0001 &&
                      dropDetected && insertDetected && tailDiscontinuityDetected &&
-                     endpointFlowVisibilityPass;
+                     endpointFlowVisibilityPass && streaming.Passed;
 
         Array.Clear(a);
         Array.Clear(b);
         Array.Clear(same);
+        Array.Clear(tone);
+        Array.Clear(toneRandomAccess);
         Array.Clear(capture);
         Array.Clear(selfResidualCapture);
         Array.Clear(oneLsbTailCapture);
@@ -746,6 +888,11 @@ internal static class SelfTests
         {
             deterministic,
             hash,
+            tone_payload_hash = toneHash,
+            tone_lookup_hash = QuadratureToneSignal.LookupHash,
+            tone_lookup_hash_pinned = toneLookupHashPinned,
+            tone_random_access_parity = toneRandomAccessParity,
+            tone_gain_headroom = toneHeadroom,
             marker_found = metrics.MarkerFound,
             exact_bytes = metrics.ExactBytes,
             correlation = metrics.Correlation,
@@ -775,7 +922,8 @@ internal static class SelfTests
             drop_detected = dropDetected,
             insert_detected = insertDetected,
             tail_discontinuity_detected = tailDiscontinuityDetected,
-            endpoint_flow_visibility = endpointFlowVisibilityPass
+            endpoint_flow_visibility = endpointFlowVisibilityPass,
+            streaming = streaming.PublicDetails
         });
     }
 

@@ -2,18 +2,20 @@
 
 ## Status and authority
 
-This document is a manual, one-run restoration plan. It is not an installer, it does not authorize any action, and Phase 0 must not be executed until the pre-approval gate returns `OWNER_APPROVAL_REQUIRED` and the Owner both approves the complete scope and explicitly confirms access to usable recovery material in the same response. That grouped approval includes the preliminary reboot and only conditionally includes later operations: approval alone never permits Phase 1 or any later mutation.
+This document is a manual, one-run restoration plan. It is not an installer, it does not authorize any action, and neither the bounded BitLocker-protection prerequisite nor Phase 0 may be executed until the pre-approval gate returns `OWNER_APPROVAL_REQUIRED` and the Owner both approves the complete scope and explicitly confirms access to usable recovery material in the same response. That grouped approval includes the protection prerequisite and preliminary reboot and only conditionally includes later operations: approval alone never permits Phase 0, Phase 1 or any later mutation unless the intervening read-back gates pass.
 
-As of 2026-08-21 the gate is `BLOCKED`:
+As of 2026-08-21 the overall proof gate is `BLOCKED`, but the privileged read-back itself is complete:
 
-- the current Codex process is not elevated, so Secure Boot, BitLocker and current-loader BCD read-back is incomplete;
+- two separate elevated Windows PowerShell 5.1 samples are field-stable with Secure Boot On; TESTSIGNING and `nointegritychecks` elements absent; runtime TESTSIGNING Off; HVCI configured/running; and KMCI enabled, strict and not audit;
+- C: is FullyEncrypted, Unlocked and 100%, but BitLocker Protection is Off;
 - the current machine has one classified non-WVAC pending rename operation and `pendingReboot=true`;
-- a recovery-password protector has not been proved in the elevated window, and the Owner has not yet confirmed access to usable recovery material in the grouped response;
-- `tools/Get-WvacV1Readiness.ps1` intentionally returns `installReadinessAsserted=false`.
+- one RecoveryPassword protector is present, but the Owner has not yet confirmed access to usable recovery material in the grouped response;
+- target device/package/service/key/store-folder/legacy-binary residues and the bounded legacy certificate family are zero, while the unique historical certificate selector remains unknown;
+- `manualSigningPrechecksPass=false` and `installReadinessAsserted=false`; the read-back made no mutation.
 
-The pending operation was locally classified without publishing its path: it is a stale Microsoft Edge Update old-version delete, its source is already absent, and it does not mention a WVAC or ChappyJoin path. A preliminary reboot would still apply an external queued effect and therefore belongs to the grouped Owner approval. Once every other pre-approval check passes, this classified `pendingReboot=true` state does not deadlock the approval request: the gate returns `OWNER_APPROVAL_REQUIRED` for the reboot plus contingent scope. No driver, certificate, boot-policy, firmware or audio mutation may begin before that reboot is complete and two new elevated readiness samples prove `pendingReboot=false` and every post-reboot technical gate remains satisfied.
+The pending operation was locally classified without publishing its path: it is a stale Microsoft Edge Update old-version delete, its source is already absent, and it does not mention a WVAC or ChappyJoin path. A preliminary reboot would still apply an external queued effect and therefore belongs to the grouped Owner approval. BitLocker Protection Off also does not create an approval deadlock: once every other pre-approval check passes, the same grouped request first authorizes only `Resume-BitLocker -MountPoint "C:"`, then requires two stable Protection On read-backs before the approved reboot. No run directory, driver, certificate, BCD, Secure Boot, firmware or audio mutation may begin before that reboot is complete and two new elevated readiness samples prove `pendingReboot=false`, Protection On and every post-reboot technical gate.
 
-`src/reference/x64-proof-plan.mjs` fixes the manual scope and can only return `BLOCKED` or `OWNER_APPROVAL_REQUIRED`. Once the technical checks pass, missing Owner recovery-access confirmation does not block issuing the request; it adds an explicit reason requiring that confirmation in the same response and forbidding Phase 0 without it. The module has no command, file, approval-recording or mutation surface. `src/reference/x64-run-lifecycle.mjs` only checks supplied values for internal consistency; its `PASS` is not historical or operational proof.
+`src/reference/x64-proof-plan.mjs` schema v2 separates the boot/code-integrity baseline, the encrypted-volume baseline and BitLocker Protection state. It can only return `BLOCKED` or `OWNER_APPROVAL_REQUIRED`. Missing Owner recovery-access confirmation or Protection Off can therefore be named in one grouped request without treating an unknown/unsafe boot, code-integrity or volume state as approvable. The module has no command, file, approval-recording or mutation surface. `src/reference/x64-run-lifecycle.mjs` only checks supplied values for internal consistency; its `PASS` is not historical or operational proof.
 
 ## Fixed target and pins
 
@@ -52,18 +54,21 @@ The exact committed source commit/tree, readiness script, ChappyJoin default obs
 
 ## Closed approval scope
 
-The same grouped Owner response must do two things: explicitly confirm access to usable recovery material, without printing or recording it, and approve all contingent operations below. A response that approves mutations but omits that access confirmation authorizes nothing, including Phase 0.
+The same grouped Owner response must do two things: explicitly confirm access to usable recovery material, without printing or recording it, and approve all contingent operations below. A response that approves mutations but omits that access confirmation authorizes nothing, including the BitLocker prerequisite and Phase 0.
 
 The one grouped approval must name all of the following contingent operations:
 
-1. One preliminary reboot to apply the classified Edge Update pending operation, followed by read-only revalidation. Every later approved operation is conditional on two stable post-reboot elevated samples proving `pendingReboot=false` and all technical gates satisfied.
-2. Creation and final removal of one fresh private run directory, one DPAPI-protected 32-byte HMAC key envelope, and one signed copy of the three pinned package files.
-3. Creation and final removal of one fresh non-exportable RSA-3072 code-signing certificate/private key. Its exact public certificate may appear only in LocalMachine `My`, `Root` and `TrustedPublisher`.
-4. If the elevated baseline is BitLocker Protection On, `Suspend-BitLocker -MountPoint "C:" -RebootCount 0` immediately before boot-policy/firmware changes and explicit `Resume-BitLocker -MountPoint "C:"` only after exact restoration. Decryption, protector creation/removal and recovery-key display are out of scope.
-5. From the required Secure Boot On baseline, one physical On-to-Off change for the test and one Off-to-On restoration. Secure Boot Off or unknown at baseline is technically `BLOCKED` and cannot proceed to an approval request for this proof.
-6. Change only the current loader TESTSIGNING element to On and restore its exact baseline presence/value. Each required reboot is included. `nointegritychecks`, HVCI and KMCI are invariants, not mutation targets.
-7. Create exactly one ROOT device with the fixed hardware ID, add/install exactly one run-owned driver package, then remove only the captured device instance and delete only the captured published OEM INF.
-8. Run the existing privacy-safe probes and bounded shared/exclusive real-audio tests. Never change default audio, ordinary device state, volume or mute.
+1. Because the arrival state is FullyEncrypted/Unlocked/100% with BitLocker Protection Off, run only `Resume-BitLocker -MountPoint "C:"`, then perform two stable elevated read-backs proving Protection On with every other invariant and residue unchanged. Before those read-backs, reboot, run assets and every other mutation are forbidden. Arrival Protection Off is not a rollback target.
+2. One preliminary reboot to apply the classified Edge Update pending operation, followed by read-only revalidation. Every later approved operation is conditional on two stable post-reboot elevated samples proving `pendingReboot=false`, Protection On and all technical gates satisfied.
+3. Creation and final removal of one fresh private run directory, one DPAPI-protected 32-byte HMAC key envelope, and one signed copy of the three pinned package files.
+4. Creation and final removal of one fresh non-exportable RSA-3072 code-signing certificate/private key. Its exact public certificate may appear only in LocalMachine `My`, `Root` and `TrustedPublisher`.
+5. After the protected run baseline is established, `Suspend-BitLocker -MountPoint "C:" -RebootCount 0` immediately before boot-policy/firmware changes and explicit `Resume-BitLocker -MountPoint "C:"` only after exact restoration. Decryption, protector creation/removal and recovery-key display are out of scope.
+6. From the required Secure Boot On baseline, one physical On-to-Off change for the test and one Off-to-On restoration. Secure Boot Off or unknown at baseline is technically `BLOCKED` and cannot proceed to an approval request for this proof.
+7. Change only the current loader TESTSIGNING element to On and restore its exact baseline presence/value. Each required reboot is included. `nointegritychecks`, HVCI and KMCI are invariants, not mutation targets.
+8. Create exactly one ROOT device with the fixed hardware ID, add/install exactly one run-owned driver package, then remove only the captured device instance and delete only the captured published OEM INF.
+9. Run the existing privacy-safe probes and the fixed 18-trial real-audio matrix: `short` 10 seconds, then `five-minute` 300 seconds, then `thirty-minute` 1,800 seconds; within each stage run `shared` then `exclusive`, and within each mode run cases `a`, `b`, then `simultaneous`. Every trial has its own verify command, observer process, final summary, exit receipt and private receipt digests. Never change default audio, ordinary device state, volume or mute.
+
+The grouped approval must explicitly cover the real elapsed window, not just one nominal duration. The six five-minute payloads total 1,800 seconds (30 minutes), plus six bounded observer guard/finalization margins and receipt-handling overhead. The six thirty-minute payloads total 10,800 seconds (3 hours), plus six bounded observer guard/finalization margins and receipt-handling overhead. With the fixed observer windows below, the five-minute stage occupies at least 36 minutes plus process-start/receipt overhead, and the thirty-minute stage occupies at least 3 hours 30 minutes plus process-start/receipt overhead. Reboots, install/probes and rollback are additional. A shortened, accelerated, replayed or synthetic clock run is outside this scope and cannot satisfy real-device acceptance.
 
 Approval does not include a second device-create/install attempt, another certificate/package/tool, INF/GUID/node/registry edits, wildcard or force cleanup, manual service/file/registry residue deletion, Driver Verifier, HLK, default-audio restoration, HVCI/KMCI changes, or `nointegritychecks` changes. Any such need is a new hypothesis and a new Owner boundary.
 
@@ -73,16 +78,17 @@ All checks are read-only. A nullable/unknown value is failure, not Off or zero.
 
 1. Git is clean at a reviewed commit/tree; `origin` is the exact private canonical repository; the package and all tool pins match.
 2. An elevated Windows PowerShell 5.1 process executes the same hash-pinned `tools/Get-WvacV1Readiness.ps1` twice in separate child processes. Both one-line JSON results are byte/field stable and have `administrator=true`, `mutatesSystem=false`, and all Secure Boot, BitLocker, BCD, HVCI/KMCI, runtime Code Integrity, pending-reboot and target-residue read-success fields true.
-3. The protected baseline is exact: Secure Boot On; TESTSIGNING absent or explicit Off and runtime disabled; `nointegritychecks` absent; HVCI configured/running; KMCI enabled/strict/not audit; C: FullyEncrypted, Unlocked, 100%, Protection On. Secure Boot Off or unknown is failure for this proof, not an alternative baseline.
+3. The boot/code-integrity and encrypted-volume arrival baselines are exact: Secure Boot On; TESTSIGNING absent or explicit Off and runtime disabled; `nointegritychecks` absent; HVCI configured/running; KMCI enabled/strict/not audit; C: FullyEncrypted, Unlocked and 100%. Unknown, partially encrypted or locked volume state remains technically `BLOCKED`. Protection Off alone may reach `OWNER_APPROVAL_REQUIRED` only through the bounded protection-restoration prerequisite below; it is not a protected run baseline.
 4. At least one RecoveryPassword protector exists. This technical read-back remains mandatory before requesting approval.
 5. The approval request asks the Owner to explicitly confirm access to usable recovery material in the same grouped response, without printing, copying to the repository, or recording the protector ID/key in public evidence. `recoveryMaterialAccessConfirmed=false` may reach `OWNER_APPROVAL_REQUIRED` so the question can be asked, but an omitted or ambiguous confirmation forbids Phase 0 and every later operation.
 6. Device, driver package, service, service key, DriverStore folder and fixed legacy binary target residue are all read successfully and zero/absent. The fixed legacy certificate-family scan succeeds and returns zero entries/public certificates/private keys. That family scan is not a deletion selector and does not prove unrelated certificates absent.
 7. With one fresh 32-byte secret held outside stdout/logs, two separate `snapshot-digest` processes return identical default digest, full audio-inventory digest and Render/Capture x Active/Disabled/NotPresent/Unplugged count vectors. Two `probe` processes also return stable visibility; target absence is the expected pre-install result.
 8. The default-endpoint observer passes a 1.5-second live preflight, including process exit matching its final summary. Its READY receipt is point-in-time only; final summary remains authoritative.
 9. The pure self-test and all source/native tests pass. Failed or retried checks remain part of the run record.
-10. If `pendingReboot=true`, the operation is exactly classified as the non-WVAC Edge Update operation above and the requested grouped scope includes Phase 0. This state may reach `OWNER_APPROVAL_REQUIRED`, but `pendingReboot=false` remains an absolute post-reboot precondition for Phase 1 and every later mutation.
+10. If `pendingReboot=true`, the operation is exactly classified as the non-WVAC Edge Update operation above and the requested grouped scope includes Phase 0. An unclassified pending reboot is `BLOCKED`. The classified state may reach `OWNER_APPROVAL_REQUIRED`, but `pendingReboot=false` remains an absolute post-reboot precondition for Phase 1 and every later mutation.
+11. If BitLocker Protection is Off while every item above is otherwise exact, the grouped scope includes only the prerequisite `Resume-BitLocker` before Phase 0. Protection On must then be proved by two new stable elevated samples before any reboot or other mutation. Failure or drift stops without reboot and never authorizes restoring the arrival Off state.
 
-The current known state fails items 2, 3 and 4, so no approval request or mutation is ready yet. Item 5 is intentionally resolved by the Owner in the eventual grouped response, not by a separate preliminary approval. The classified pending reboot makes approved Phase 0 mandatory; it is not by itself a reason to request that the Owner approve Phase 0 separately from the contingent remainder.
+The current elevated samples satisfy item 2, the non-Protection parts of item 3, item 4 and the readiness portions of item 6. Protection Off invokes item 11, usable recovery-material access remains for item 5, and the classified pending reboot invokes item 10. The overall repository gate remains `BLOCKED` while the exact endpoint/root/package attestor, protected receipt contract and final clean source/tool pins are unfinished; no approval request or mutation is ready yet. Once those autonomous checks pass, items 5, 10 and 11 are intentionally resolved in one grouped Owner response, not separate approvals.
 
 ## Fresh identities and private receipts
 
@@ -103,11 +109,21 @@ Before continuing past each mutation, privately capture and read back the actual
 
 No selector is written to stdout, Git, this document or public evidence. A planned label is never substituted for a missing actual selector. If a mutation might have occurred but its selector cannot be recovered uniquely, stop forward execution and enter rollback; do not guess, force, wildcard-delete or continue the audio test. A missing cleanup selector blocks only that exact device/package/certificate cleanup and final `PASS`; it never blocks restoration attempts for the captured TESTSIGNING, Secure Boot and BitLocker baselines.
 
+Each of the 18 audio trials also requires two separate protected private receipt envelopes: one for the harness JSON/exit and one for the observer READY/final-summary/exit. Each envelope binds its own fixed trial order/id/stage/mode/case/seconds to the same `RunId`, reviewed source commit/tree, package hashes, seven tool pins, pre-install default/full-inventory/count-vector baseline, and the stable post-install full audio-inventory digest/count vector. The full-inventory digest is the value actually emitted by `snapshot-digest`; the count-vector delta alone does not uniquely attribute a device change to the target package. Hash each complete envelope with SHA-256 after capture as `verifyReceiptSha256` or `observerReceiptSha256`. All 18 hashes of each kind must be distinct, and no JSON, hash or observer run-set may be reused by another trial. These hashes are private run receipts; they are not endpoint IDs and are not written to Git or public output.
+
+The harness and ChappyJoin observer currently print fixed JSON but do not create those durable private receipt envelopes automatically. The operator must capture and hash them inside the approved protected run directory; until that separate capture/read-back is complete, the trial is `NOT_PROVEN`. The observer receipt contains the public READY/final JSON and process exit bound to the private trial envelope. It is not the raw private observer NDJSON artifact, and it must not be described as one. The production live-observer artifact writer/journal remains unimplemented.
+
 ## Execution phases after approval
+
+### Protection prerequisite: establish the protected run baseline
+
+The same unambiguous grouped Owner response must both approve the full contingent scope and explicitly confirm access to usable recovery material. Without both statements, run nothing. Because the arrival state is Protection Off, the first and only permitted mutation is `Resume-BitLocker -MountPoint "C:"`. Do not reboot and do not create a RunId, directory, key, certificate, package copy, device or other asset first.
+
+After the command, take two separate elevated readiness samples. Continue only if they are stable and prove C: FullyEncrypted, Unlocked, 100% and Protection On; the RecoveryPassword protector remains present; Secure Boot, BCD, runtime Code Integrity, HVCI/KMCI, target residue, certificate-family counts and the classified pending operation are otherwise unchanged. If Resume fails, either sample is unknown or Off, or any other state drifts, stop before reboot. Do not suspend again to recreate the arrival state: Protection Off is not the rollback baseline. Protection On from these two samples becomes the formal run baseline and final restoration target.
 
 ### Phase 0: clear the classified pending operation
 
-Before rebooting, require one unambiguous grouped Owner response that both approves the full contingent scope and explicitly confirms access to usable recovery material. Without both statements Phase 0 is forbidden. Then perform the single approved preliminary reboot before creating signing assets or changing security state. After boot, run the same elevated readiness script twice. Continue only if both samples are stable, all privileged fields are known, target residue is zero, Secure Boot is On, the rest of the security baseline is protected, and `pendingReboot=false`. Otherwise stop without starting the WVAC mutation sequence; the grouped approval does not waive or replace this post-reboot gate.
+Only after the protection prerequisite has produced two stable Protection On samples, perform the single approved preliminary reboot before creating signing assets or changing any other security state. After boot, run the same elevated readiness script twice. Continue only if both samples are stable, all privileged fields are known, target residue is zero, Secure Boot is On, the protected BitLocker and code-integrity baselines are exact, and `pendingReboot=false`. If pending reboot remains, do not reboot a second time: stop for fresh classification and scope. If any other gate fails, stop without starting the WVAC mutation sequence; the grouped approval does not waive or replace this post-reboot gate. Only when every gate passes may execution proceed to Phase 1.
 
 ### Phase 1: create the fresh run and baselines
 
@@ -149,7 +165,7 @@ Reboot once. Continue only after two stable elevated samples prove runtime TESTS
 
 ### Phase 4: one install and bounded audio proof
 
-Start the ChappyJoin default observer before device creation and wait for its opt-in READY receipt. Use `--duration-ms 1800000 --heartbeat-ms 250 --emit-ready`; READY is not final PASS. Capture two stable pre-install privacy-safe snapshots in this same boot/device window.
+Start a separate ChappyJoin install-window default observer before device creation and wait for its opt-in READY receipt. Use `--duration-ms 600000 --heartbeat-ms 250 --run-set-id <fresh-install-observer-uuid> --emit-ready`; READY is not final PASS. Capture two stable pre-install privacy-safe snapshots in this same boot/device window. This bounded installation observer is not any of the 18 audio-trial observers and its receipt cannot be reused for a trial.
 
 Create exactly one ROOT test device:
 
@@ -169,21 +185,67 @@ Run `snapshot-digest` twice and `probe` twice. The two post-install count vector
 
 If the four-role contract is absent, different, Disabled, NotPresent, Unplugged or ambiguous, retain only the privacy-safe snapshot/probe summaries and roll back. Do not run real audio and do not create/install again.
 
-Only after the exact four-role gate passes, run the existing analyzer:
+Only after the exact four-role gate passes, wait for the install-window observer to finish and require its final summary and process exit to agree on PASS. Then run the existing analyzer self-test once. Its fast/synthetic checks do not count as any real trial:
 
 ```powershell
 dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- selftest
-dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case all --seconds 10
-dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case all --seconds 300
 ```
 
-Both modes run Cable A, Cable B and simultaneous cases. Success requires exact exclusive PCM; shared correlation/window correlation at least 0.999, SNR/window SNR at least 60 dB and gain 0.995-1.005; lag drift at most two frames; opposite-cable peak at most 1 and RMS at most -100 dBFS; simultaneous cross-signal coefficient at most 0.0001; at least 0.6 seconds of quiet tail with no amplification; and unchanged defaults. Any nonzero exit stops testing and starts rollback.
+The real trial matrix is fixed below. `Payload total` is real analyzer payload time; each row also has its own observer window and receipt overhead.
 
-Before security reboot, wait for the default observer to finish and require its final summary and process exit to agree on PASS. READY alone is insufficient.
+| Stage order | Stage | Trial orders | Seconds per trial | Observer ms per trial | Payload total | Observer-window total |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | `short` | 1-6 | 10 | 60,000 | 60 seconds | 6 minutes |
+| 2 | `five-minute` | 7-12 | 300 | 360,000 | 30 minutes | 36 minutes |
+| 3 | `thirty-minute` | 13-18 | 1,800 | 2,100,000 | 3 hours | 3 hours 30 minutes |
+
+For every row below, first start a fresh ChappyJoin observer in a separate process from the ChappyJoin root, using that stage's exact observer duration and a fresh lowercase UUID v4:
+
+```powershell
+npm run check:windows:default-observer -- --duration-ms <ObserverMs> --heartbeat-ms 250 --run-set-id <fresh-trial-observer-uuid> --emit-ready
+```
+
+Capture the observer READY JSON synchronously into that trial's private observer receipt and wait for READY before starting the corresponding verify command. Run exactly these 18 commands, once each and in this order. Each command uses one case, so `--case all` is forbidden for real proof even though the diagnostic CLI continues to parse it:
+
+```powershell
+# Stage 1: short, trials 1-6
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case a --seconds 10
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case b --seconds 10
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case simultaneous --seconds 10
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case a --seconds 10
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case b --seconds 10
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case simultaneous --seconds 10
+
+# Stage 2: five-minute, trials 7-12
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case a --seconds 300
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case b --seconds 300
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case simultaneous --seconds 300
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case a --seconds 300
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case b --seconds 300
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case simultaneous --seconds 300
+
+# Stage 3: thirty-minute, trials 13-18
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case a --seconds 1800
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case b --seconds 1800
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode shared --case simultaneous --seconds 1800
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case a --seconds 1800
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case b --seconds 1800
+dotnet run --project tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj -c Release --no-build -- verify --mode exclusive --case simultaneous --seconds 1800
+```
+
+After each verify process closes, capture its single fixed JSON and exact exit code into that trial's private verify receipt. The outer result must be `status=verify_pass`, `defaults_unchanged=true`, the requested mode/seconds, and exactly one case object. That case object must bind `test_case`, `mode`, `seconds`, `requested_seconds`, `streaming=true`, both exact clock names, both real elapsed values, expected/processed frames and windows, playback completion and per-active-cable playback/capture frame counts, duration/sleep-gap results, the bounded/configured retained-memory scalars, the signal/isolation profile and block evidence described below, and `capture_complete`／`integrity_pass`／`isolation_pass`. Both case duration fields must equal the matrix seconds. Require both system-monotonic and unbiased elapsed seconds to be at least the trial seconds, `duration_requirement_met=true`, `sleep_gap_detected=false`, expected and processed frame/window counts equal, every active cable's playback/capture frames equal expected frames, `playback_complete=true`, all three case acceptance booleans true, and all retained/configured bounds at or below `retained_pcm_limit_bytes=33554432`.
+
+For each `a` or `b` receipt require `signal_profile=independent_stereo_prbs`; `isolation_model`, `isolation_model_exclusions`, `opposite_coefficient_semantics` and all nullable tone scalar evidence are null; `tone_block_frames`, `expected_opposite_block_count`, both evaluated-opposite-block counts and both valid-tone-block counts are zero; and all tone clipping/block-length/nonfinite flags are false. For each `simultaneous` receipt require `signal_profile=quadrature_tone_dft_v1`, `isolation_model=real_static_2x2_common_delay_bounded_int16_v1`, `isolation_model_exclusions=nonlinear_frequency_conversion_and_fir_out_of_scope`, and `opposite_coefficient_semantics=maximum_100ms_block_frobenius_upper_bound`. Its fixed design is 48,000 Hz, 4,800 frames per block, cable-A bin 97, cable-B bin 211, amplitude 24,000, lookup SHA-256 `0439E4856216D524A1D2365994AE38B7304B506098E9ED5DBB784FF0A22F23E2`, and assumed per-sample conversion error 0.5. Require `tone_lookup_hash_valid=true`, `tone_gain_1_005_headroom_valid=true`, `tone_design_valid=true`, both cable model-valid fields true, each expected/evaluated/valid block count equal (`seconds * 10`: 100, 3,000 or 18,000), each maximum upper Frobenius norm at most 0.0001, observed residual max/RMS no greater than its emitted assumed bound, and every clipping/block-length/nonfinite flag false. Gram condition, coherence, conversion-vector UCB, source-coefficient bias, projection amplification, observed norm and upper norm must all be finite. This proves only the stated real static 2x2 cross matrix with all-channel common delay and bounded int16 conversion error; nonlinear frequency conversion and per-channel or frequency-selective FIR behavior remain out of scope, while the ordinary exact/SNR/gain/lag integrity checks remain an auxiliary fail-closed gate.
+
+Then wait for that same trial's observer process to finish. Its final public summary must be PASS and its process exit must be 0. Hash and read back the separate private verify/observer receipt envelopes before starting the next trial. A READY-only observer, final/exit mismatch, reused observer run-set, duplicate receipt hash, edited/replayed JSON, missing real elapsed field, virtual/accelerated clock, early completion or fast self-test is `NOT_PROVEN`, never real proof. All six trials in a stage must pass before the next stage starts; any nonzero exit or failed receipt immediately starts rollback, with no trial retry and no second install.
+
+Success also requires exact exclusive PCM; shared correlation/window correlation at least 0.999, SNR/window SNR at least 60 dB and gain 0.995-1.005; lag drift at most two frames; opposite-cable peak at most 1 and RMS at most -100 dBFS; simultaneous maximum 100 ms block Frobenius upper bound at most 0.0001 under the stated model; at least 0.6 seconds of quiet tail with no amplification; and unchanged defaults.
+
+No single observer may cover a whole five-minute or thirty-minute stage. In particular, a three-hour observer is forbidden: each thirty-minute case starts its own observer, waits for READY, and requires that process's final PASS/exit match. The 2,100,000 ms (35-minute) maximum exists only to cover one 1,800-second case plus bounded guard/finalization time. Before security reboot, require all 18 distinct verify and observer receipt pairs to pass and bind to the same reviewed run/source/pins/default baseline.
 
 ### Phase 5: rollback in fixed reverse scope
 
-Rollback runs after success or failure. It never broadens selectors. Target-asset cleanup and security restoration are independent obligations: failure, a reboot requirement, residue or selector ambiguity in device/package/certificate cleanup must not prevent best-effort execution of every captured TESTSIGNING, Secure Boot and BitLocker inverse.
+Rollback runs after success or failure. It never broadens selectors. Target-asset cleanup and security restoration are independent obligations: failure, a reboot requirement, residue or selector ambiguity in device/package/certificate cleanup must not prevent best-effort execution of every captured TESTSIGNING, Secure Boot and BitLocker inverse. The arrival Protection Off state is never an inverse: once the prerequisite establishes Protection On, all stop and final paths preserve or restore On.
 
 1. Remove only the privately captured exact device instance:
 
@@ -208,7 +270,9 @@ Rollback runs after success or failure. It never broadens selectors. Target-asse
 9. Take two stable elevated readiness samples and two stable `snapshot-digest` samples using the original HMAC key. Require zero target residue, zero fresh certificate/private-key/store-copy delta, exact security baseline, `pendingReboot=false`, identical default digest, identical full inventory digest and identical flow/state count vector.
 10. Verify ordinary audio smoke behavior, canonical package hashes and Git cleanliness. Only after the final digest comparison, delete the exact DPAPI envelope and private run directory; unresolved restoration evidence makes the proof fail even though privacy-key cleanup must still be completed.
 
-`evaluateFinalRestoration` may report `PASS` only for internally consistent supplied values. The operator must separately prove that the values came from the two independent final processes and the same reviewed run; a phase label or caller assertion is not historical evidence.
+Before any overall proof result, require an exact receipt index with orders 1-18, the fixed stage/mode/case/seconds matrix, 18 unique verify receipt hashes, 18 unique observer receipt hashes, every exit/final result PASS, and one identical reviewed run/source/package/tool/default-baseline binding. A missing, duplicate, reordered, shortened, retried or cross-run receipt makes the audio proof `NOT_PROVEN` even when restoration succeeds.
+
+`evaluateFinalRestoration` may report `PASS` only for internally consistent supplied values. The operator must separately prove that the values came from the two independent final processes and the same reviewed run; a phase label or caller assertion is not historical evidence. Restoration PASS and audio-trial PASS are independent requirements and neither may substitute for the other.
 
 ## Abort boundaries
 
@@ -216,6 +280,7 @@ Start fixed-scope rollback immediately on any of these conditions:
 
 - privileged read-back is null, incomplete, unstable or drifts;
 - pending reboot remains or a new pending operation appears;
+- the protection prerequisite fails to produce two stable Protection On samples before the preliminary reboot;
 - recovery-password protector or Owner access to recovery material is not proved;
 - source/package/tool hash or signature mismatch;
 - Secure Boot, BitLocker, TESTSIGNING, `nointegritychecks`, HVCI or KMCI differs from the expected phase;
@@ -225,6 +290,7 @@ Start fixed-scope rollback immediately on any of these conditions:
 - actual device, published INF or certificate selector is ambiguous;
 - the exact four roles are incomplete or any probe/verify check fails;
 - the observer final summary/exit is not PASS;
+- any trial is missing, out of order, shortened, retried, lacks real monotonic duration, reuses an observer/run-set/receipt digest, or does not bind the same reviewed run/source/pins/default baseline;
 - any rollback selector or restoration read-back is ambiguous. Selector ambiguity blocks that exact cleanup and final `PASS`, but rollback still proceeds through every safe known-baseline security inverse.
 
 After the single exact install, missing or incorrect endpoints produce only privacy-safe diagnostic summaries followed by rollback. Source edits and a second install are deliberately outside this run.
@@ -234,6 +300,7 @@ After the single exact install, missing or incorrect endpoints produce only priv
 - Microsoft Learn: PnPUtil add/delete/remove syntax — <https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax>
 - Microsoft Learn: DevGen test-device syntax and limitations — <https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/devgen-command-syntax>
 - Microsoft Learn: enabling test-signed drivers and HVCI requirement — <https://learn.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option>
+- Microsoft Learn: Resume-BitLocker command and semantics — <https://learn.microsoft.com/en-us/powershell/module/bitlocker/resume-bitlocker>
 - Microsoft Learn: suspend/resume BitLocker for non-Microsoft boot changes — <https://learn.microsoft.com/en-us/troubleshoot/windows-client/windows-security/suspend-bitlocker-protection-non-microsoft-updates>
 - Microsoft Learn: install test certificates in Root/TrustedPublisher — <https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-certmgr-to-install-test-certificates-on-a-test-computer>
 - Microsoft Learn: Inf2Cat syntax and package membership — <https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/inf2cat>

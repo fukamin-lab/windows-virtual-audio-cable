@@ -37,6 +37,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - x64検証端末のtoolchainはVisual Studio Build Tools 17.14.39、MSVC 14.44.35207である。
 - driver install、test signing設定、HVCI設定変更、再起動は、source実装やbuildとは別の外部作用である。
 - 実機PoC直前のProject-local toolはread-only readiness確認だけに限定する。Secure Boot、BitLocker、BCD/TESTSIGNING、HVCI/KMCI、WVAC残存物、既定audio baselineを含むread-only確認は、管理者権限が必要でも本人承認なしで実行できる。test signing、対象限定install／rollback、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioの変更は自動化せず、exact scopeをまとめた本人承認後だけ行う。
+- 2026-08-21のx64管理者read-backは別process 2回でfield-stableだった。Secure Boot On、TESTSIGNING／`nointegritychecks`要素なし、runtime TESTSIGNING Off、HVCI configured/running、KMCI enabled/strict/non-audit、対象residueとbounded legacy certificate familyは0である。C:はFullyEncrypted／Unlocked／100%だがProtection Off、RecoveryPassword protectorは1件、usable recovery materialへのOwner accessは未確認である。非WVACのclassified pending renameが1件あり`pendingReboot=true`で、`manualSigningPrechecksPass=false`、`installReadinessAsserted=false`、mutationなしである。
 - x64検証端末へ.NET 10.0.400 SDKを導入済みで、test-only WASAPIハーネスをbuildできる。
 
 ## Decisions
@@ -67,13 +68,13 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 ## Suggested Next Mode
 
-HOUGAで、provenance固定→user-mode transport/isolation test→driver source/buildに加え、本人承認下でHVCI有効のx64実機におけるtest signing／PnP install／driver startまで確認した。次はendpointがmissing・別表示名・Disabled／Unpluggedのどれかを状態別に確定し、4 endpoint列挙とCable A/Bの実音声PoCへ進む。実音声成立前に証拠保存やUI高度化へ戻らない。
+HOUGAで、provenance固定→user-mode transport/isolation test→driver source/buildに加え、本人承認下でHVCI有効のx64実機におけるtest signing／PnP install／driver startまで確認した。現在は次の導入前に、bounded 30分streaming verifier、exact endpoint/root/package attestor、protected receipt contract、BitLocker Protection復旧を最初に置くpre-approval state machineをsource／test／reviewで固定する。これらとclean pinが揃った後だけ、usable recovery material access確認、Protection On復旧、classified pending reboot、固定security/driver試験と完全rollbackを一つのOwner承認へまとめる。実音声成立前にUI高度化へ戻らない。
 
 ## 完了条件
 
 - Windows 11 x64で4 endpointが列挙され、Cable A/Bを独立して選択できる。
 - 各Playbackへ入力した既知PCMが対応Recordingから一致して得られ、反対Cableへ漏れない。
-- 同時双方向、5分以上の連続動作、reset、underrun、overflowで停止・破損・自己増幅しない。
+- shared／exclusive × Cable A／Cable B／simultaneousを、short 10秒→5分300秒→30分1,800秒の順で各1回、合計18のcase別real-device trialとして通し、reset、underrun、overflowで停止・破損・自己増幅しない。
 - HVCI有効環境でdriver loadが拒否されず、少なくとも対象の静的検査と実機smokeを通る。
 - install前後で既定speaker/microphoneを勝手に変更せず、uninstall後に通常音声環境を復元できる。
 - README、license、third-party notices、exact provenance、build/test手順、既知の制約が揃う。
@@ -115,8 +116,8 @@ HOUGAで、provenance固定→user-mode transport/isolation test→driver source
 - 自動検査: provenance/hash、license境界、format/ring buffer、A/B isolation、overflow/underrun/reset、source boundary、build、静的解析
 - UI・実機確認: x64 endpoint列挙、録音/再生、双方向連続伝送、HVCI、既定device不変、uninstall復元
 - 現在のbuild証拠: commit `d79c12d`をWindows 11 x64上でWDK／SDK NuGet 10.0.26100.6584、Visual Studio Build Tools 17.14.39、MSVC 14.44.35207を使ってbuildした。Spectre対策有効・warning 0のDebug／Release、AMD64、INF検証、catalog生成、未署名を確認済み。このbuild成功だけをdriver loadや実音声の証拠とは扱わない。
-- 現在の実音声ハーネス証拠: Windows 11 x64／.NET SDK 10.0.400でlocked restore、warning 0 build、pure `selftest`成功を確認した。driver未導入状態では`probe`／`verify`が既定audioを変えずexit 4で停止する。test-signed driverはHVCI有効のままPnP install／startまで成功したが、現行のActiveかつ完全一致名のendpoint契約を満たさず実音声前にrollbackした。visibility診断は名称一致前の全MMDeviceをflow／state別に集計し、固定候補件数も併記する。次回の導入直前・直後は各側のcount vectorが2回連続一致し、window間に他のaudio device変化がないことを確認してから比較し、条件を満たさなければ判定を中止する。endpoint ID・実名・pathを出さずにrender未公開、未知名Active、Disabled／NotPresent／Unpluggedの主要仮説を切り分けるが、count差だけをdriverへの一意な帰属証拠とは扱わない。実endpoint、shared／exclusive伝送、5分連続は未確認として扱う。
-- 現在のx64 fresh proof境界: 既存live harnessへ、同じcaptureから既定6 role、全MMDevice inventory、flow／state count vectorをprivacy-safe HMAC化する`snapshot-digest`を追加した。pure proof planは固定target、最大1回のinstall、各mutationのinverse、10秒shared／300秒exclusive、第二仮説禁止を検査するが、承認やcommand実行は行わない。手動runbookも非承認状態であり、管理者Secure Boot／BitLocker／BCD read-back未完了と1件の非WVAC pending rebootにより現在のgateは`BLOCKED`である。
+- 現在の実音声ハーネス証拠: Windows 11 x64／.NET SDK 10.0.400でlocked restore、warning 0 build、pure `selftest`成功を確認した。driver未導入状態では`probe`／`verify`が既定audioを変えずexit 4で停止する。test-signed driverはHVCI有効のままPnP install／startまで成功したが、現行のActiveかつ完全一致名のendpoint契約を満たさず実音声前にrollbackした。visibility診断は名称一致前の全MMDeviceをflow／state別に集計し、固定候補件数も併記する。次回の導入直前・直後は各側のcount vectorが2回連続一致し、window間に他のaudio device変化がないことを確認してから比較し、条件を満たさなければ判定を中止する。endpoint ID・実名・pathを出さずにrender未公開、未知名Active、Disabled／NotPresent／Unpluggedの主要仮説を切り分けるが、count差だけをdriverへの一意な帰属証拠とは扱わない。実endpoint、shared／exclusive伝送、5分／30分連続は未確認として扱う。
+- 現在のx64 fresh proof境界: 既存live harnessへ、同じcaptureから既定6 role、全MMDevice inventory、flow／state count vectorをprivacy-safe HMAC化する`snapshot-digest`を追加した。`verify`は3-1,800秒を同じbounded streaming engineで扱い、system monotonic／unbiased clock、frame/window完了、sleep gap、retained-memory上限を固定receiptへ返す。simultaneousは全100 ms blockのquantized quadrature-tone joint-LSで、real static 2×2／全channel共通delay／bounded int16 conversion modelのFrobenius UCBを検査し、nonlinear frequency conversionとper-channel／frequency-selective FIRは保証外とする。pure proof plan schema v2は固定target、最大1回のinstall、各mutationのinverse、short 10秒→5分300秒→30分1,800秒 × shared／exclusive × a／b／simultaneousの18 trial、trial別observer／receipt digest、同じsource／pin／default baseline、仮想時間禁止、第二仮説禁止を検査するが、承認やcommand実行は行わない。ChappyJoin observerの上限はcase payloadとguard/finalizationに足りる35分で、30分trialごとに別processを使い、3時間の単一observerを認めない。harness／observerはdurable private receiptやraw observer artifactを自動保存しない。管理者read-backは完了したが、Protection Offを同じ一括承認の最初にOnへ戻して2回read-backする必要があり、classified pending reboot、未完成のattestor／receipt contract／clean pinと合わせて現在の全体gateは`BLOCKED`である。
 
 ## Gitと納品
 

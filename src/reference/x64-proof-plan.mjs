@@ -1,6 +1,6 @@
 import { canonicalSha256 } from "./x64-run-lifecycle.mjs";
 
-export const X64_FRESH_PROOF_PLAN_SCHEMA_VERSION = 1;
+export const X64_FRESH_PROOF_PLAN_SCHEMA_VERSION = 2;
 
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const GIT_OBJECT_PATTERN = /^[a-f0-9]{40}$/u;
@@ -19,10 +19,16 @@ const EVIDENCE_NAMES = Object.freeze([
   "elevatedSamplesStable",
   "elevatedReadbackComplete",
   "sourceAndToolPinsMatch",
-  "protectedSecurityBaseline",
+  "endpointAttestorReady",
+  "protectedReceiptContractReady",
+  "bootAndCodeIntegrityBaselineExact",
+  "bitLockerVolumeBaselineExact",
+  "bitLockerProtectionOn",
+  "bitLockerProtectionOff",
   "recoveryPasswordProtectorPresent",
   "recoveryMaterialAccessConfirmed",
   "pendingReboot",
+  "pendingRebootExactlyClassifiedNonTarget",
   "targetResidueReadSucceeded",
   "targetResidueClean",
   "legacyCertificateFamilyReadSucceeded",
@@ -187,8 +193,12 @@ const MUTATIONS = deepFreeze([
 
 const TRANSITIONS = deepFreeze([
   {
+    id: "ESTABLISH_PROTECTED_BITLOCKER_BASELINE",
+    safeguard: "When arrival read-back is FullyEncrypted, Unlocked and 100% but BitLocker Protection is Off, grouped Owner approval permits Resume-BitLocker on C: as the first and only mutation before any reboot. Continue only after two new stable elevated samples prove Protection On with every other invariant unchanged. The arrival Off state is never a rollback target.",
+  },
+  {
     id: "PRELIMINARY_REBOOT_BEFORE_MUTATIONS",
-    safeguard: "When pendingReboot is true, grouped Owner approval includes exactly one preliminary reboot; begin no other mutation unless two new elevated samples are stable and prove pendingReboot=false with every technical gate satisfied.",
+    safeguard: "When an exactly classified non-target pendingReboot is true, grouped Owner approval includes exactly one preliminary reboot, but only after two stable elevated samples prove BitLocker Protection On. Begin no proof mutation unless two new post-reboot elevated samples are stable and prove pendingReboot=false with every technical gate satisfied.",
   },
   {
     id: "REBOOT_AFTER_SECURE_BOOT_CHANGE",
@@ -200,20 +210,223 @@ const TRANSITIONS = deepFreeze([
   },
   {
     id: "REBOOT_DURING_RESTORATION",
-    safeguard: "Resume BitLocker only after the final two stable elevated samples prove the exact security baseline and zero target residue.",
+    safeguard: "Attempt Resume-BitLocker only after read-back proves the exact TESTSIGNING, Secure Boot, nointegritychecks, HVCI/KMCI and encrypted-volume restoration prerequisites. After Resume, require two stable elevated samples to prove BitLocker Protection On together with the exact final security baseline and zero target residue.",
   },
 ]);
+
+const TRIAL_MODES = deepFreeze(["shared", "exclusive"]);
+const TRIAL_CASES = deepFreeze(["a", "b", "simultaneous"]);
+const TRIAL_STAGES = deepFreeze([
+  {
+    order: 1,
+    id: "short",
+    seconds: 10,
+    expectedTrialCount: 6,
+    stagePayloadSeconds: 60,
+    observerDurationMilliseconds: 60_000,
+  },
+  {
+    order: 2,
+    id: "five-minute",
+    seconds: 300,
+    expectedTrialCount: 6,
+    stagePayloadSeconds: 1_800,
+    observerDurationMilliseconds: 360_000,
+  },
+  {
+    order: 3,
+    id: "thirty-minute",
+    seconds: 1_800,
+    expectedTrialCount: 6,
+    stagePayloadSeconds: 10_800,
+    observerDurationMilliseconds: 2_100_000,
+  },
+]);
+
+const TRIAL_MATRIX = deepFreeze(TRIAL_STAGES.flatMap((stage) => (
+  TRIAL_MODES.flatMap((mode) => TRIAL_CASES.map((trialCase) => {
+    const order = (
+      (stage.order - 1) * TRIAL_MODES.length * TRIAL_CASES.length +
+      TRIAL_MODES.indexOf(mode) * TRIAL_CASES.length +
+      TRIAL_CASES.indexOf(trialCase) +
+      1
+    );
+    const id = `${stage.id}-${mode}-${trialCase}`;
+    return {
+      order,
+      id,
+      stageOrder: stage.order,
+      stage: stage.id,
+      mode,
+      case: trialCase,
+      seconds: stage.seconds,
+      observerDurationMilliseconds: stage.observerDurationMilliseconds,
+      verifyReceiptId: `verify-${id}`,
+      observerReceiptId: `observer-${id}`,
+    };
+  }))
+)));
 
 const ACCEPTANCE = deepFreeze({
   installAttempts: 1,
   postInstallStableSamples: 2,
   activeEndpointRoles: 4,
-  sharedSeconds: 10,
-  exclusiveSeconds: 300,
-  cases: ["cable-a", "cable-b", "simultaneous"],
+  stageOrder: TRIAL_STAGES.map(({ id }) => id),
+  stages: structuredClone(TRIAL_STAGES),
+  modes: structuredClone(TRIAL_MODES),
+  cases: structuredClone(TRIAL_CASES),
+  expectedTrialCount: TRIAL_MATRIX.length,
+  trialMatrix: structuredClone(TRIAL_MATRIX),
+  trialEvidenceContract: {
+    evidenceMode: "real-device",
+    caseAllAccepted: false,
+    oneVerifyCommandPerTrial: true,
+    oneObserverProcessPerTrial: true,
+    observerReadyBeforeVerify: true,
+    observerFinalDecision: "PASS",
+    observerExitCode: 0,
+    verifyStatus: "verify_pass",
+    verifyExitCode: 0,
+    requiredVerifyReceiptFields: [
+      "test_case",
+      "mode",
+      "seconds",
+      "streaming",
+      "requested_seconds",
+      "system_monotonic_clock",
+      "unbiased_clock",
+      "system_monotonic_elapsed_seconds",
+      "unbiased_elapsed_seconds",
+      "expected_frames",
+      "processed_frames",
+      "window_count",
+      "expected_window_count",
+      "duration_requirement_met",
+      "sleep_gap_detected",
+      "bounded_peak_retained_pcm_bytes",
+      "configured_case_retained_pcm_upper_bound_bytes",
+      "configured_queue_metadata_upper_bound_bytes",
+      "configured_case_retained_upper_bound_bytes",
+      "retained_pcm_limit_bytes",
+      "playback_complete",
+      "cable_a_playback_payload_frames_supplied",
+      "cable_b_playback_payload_frames_supplied",
+      "cable_a_capture_processed_frames",
+      "cable_b_capture_processed_frames",
+      "signal_profile",
+      "isolation_model",
+      "isolation_model_exclusions",
+      "opposite_coefficient_semantics",
+      "expected_opposite_block_count",
+      "cable_a_opposite_blocks_evaluated",
+      "cable_b_opposite_blocks_evaluated",
+      "cable_a_tone_valid_blocks",
+      "cable_b_tone_valid_blocks",
+      "tone_sample_rate_hz",
+      "tone_block_frames",
+      "tone_cable_a_bin",
+      "tone_cable_b_bin",
+      "tone_amplitude",
+      "tone_lookup_sha256",
+      "tone_lookup_hash_valid",
+      "tone_gain_1_005_headroom_valid",
+      "tone_design_valid",
+      "tone_gram_condition_number",
+      "tone_maximum_design_coherence",
+      "tone_assumed_conversion_error_per_sample",
+      "tone_source_coefficient_relative_bias_upper_bound",
+      "tone_assumed_maximum_residual",
+      "tone_assumed_residual_rms",
+      "tone_residual_projection_maximum_amplification",
+      "cable_a_tone_model_valid",
+      "cable_b_tone_model_valid",
+      "cable_a_tone_conversion_vector_upper_bound",
+      "cable_b_tone_conversion_vector_upper_bound",
+      "cable_a_tone_maximum_observed_frobenius_norm",
+      "cable_b_tone_maximum_observed_frobenius_norm",
+      "cable_a_tone_maximum_upper_frobenius_norm",
+      "cable_b_tone_maximum_upper_frobenius_norm",
+      "cable_a_tone_maximum_observed_residual",
+      "cable_b_tone_maximum_observed_residual",
+      "cable_a_tone_maximum_residual_rms",
+      "cable_b_tone_maximum_residual_rms",
+      "cable_a_tone_clipping_detected",
+      "cable_b_tone_clipping_detected",
+      "cable_a_tone_block_length_mismatch",
+      "cable_b_tone_block_length_mismatch",
+      "cable_a_tone_nonfinite_detected",
+      "cable_b_tone_nonfinite_detected",
+      "capture_complete",
+      "integrity_pass",
+      "isolation_pass",
+    ],
+    requiredDistinctReceiptDigests: [
+      "verifyReceiptSha256",
+      "observerReceiptSha256",
+    ],
+    receiptDigestsDistinctAcrossTrials: true,
+    observerPublicJsonIsPrivateTraceArtifact: false,
+    systemMonotonicClock: "Stopwatch.GetTimestamp",
+    unbiasedClock: "QueryUnbiasedInterruptTime",
+    observedDurationsMustMeetTrialSeconds: true,
+    expectedAndProcessedFramesMustMatch: true,
+    expectedAndObservedWindowCountsMustMatch: true,
+    playbackMustComplete: true,
+    activeCablePayloadAndCaptureFramesMustMatchExpected: true,
+    singleCableToneEvidence: {
+      signalProfile: "independent_stereo_prbs",
+      isolationModel: null,
+      expectedOppositeBlockCount: 0,
+      evaluatedOppositeBlockCount: 0,
+      validToneBlockCount: 0,
+      toneScalarEvidence: null,
+    },
+    simultaneousToneEvidence: {
+      signalProfile: "quadrature_tone_dft_v1",
+      isolationModel: "real_static_2x2_common_delay_bounded_int16_v1",
+      isolationModelExclusions: "nonlinear_frequency_conversion_and_fir_out_of_scope",
+      coefficientSemantics: "maximum_100ms_block_frobenius_upper_bound",
+      sampleRateHz: 48_000,
+      blockFrames: 4_800,
+      cableABin: 97,
+      cableBBin: 211,
+      amplitude: 24_000,
+      lookupSha256: "0439E4856216D524A1D2365994AE38B7304B506098E9ED5DBB784FF0A22F23E2",
+      lookupHashAndGainHeadroomMustBeValid: true,
+      assumedConversionErrorPerSample: 0.5,
+      maximumUpperFrobeniusNorm: 0.0001,
+      designAndCableModelsMustBeValid: true,
+      evaluatedAndValidBlockCountsMustEqualExpected: true,
+      residualsMustNotExceedAssumedBounds: true,
+      clippingBlockMismatchAndNonfiniteAccepted: false,
+    },
+    caseAcceptanceBooleansMustBeTrue: true,
+    retainedPcmLimitBytes: 33_554_432,
+    sleepGapAccepted: false,
+    virtualOrAcceleratedTimeAccepted: false,
+    allTrialsMustPass: true,
+  },
+  sameReviewedRunBinding: {
+    runId: true,
+    sourceCommit: true,
+    sourceTree: true,
+    packageSha256: true,
+    toolPins: true,
+    preInstallDefaultDigest: true,
+    preInstallAudioInventoryDigest: true,
+    preInstallFlowStateCounts: true,
+    postInstallAudioInventoryDigest: true,
+    postInstallFlowStateCounts: true,
+  },
   requirements: [
     "secure-boot-on-protected-baseline",
     "exact-four-role-contract",
+    "short-then-five-minute-then-thirty-minute",
+    "six-case-specific-trials-per-stage",
+    "distinct-receipts-and-digests-per-trial",
+    "real-monotonic-duration-proof",
+    "all-eighteen-trials-pass",
+    "same-reviewed-source-pins-and-default-baseline",
     "cable-a-and-b-independent",
     "no-self-loop-or-cross-leakage",
     "pre-and-post-signal-silence",
@@ -350,7 +563,10 @@ export function assessPreApprovalGate(input) {
     ["elevatedSamplesStable", "ELEVATED_SAMPLES_NOT_STABLE"],
     ["elevatedReadbackComplete", "ELEVATED_READBACK_INCOMPLETE"],
     ["sourceAndToolPinsMatch", "SOURCE_OR_TOOL_PIN_MISMATCH"],
-    ["protectedSecurityBaseline", "SECURITY_BASELINE_NOT_PROTECTED"],
+    ["endpointAttestorReady", "ENDPOINT_ATTESTOR_NOT_READY"],
+    ["protectedReceiptContractReady", "PROTECTED_RECEIPT_CONTRACT_NOT_READY"],
+    ["bootAndCodeIntegrityBaselineExact", "BOOT_AND_CODE_INTEGRITY_BASELINE_NOT_EXACT"],
+    ["bitLockerVolumeBaselineExact", "BITLOCKER_VOLUME_BASELINE_NOT_EXACT"],
     ["recoveryPasswordProtectorPresent", "RECOVERY_PASSWORD_PROTECTOR_NOT_PROVEN"],
     ["targetResidueReadSucceeded", "TARGET_RESIDUE_UNREADABLE"],
     ["targetResidueClean", "TARGET_RESIDUE_NOT_CLEAN"],
@@ -363,6 +579,12 @@ export function assessPreApprovalGate(input) {
   for (const [name, reason] of requiredTrue) {
     if (!evidence[name]) reasons.push(reason);
   }
+  if (evidence.bitLockerProtectionOn === evidence.bitLockerProtectionOff) {
+    reasons.push("BITLOCKER_PROTECTION_STATE_NOT_EXACT");
+  }
+  if (evidence.pendingReboot && !evidence.pendingRebootExactlyClassifiedNonTarget) {
+    reasons.push("PENDING_REBOOT_NOT_EXACTLY_CLASSIFIED_NON_TARGET");
+  }
   if (reasons.length > 0) {
     return deepFreeze({ verdict: "BLOCKED", reasons });
   }
@@ -372,8 +594,13 @@ export function assessPreApprovalGate(input) {
       "OWNER_MUST_EXPLICITLY_CONFIRM_USABLE_RECOVERY_MATERIAL_ACCESS_IN_SAME_RESPONSE_WITHOUT_IT_PHASE_0_IS_FORBIDDEN",
     );
   }
+  if (evidence.bitLockerProtectionOff) {
+    approvalReasons.push(
+      "GROUPED_OWNER_APPROVAL_FIRST_RESUMES_BITLOCKER_AND_REQUIRES_TWO_STABLE_PROTECTION_ON_READBACKS_BEFORE_ANY_REBOOT",
+    );
+  }
   approvalReasons.push(evidence.pendingReboot
-    ? "GROUPED_OWNER_APPROVAL_INCLUDES_PRELIMINARY_REBOOT_AND_CONDITIONAL_MUTATIONS"
+    ? "GROUPED_OWNER_APPROVAL_INCLUDES_ONE_CLASSIFIED_PRELIMINARY_REBOOT_AFTER_PROTECTION_ON_AND_CONDITIONAL_MUTATIONS"
     : "OS_SECURITY_DEVICE_AND_REBOOT_MUTATIONS_REQUIRE_OWNER_APPROVAL");
   return deepFreeze({
     verdict: "OWNER_APPROVAL_REQUIRED",

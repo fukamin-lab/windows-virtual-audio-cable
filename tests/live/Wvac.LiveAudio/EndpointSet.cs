@@ -492,28 +492,25 @@ internal sealed class DefaultEndpointSnapshot : IDisposable
 
     private readonly MMDeviceEnumerator _enumerator;
     private readonly Dictionary<(DataFlow Flow, Role Role), string?> _ids;
-    private readonly bool _strict;
 
     private DefaultEndpointSnapshot(MMDeviceEnumerator enumerator,
-        Dictionary<(DataFlow Flow, Role Role), string?> ids,
-        bool strict)
+        Dictionary<(DataFlow Flow, Role Role), string?> ids)
     {
         _enumerator = enumerator;
         _ids = ids;
-        _strict = strict;
     }
 
     public static DefaultEndpointSnapshot Take()
     {
-        return Take(strict: false);
+        return TakeStrict();
     }
 
     public static DefaultEndpointSnapshot TakeStrict()
     {
-        return Take(strict: true);
+        return TakeCore();
     }
 
-    private static DefaultEndpointSnapshot Take(bool strict)
+    private static DefaultEndpointSnapshot TakeCore()
     {
         var enumerator = new MMDeviceEnumerator();
         try
@@ -523,10 +520,10 @@ internal sealed class DefaultEndpointSnapshot : IDisposable
             {
                 foreach (var role in new[] { Role.Console, Role.Multimedia, Role.Communications })
                 {
-                    ids[(flow, role)] = TryGetDefaultId(enumerator, flow, role, strict);
+                    ids[(flow, role)] = TryGetDefaultId(enumerator, flow, role);
                 }
             }
-            return new DefaultEndpointSnapshot(enumerator, ids, strict);
+            return new DefaultEndpointSnapshot(enumerator, ids);
         }
         catch
         {
@@ -537,8 +534,7 @@ internal sealed class DefaultEndpointSnapshot : IDisposable
 
     public bool IsUnchanged()
     {
-        return _ids.All(pair => StringComparer.Ordinal.Equals(
-            pair.Value, TryGetDefaultId(_enumerator, pair.Key.Flow, pair.Key.Role, _strict)));
+        return IsUnchangedStrict();
     }
 
     public bool IsUnchangedStrict()
@@ -546,7 +542,7 @@ internal sealed class DefaultEndpointSnapshot : IDisposable
         var unchanged = true;
         foreach (var pair in _ids)
         {
-            var current = TryGetDefaultId(_enumerator, pair.Key.Flow, pair.Key.Role, strict: true);
+            var current = TryGetDefaultId(_enumerator, pair.Key.Flow, pair.Key.Role);
             if (!StringComparer.Ordinal.Equals(pair.Value, current))
             {
                 unchanged = false;
@@ -597,15 +593,14 @@ internal sealed class DefaultEndpointSnapshot : IDisposable
         }
     }
 
-    private static string? TryGetDefaultId(MMDeviceEnumerator enumerator, DataFlow flow, Role role,
-        bool strict)
+    private static string? TryGetDefaultId(MMDeviceEnumerator enumerator, DataFlow flow, Role role)
     {
         try
         {
             using var device = enumerator.GetDefaultAudioEndpoint(flow, role);
             return device.ID;
         }
-        catch (COMException ex) when (!strict || ex.HResult == EndpointNotFoundHResult)
+        catch (COMException ex) when (ex.HResult == EndpointNotFoundHResult)
         {
             return null;
         }

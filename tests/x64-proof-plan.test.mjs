@@ -9,6 +9,11 @@ import {
   createPlannedProofRecord,
 } from "../src/reference/x64-proof-plan.mjs";
 
+const liveRunnerSource = await readFile(
+  new URL("./live/Wvac.LiveAudio/LiveAudioRunner.cs", import.meta.url),
+  "utf8",
+);
+
 function digest(character) {
   return character.repeat(64);
 }
@@ -42,10 +47,16 @@ function evidence(value = true) {
     elevatedSamplesStable: value,
     elevatedReadbackComplete: value,
     sourceAndToolPinsMatch: value,
-    protectedSecurityBaseline: value,
+    endpointAttestorReady: value,
+    protectedReceiptContractReady: value,
+    bootAndCodeIntegrityBaselineExact: value,
+    bitLockerVolumeBaselineExact: value,
+    bitLockerProtectionOn: value,
+    bitLockerProtectionOff: false,
     recoveryPasswordProtectorPresent: value,
     recoveryMaterialAccessConfirmed: value,
     pendingReboot: false,
+    pendingRebootExactlyClassifiedNonTarget: false,
     targetResidueReadSucceeded: value,
     targetResidueClean: value,
     legacyCertificateFamilyReadSucceeded: value,
@@ -94,9 +105,222 @@ test("fresh proof plan fixes the target, one attempt, acceptance, and exact inve
   assert.equal(plan.acceptance.installAttempts, 1);
   assert.equal(plan.acceptance.postInstallStableSamples, 2);
   assert.equal(plan.acceptance.activeEndpointRoles, 4);
-  assert.equal(plan.acceptance.sharedSeconds, 10);
-  assert.equal(plan.acceptance.exclusiveSeconds, 300);
+  assert.deepEqual(plan.acceptance.stageOrder, [
+    "short",
+    "five-minute",
+    "thirty-minute",
+  ]);
+  assert.deepEqual(plan.acceptance.stages, [
+    {
+      order: 1,
+      id: "short",
+      seconds: 10,
+      expectedTrialCount: 6,
+      stagePayloadSeconds: 60,
+      observerDurationMilliseconds: 60_000,
+    },
+    {
+      order: 2,
+      id: "five-minute",
+      seconds: 300,
+      expectedTrialCount: 6,
+      stagePayloadSeconds: 1_800,
+      observerDurationMilliseconds: 360_000,
+    },
+    {
+      order: 3,
+      id: "thirty-minute",
+      seconds: 1_800,
+      expectedTrialCount: 6,
+      stagePayloadSeconds: 10_800,
+      observerDurationMilliseconds: 2_100_000,
+    },
+  ]);
+  assert.deepEqual(plan.acceptance.modes, ["shared", "exclusive"]);
+  assert.deepEqual(plan.acceptance.cases, ["a", "b", "simultaneous"]);
+  assert.equal(plan.acceptance.expectedTrialCount, 18);
+  assert.deepEqual(
+    plan.acceptance.trialMatrix.map((trial) => [
+      trial.order,
+      trial.stage,
+      trial.mode,
+      trial.case,
+      trial.seconds,
+      trial.observerDurationMilliseconds,
+    ]),
+    [
+      [1, "short", "shared", "a", 10, 60_000],
+      [2, "short", "shared", "b", 10, 60_000],
+      [3, "short", "shared", "simultaneous", 10, 60_000],
+      [4, "short", "exclusive", "a", 10, 60_000],
+      [5, "short", "exclusive", "b", 10, 60_000],
+      [6, "short", "exclusive", "simultaneous", 10, 60_000],
+      [7, "five-minute", "shared", "a", 300, 360_000],
+      [8, "five-minute", "shared", "b", 300, 360_000],
+      [9, "five-minute", "shared", "simultaneous", 300, 360_000],
+      [10, "five-minute", "exclusive", "a", 300, 360_000],
+      [11, "five-minute", "exclusive", "b", 300, 360_000],
+      [12, "five-minute", "exclusive", "simultaneous", 300, 360_000],
+      [13, "thirty-minute", "shared", "a", 1_800, 2_100_000],
+      [14, "thirty-minute", "shared", "b", 1_800, 2_100_000],
+      [15, "thirty-minute", "shared", "simultaneous", 1_800, 2_100_000],
+      [16, "thirty-minute", "exclusive", "a", 1_800, 2_100_000],
+      [17, "thirty-minute", "exclusive", "b", 1_800, 2_100_000],
+      [18, "thirty-minute", "exclusive", "simultaneous", 1_800, 2_100_000],
+    ],
+  );
+  assert.equal(
+    new Set(plan.acceptance.trialMatrix.map(({ verifyReceiptId }) => verifyReceiptId)).size,
+    18,
+  );
+  assert.equal(
+    new Set(plan.acceptance.trialMatrix.map(({ observerReceiptId }) => observerReceiptId)).size,
+    18,
+  );
+  assert.deepEqual(plan.acceptance.trialEvidenceContract, {
+    evidenceMode: "real-device",
+    caseAllAccepted: false,
+    oneVerifyCommandPerTrial: true,
+    oneObserverProcessPerTrial: true,
+    observerReadyBeforeVerify: true,
+    observerFinalDecision: "PASS",
+    observerExitCode: 0,
+    verifyStatus: "verify_pass",
+    verifyExitCode: 0,
+    requiredVerifyReceiptFields: [
+      "test_case",
+      "mode",
+      "seconds",
+      "streaming",
+      "requested_seconds",
+      "system_monotonic_clock",
+      "unbiased_clock",
+      "system_monotonic_elapsed_seconds",
+      "unbiased_elapsed_seconds",
+      "expected_frames",
+      "processed_frames",
+      "window_count",
+      "expected_window_count",
+      "duration_requirement_met",
+      "sleep_gap_detected",
+      "bounded_peak_retained_pcm_bytes",
+      "configured_case_retained_pcm_upper_bound_bytes",
+      "configured_queue_metadata_upper_bound_bytes",
+      "configured_case_retained_upper_bound_bytes",
+      "retained_pcm_limit_bytes",
+      "playback_complete",
+      "cable_a_playback_payload_frames_supplied",
+      "cable_b_playback_payload_frames_supplied",
+      "cable_a_capture_processed_frames",
+      "cable_b_capture_processed_frames",
+      "signal_profile",
+      "isolation_model",
+      "isolation_model_exclusions",
+      "opposite_coefficient_semantics",
+      "expected_opposite_block_count",
+      "cable_a_opposite_blocks_evaluated",
+      "cable_b_opposite_blocks_evaluated",
+      "cable_a_tone_valid_blocks",
+      "cable_b_tone_valid_blocks",
+      "tone_sample_rate_hz",
+      "tone_block_frames",
+      "tone_cable_a_bin",
+      "tone_cable_b_bin",
+      "tone_amplitude",
+      "tone_lookup_sha256",
+      "tone_lookup_hash_valid",
+      "tone_gain_1_005_headroom_valid",
+      "tone_design_valid",
+      "tone_gram_condition_number",
+      "tone_maximum_design_coherence",
+      "tone_assumed_conversion_error_per_sample",
+      "tone_source_coefficient_relative_bias_upper_bound",
+      "tone_assumed_maximum_residual",
+      "tone_assumed_residual_rms",
+      "tone_residual_projection_maximum_amplification",
+      "cable_a_tone_model_valid",
+      "cable_b_tone_model_valid",
+      "cable_a_tone_conversion_vector_upper_bound",
+      "cable_b_tone_conversion_vector_upper_bound",
+      "cable_a_tone_maximum_observed_frobenius_norm",
+      "cable_b_tone_maximum_observed_frobenius_norm",
+      "cable_a_tone_maximum_upper_frobenius_norm",
+      "cable_b_tone_maximum_upper_frobenius_norm",
+      "cable_a_tone_maximum_observed_residual",
+      "cable_b_tone_maximum_observed_residual",
+      "cable_a_tone_maximum_residual_rms",
+      "cable_b_tone_maximum_residual_rms",
+      "cable_a_tone_clipping_detected",
+      "cable_b_tone_clipping_detected",
+      "cable_a_tone_block_length_mismatch",
+      "cable_b_tone_block_length_mismatch",
+      "cable_a_tone_nonfinite_detected",
+      "cable_b_tone_nonfinite_detected",
+      "capture_complete",
+      "integrity_pass",
+      "isolation_pass",
+    ],
+    requiredDistinctReceiptDigests: [
+      "verifyReceiptSha256",
+      "observerReceiptSha256",
+    ],
+    receiptDigestsDistinctAcrossTrials: true,
+    observerPublicJsonIsPrivateTraceArtifact: false,
+    systemMonotonicClock: "Stopwatch.GetTimestamp",
+    unbiasedClock: "QueryUnbiasedInterruptTime",
+    observedDurationsMustMeetTrialSeconds: true,
+    expectedAndProcessedFramesMustMatch: true,
+    expectedAndObservedWindowCountsMustMatch: true,
+    playbackMustComplete: true,
+    activeCablePayloadAndCaptureFramesMustMatchExpected: true,
+    singleCableToneEvidence: {
+      signalProfile: "independent_stereo_prbs",
+      isolationModel: null,
+      expectedOppositeBlockCount: 0,
+      evaluatedOppositeBlockCount: 0,
+      validToneBlockCount: 0,
+      toneScalarEvidence: null,
+    },
+    simultaneousToneEvidence: {
+      signalProfile: "quadrature_tone_dft_v1",
+      isolationModel: "real_static_2x2_common_delay_bounded_int16_v1",
+      isolationModelExclusions: "nonlinear_frequency_conversion_and_fir_out_of_scope",
+      coefficientSemantics: "maximum_100ms_block_frobenius_upper_bound",
+      sampleRateHz: 48_000,
+      blockFrames: 4_800,
+      cableABin: 97,
+      cableBBin: 211,
+      amplitude: 24_000,
+      lookupSha256: "0439E4856216D524A1D2365994AE38B7304B506098E9ED5DBB784FF0A22F23E2",
+      lookupHashAndGainHeadroomMustBeValid: true,
+      assumedConversionErrorPerSample: 0.5,
+      maximumUpperFrobeniusNorm: 0.0001,
+      designAndCableModelsMustBeValid: true,
+      evaluatedAndValidBlockCountsMustEqualExpected: true,
+      residualsMustNotExceedAssumedBounds: true,
+      clippingBlockMismatchAndNonfiniteAccepted: false,
+    },
+    caseAcceptanceBooleansMustBeTrue: true,
+    retainedPcmLimitBytes: 33_554_432,
+    sleepGapAccepted: false,
+    virtualOrAcceleratedTimeAccepted: false,
+    allTrialsMustPass: true,
+  });
+  assert.deepEqual(plan.acceptance.sameReviewedRunBinding, {
+    runId: true,
+    sourceCommit: true,
+    sourceTree: true,
+    packageSha256: true,
+    toolPins: true,
+    preInstallDefaultDigest: true,
+    preInstallAudioInventoryDigest: true,
+    preInstallFlowStateCounts: true,
+    postInstallAudioInventoryDigest: true,
+    postInstallFlowStateCounts: true,
+  });
   assert.ok(plan.acceptance.requirements.includes("secure-boot-on-protected-baseline"));
+  assert.ok(plan.acceptance.requirements.includes("all-eighteen-trials-pass"));
+  assert.ok(plan.acceptance.requirements.includes("real-monotonic-duration-proof"));
   assert.equal(plan.mutations.length, 6);
   assert.deepEqual(
     plan.mutations.map(({ order }) => order),
@@ -129,11 +353,60 @@ test("fresh proof plan fixes the target, one attempt, acceptance, and exact inve
     /required protected On baseline.*Off or unknown baseline blocks/u,
   );
   assert.match(
+    plan.transitions.find(({ id }) => id === "ESTABLISH_PROTECTED_BITLOCKER_BASELINE").safeguard,
+    /Resume-BitLocker.*first and only mutation.*two new stable elevated samples.*Protection On.*arrival Off state is never a rollback target/isu,
+  );
+  assert.match(
     plan.transitions.find(({ id }) => id === "PRELIMINARY_REBOOT_BEFORE_MUTATIONS").safeguard,
-    /grouped Owner approval.*preliminary reboot.*pendingReboot=false/u,
+    /exactly classified.*preliminary reboot.*BitLocker Protection On.*pendingReboot=false/isu,
+  );
+  assert.match(
+    plan.transitions.find(({ id }) => id === "REBOOT_DURING_RESTORATION").safeguard,
+    /Attempt Resume-BitLocker only after.*TESTSIGNING.*Secure Boot.*nointegritychecks.*HVCI\/KMCI.*encrypted-volume.*After Resume.*two stable elevated samples.*Protection On.*zero target residue/isu,
   );
   assert.equal(Object.isFrozen(plan), true);
   assert.equal(Object.isFrozen(plan.mutations[0].receiptFields), true);
+  assert.equal(Object.isFrozen(plan.acceptance.trialMatrix[0]), true);
+  assert.equal(Object.isFrozen(plan.acceptance.trialEvidenceContract), true);
+});
+
+test("a canonical plan rejects any relaxation or reordering of the real trial matrix", () => {
+  const canonical = createFreshProofPlan(planInput());
+  const relaxed = structuredClone(canonical);
+  relaxed.acceptance.trialMatrix = relaxed.acceptance.trialMatrix.slice(0, -1);
+  relaxed.acceptance.expectedTrialCount = 17;
+  assert.throws(
+    () => createPlannedProofRecord(relaxed),
+    /does not match the fixed plan/u,
+  );
+
+  const reordered = structuredClone(canonical);
+  [reordered.acceptance.trialMatrix[0], reordered.acceptance.trialMatrix[1]] = [
+    reordered.acceptance.trialMatrix[1],
+    reordered.acceptance.trialMatrix[0],
+  ];
+  assert.throws(
+    () => createPlannedProofRecord(reordered),
+    /does not match the fixed plan/u,
+  );
+
+  const virtual = structuredClone(canonical);
+  virtual.acceptance.trialEvidenceContract.virtualOrAcceleratedTimeAccepted = true;
+  assert.throws(
+    () => createPlannedProofRecord(virtual),
+    /does not match the fixed plan/u,
+  );
+});
+
+test("the proof-plan receipt field names are emitted by the live runtime", () => {
+  const plan = createFreshProofPlan(planInput());
+  for (const field of plan.acceptance.trialEvidenceContract.requiredVerifyReceiptFields) {
+    assert.match(liveRunnerSource, new RegExp(`\\b${field}\\b`, "u"));
+  }
+  assert.match(liveRunnerSource, /"quadrature_tone_dft_v1"/u);
+  assert.match(liveRunnerSource, /"real_static_2x2_common_delay_bounded_int16_v1"/u);
+  assert.match(liveRunnerSource, /"nonlinear_frequency_conversion_and_fir_out_of_scope"/u);
+  assert.match(liveRunnerSource, /"maximum_100ms_block_frobenius_upper_bound"/u);
 });
 
 test("planned selectors are fresh and deterministic without pretending captured selectors exist", () => {
@@ -157,10 +430,11 @@ test("the pre-approval gate can only block or request Owner approval", () => {
 
   const pendingPreliminaryReboot = evidence();
   pendingPreliminaryReboot.pendingReboot = true;
+  pendingPreliminaryReboot.pendingRebootExactlyClassifiedNonTarget = true;
   assert.deepEqual(assessPreApprovalGate({ plan, evidence: pendingPreliminaryReboot }), {
     verdict: "OWNER_APPROVAL_REQUIRED",
     reasons: [
-      "GROUPED_OWNER_APPROVAL_INCLUDES_PRELIMINARY_REBOOT_AND_CONDITIONAL_MUTATIONS",
+      "GROUPED_OWNER_APPROVAL_INCLUDES_ONE_CLASSIFIED_PRELIMINARY_REBOOT_AFTER_PROTECTION_ON_AND_CONDITIONAL_MUTATIONS",
     ],
   });
 
@@ -179,6 +453,7 @@ test("the pre-approval gate can only block or request Owner approval", () => {
 
   const rebootAndRecoveryConfirmation = evidence();
   rebootAndRecoveryConfirmation.pendingReboot = true;
+  rebootAndRecoveryConfirmation.pendingRebootExactlyClassifiedNonTarget = true;
   rebootAndRecoveryConfirmation.recoveryMaterialAccessConfirmed = false;
   assert.deepEqual(assessPreApprovalGate({
     plan,
@@ -187,23 +462,44 @@ test("the pre-approval gate can only block or request Owner approval", () => {
     verdict: "OWNER_APPROVAL_REQUIRED",
     reasons: [
       "OWNER_MUST_EXPLICITLY_CONFIRM_USABLE_RECOVERY_MATERIAL_ACCESS_IN_SAME_RESPONSE_WITHOUT_IT_PHASE_0_IS_FORBIDDEN",
-      "GROUPED_OWNER_APPROVAL_INCLUDES_PRELIMINARY_REBOOT_AND_CONDITIONAL_MUTATIONS",
+      "GROUPED_OWNER_APPROVAL_INCLUDES_ONE_CLASSIFIED_PRELIMINARY_REBOOT_AFTER_PROTECTION_ON_AND_CONDITIONAL_MUTATIONS",
     ],
+  });
+
+  const protectionMustBeRestored = evidence();
+  protectionMustBeRestored.bitLockerProtectionOn = false;
+  protectionMustBeRestored.bitLockerProtectionOff = true;
+  assert.deepEqual(assessPreApprovalGate({ plan, evidence: protectionMustBeRestored }), {
+    verdict: "OWNER_APPROVAL_REQUIRED",
+    reasons: [
+      "GROUPED_OWNER_APPROVAL_FIRST_RESUMES_BITLOCKER_AND_REQUIRES_TWO_STABLE_PROTECTION_ON_READBACKS_BEFORE_ANY_REBOOT",
+      "OS_SECURITY_DEVICE_AND_REBOOT_MUTATIONS_REQUIRE_OWNER_APPROVAL",
+    ],
+  });
+
+  const unclassifiedPendingReboot = evidence();
+  unclassifiedPendingReboot.pendingReboot = true;
+  assert.deepEqual(assessPreApprovalGate({ plan, evidence: unclassifiedPendingReboot }), {
+    verdict: "BLOCKED",
+    reasons: ["PENDING_REBOOT_NOT_EXACTLY_CLASSIFIED_NON_TARGET"],
   });
 
   const blockedEvidence = evidence();
   blockedEvidence.elevatedSamplesStable = false;
   blockedEvidence.elevatedReadbackComplete = false;
-  blockedEvidence.protectedSecurityBaseline = false;
+  blockedEvidence.bootAndCodeIntegrityBaselineExact = false;
+  blockedEvidence.bitLockerVolumeBaselineExact = false;
   blockedEvidence.recoveryPasswordProtectorPresent = false;
   blockedEvidence.recoveryMaterialAccessConfirmed = false;
   blockedEvidence.pendingReboot = true;
+  blockedEvidence.pendingRebootExactlyClassifiedNonTarget = true;
   assert.deepEqual(assessPreApprovalGate({ plan, evidence: blockedEvidence }), {
     verdict: "BLOCKED",
     reasons: [
       "ELEVATED_SAMPLES_NOT_STABLE",
       "ELEVATED_READBACK_INCOMPLETE",
-      "SECURITY_BASELINE_NOT_PROTECTED",
+      "BOOT_AND_CODE_INTEGRITY_BASELINE_NOT_EXACT",
+      "BITLOCKER_VOLUME_BASELINE_NOT_EXACT",
       "RECOVERY_PASSWORD_PROTECTOR_NOT_PROVEN",
     ],
   });
@@ -213,6 +509,8 @@ test("the pre-approval gate can only block or request Owner approval", () => {
     pendingPreliminaryReboot,
     ownerMustConfirmRecoveryAccess,
     rebootAndRecoveryConfirmation,
+    protectionMustBeRestored,
+    unclassifiedPendingReboot,
     blockedEvidence,
   ]) {
     assert.doesNotMatch(
@@ -222,17 +520,46 @@ test("the pre-approval gate can only block or request Owner approval", () => {
   }
 });
 
-test("the current known non-admin x64 state is mechanically blocked", () => {
+test("once every non-owner prerequisite passes, the exact current security-state projection routes to grouped approval", () => {
   const current = evidence();
-  current.elevatedSamplesStable = false;
-  current.elevatedReadbackComplete = false;
-  current.protectedSecurityBaseline = false;
-  current.recoveryPasswordProtectorPresent = false;
+  current.bitLockerProtectionOn = false;
+  current.bitLockerProtectionOff = true;
   current.recoveryMaterialAccessConfirmed = false;
   current.pendingReboot = true;
-  assert.equal(
-    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: current }).verdict,
-    "BLOCKED",
+  current.pendingRebootExactlyClassifiedNonTarget = true;
+  assert.deepEqual(
+    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: current }),
+    {
+      verdict: "OWNER_APPROVAL_REQUIRED",
+      reasons: [
+        "OWNER_MUST_EXPLICITLY_CONFIRM_USABLE_RECOVERY_MATERIAL_ACCESS_IN_SAME_RESPONSE_WITHOUT_IT_PHASE_0_IS_FORBIDDEN",
+        "GROUPED_OWNER_APPROVAL_FIRST_RESUMES_BITLOCKER_AND_REQUIRES_TWO_STABLE_PROTECTION_ON_READBACKS_BEFORE_ANY_REBOOT",
+        "GROUPED_OWNER_APPROVAL_INCLUDES_ONE_CLASSIFIED_PRELIMINARY_REBOOT_AFTER_PROTECTION_ON_AND_CONDITIONAL_MUTATIONS",
+      ],
+    },
+  );
+});
+
+test("the actual repository state remains blocked before attestor, receipt, and final pin work", () => {
+  const current = evidence();
+  current.sourceAndToolPinsMatch = false;
+  current.endpointAttestorReady = false;
+  current.protectedReceiptContractReady = false;
+  current.bitLockerProtectionOn = false;
+  current.bitLockerProtectionOff = true;
+  current.recoveryMaterialAccessConfirmed = false;
+  current.pendingReboot = true;
+  current.pendingRebootExactlyClassifiedNonTarget = true;
+  assert.deepEqual(
+    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: current }),
+    {
+      verdict: "BLOCKED",
+      reasons: [
+        "SOURCE_OR_TOOL_PIN_MISMATCH",
+        "ENDPOINT_ATTESTOR_NOT_READY",
+        "PROTECTED_RECEIPT_CONTRACT_NOT_READY",
+      ],
+    },
   );
 });
 
@@ -271,12 +598,48 @@ test("the plan rejects dirty, stale, incomplete, and extra inputs", () => {
 
 test("a Secure Boot Off or unknown baseline remains technically blocked", () => {
   const secureBootOff = evidence();
-  secureBootOff.protectedSecurityBaseline = false;
+  secureBootOff.bootAndCodeIntegrityBaselineExact = false;
   assert.deepEqual(
     assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: secureBootOff }),
     {
       verdict: "BLOCKED",
-      reasons: ["SECURITY_BASELINE_NOT_PROTECTED"],
+      reasons: ["BOOT_AND_CODE_INTEGRITY_BASELINE_NOT_EXACT"],
+    },
+  );
+});
+
+test("an incomplete, locked, or partially encrypted BitLocker volume remains blocked", () => {
+  const invalidVolume = evidence();
+  invalidVolume.bitLockerVolumeBaselineExact = false;
+  invalidVolume.bitLockerProtectionOn = false;
+  invalidVolume.bitLockerProtectionOff = true;
+  assert.deepEqual(
+    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: invalidVolume }),
+    {
+      verdict: "BLOCKED",
+      reasons: ["BITLOCKER_VOLUME_BASELINE_NOT_EXACT"],
+    },
+  );
+});
+
+test("an unknown or contradictory BitLocker protection state remains blocked", () => {
+  const unknown = evidence();
+  unknown.bitLockerProtectionOn = false;
+  assert.deepEqual(
+    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: unknown }),
+    {
+      verdict: "BLOCKED",
+      reasons: ["BITLOCKER_PROTECTION_STATE_NOT_EXACT"],
+    },
+  );
+
+  const contradictory = evidence();
+  contradictory.bitLockerProtectionOff = true;
+  assert.deepEqual(
+    assessPreApprovalGate({ plan: createFreshProofPlan(planInput()), evidence: contradictory }),
+    {
+      verdict: "BLOCKED",
+      reasons: ["BITLOCKER_PROTECTION_STATE_NOT_EXACT"],
     },
   );
 });

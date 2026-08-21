@@ -13,6 +13,11 @@ const source = fs.readdirSync(project)
   .sort()
   .map(file => fs.readFileSync(path.join(project, file), 'utf8'))
   .join('\n');
+const programSource = fs.readFileSync(path.join(project, 'Program.cs'), 'utf8');
+const runnerSource = fs.readFileSync(path.join(project, 'LiveAudioRunner.cs'), 'utf8');
+const endpointSource = fs.readFileSync(path.join(project, 'EndpointSet.cs'), 'utf8');
+const streamingSource = fs.readFileSync(path.join(project, 'StreamingSignalAnalysis.cs'), 'utf8');
+const signalSource = fs.readFileSync(path.join(project, 'SignalAnalysis.cs'), 'utf8');
 
 test('live harness pins net10 x64 and direct NAudio packages', () => {
   assert.match(csproj, /net10\.0-windows10\.0\.26100\.0/);
@@ -187,20 +192,41 @@ test('live harness keeps pure selftest bounded', () => {
   assert.match(source, /insert_detected/);
 });
 
-test('live harness has fixed acceptance thresholds and bounded duration', () => {
-  assert.match(source, /MaximumSeconds = 300/);
+test('live harness has fixed streaming acceptance thresholds through thirty minutes', () => {
+  assert.match(programSource, /MaximumSeconds = 1_800/);
+  assert.match(programSource, /parsed is >= 3 && parsed <= maximumSeconds/);
   assert.match(source, /Correlation >= 0\.999/);
   assert.match(source, /MinimumWindowCorrelation >= 0\.999/);
   assert.match(source, /MinimumWindowSnrDb >= 60/);
   assert.match(source, /Gain is >= 0\.995 and <= 1\.005/);
   assert.match(source, /SnrDb >= 60/);
-  assert.match(source, /Math\.Abs\(mixA\.Opposite\) <= 0\.0001/);
+  assert.match(streamingSource, /MaximumOppositeFrobeniusNorm = 0\.0001/);
+  assert.match(streamingSource, /upper <= MaximumOppositeFrobeniusNorm/);
+  assert.match(streamingSource, /OppositeLeakBlockFrames = EndpointSet\.SampleRate \/ 10/);
+  assert.match(streamingSource, /for \(var block = 0; block < blockCount; block\+\+\)/);
+  assert.match(streamingSource, /QuadratureToneLeastSquares\.Fit/);
+  assert.match(streamingSource, /residualMaximum <= AssumedMaximumResidual/);
+  assert.match(streamingSource, /MaximumSourceCoefficientRelativeBias/);
+  assert.match(streamingSource, /CertifyAllCircularPhases/);
+  assert.match(streamingSource, /for \(var cableIndex = 0; cableIndex < 2; cableIndex\+\+\)/);
+  assert.match(streamingSource, /for \(var phase = 0; phase < frames; phase\+\+\)/);
+  assert.match(streamingSource, /maximumLoss\[0\] <= MaximumSourceCoefficientRelativeBias/);
+  assert.match(streamingSource, /maximumLoss\[1\] <= MaximumSourceCoefficientRelativeBias/);
+  assert.match(streamingSource, /result\.OppositeBlockCount == 100/);
+  assert.match(streamingSource, /\{ ValidBlockCount: 100, ModelValid: true \}/);
+  assert.match(streamingSource, /residual\.MaximumResidualRms > residual\.AssumedResidualRms/);
+  assert.match(streamingSource, /Opposite isolation requires the quadrature-tone profile/);
+  assert.doesNotMatch(streamingSource, /spatial profile/);
+  assert.match(streamingSource, /SearchRadiusFrames = 4/);
+  assert.doesNotMatch(streamingSource, /PriorityQueue|OppositeCoarse|OppositeCandidate|MaximumOppositeLag/);
+  assert.match(streamingSource, /DefaultWindowFrames = EndpointSet\.SampleRate \* 10/);
+  assert.match(streamingSource, /metrics\.MaximumWindowLagDriftFrames > \(exclusive \? 1 : 2\)/);
+  assert.match(streamingSource, /return lag == 0 && exact/);
   assert.match(source, /MeasureGuardSilence/);
-  assert.match(source, /MeasureTailDynamics/);
   assert.match(source, /TailWindowFrames = EndpointSet\.SampleRate \/ 10/);
   assert.match(source, /MaximumFeedbackDelayFrames = EndpointSet\.SampleRate \/ 4/);
-  assert.match(source, /tailA is null \|\| PassesTailDynamics\(tailA\.Value\)/);
-  assert.match(source, /tailB is null \|\| PassesTailDynamics\(tailB\.Value\)/);
+  assert.match(runnerSource, /tailA is \{ \} aTail && PassesTailDynamics\(aTail\)/);
+  assert.match(runnerSource, /tailB is \{ \} bTail && PassesTailDynamics\(bTail\)/);
   assert.match(source, /TailGrowthThresholdDb = 6/);
   assert.match(source, /TailSlopeThresholdDbPerSecond = 6/);
   assert.match(source, /TailNondecreasingThreshold = 0\.75/);
@@ -219,4 +245,146 @@ test('live harness has fixed acceptance thresholds and bounded duration', () => 
   assert.match(source, /tail_single_channel_self_correlation_detected/);
   assert.match(source, /tail_insufficient_fails_closed/);
   assert.match(source, /payload_amplification_detected/);
+  assert.match(signalSource, /BlockFrames = EndpointSet\.SampleRate \/ 10/);
+  assert.match(signalSource, /CableABin = 97/);
+  assert.match(signalSource, /CableBBin = 211/);
+  assert.match(signalSource, /Amplitude = 24_000/);
+  assert.match(signalSource, /0439E4856216D524A1D2365994AE38B7304B506098E9ED5DBB784FF0A22F23E2/);
+  assert.match(runnerSource, /simultaneous \? SignalProfile\.QuadratureTone/);
+  assert.match(runnerSource, /"real_static_2x2_common_delay_bounded_int16_v1"/);
+  assert.match(runnerSource, /"nonlinear_frequency_conversion_and_fir_out_of_scope"/);
+});
+
+test('verify uses procedural playback and a bounded zeroized streaming capture engine', () => {
+  assert.match(signalSource, /public static void Fill\(int cable, long startFrame, Span<byte> destination\)/);
+  assert.match(runnerSource, /DeterministicSignal\.Fill\(_cable, payloadByteOffset \/ EndpointSet\.BytesPerFrame/);
+  assert.doesNotMatch(runnerSource, /readonly byte\[\] _payload|MemoryStream|CopyCapturedBytes/);
+  assert.match(runnerSource, /Channel\.CreateBounded<CapturedBlock>/);
+  assert.match(runnerSource, /QueueItemCapacity = 1_024/);
+  assert.match(runnerSource, /MaximumQueuedPcmBytes = 4 \* 1024 \* 1024/);
+  assert.match(runnerSource, /MaximumQueueMetadataBytes = QueueItemCapacity \* 128L \+ 64 \* 1024/);
+  assert.match(runnerSource, /MaximumConfiguredCaseRetainedPcmBytes/);
+  assert.match(runnerSource, /MaximumConfiguredCaseRetainedBytes/);
+  assert.match(runnerSource, /MaximumConfiguredCaseRetainedPcmBytes <= RetainedPcmLimitBytes/);
+  assert.match(runnerSource, /count % EndpointSet\.BytesPerFrame != 0/);
+  assert.match(runnerSource, /_queue\.Writer\.TryWrite/);
+  assert.match(runnerSource, /CaptureSequenceGuard/);
+  assert.match(runnerSource, /class PooledCapturePipeline/);
+  assert.match(runnerSource, /interface IPcmBufferPool/);
+  assert.match(runnerSource, /OutstandingBytes/);
+  assert.match(runnerSource, /OutstandingItems/);
+  assert.match(runnerSource, /Volatile\.Read\(ref _stopStarted\) == 0/);
+  assert.match(runnerSource, /CryptographicOperations\.ZeroMemory\(block\.Buffer\)/);
+  assert.match(runnerSource, /ArrayPool<byte>\.Shared\.Return\(buffer, clearArray: true\)/);
+  assert.match(streamingSource, /RetainedPcmLimitBytes = 32L \* 1024 \* 1024/);
+  assert.match(streamingSource, /_processedFrames == _expectedFrames/);
+  assert.match(streamingSource, /_nextWindow == expectedWindowCount/);
+  assert.match(streamingSource, /CryptographicOperations\.ZeroMemory\(_windowCapture/);
+  assert.doesNotMatch(runnerSource, /File\.Write|FileStream|WaveFileWriter|Console\.Write/);
+});
+
+test('case receipts bind real monotonic duration and privacy-safe scalar evidence', () => {
+  for (const field of [
+    'test_case', 'mode', 'requested_seconds', 'streaming',
+    'system_monotonic_clock', 'unbiased_clock',
+    'system_monotonic_elapsed_seconds', 'unbiased_elapsed_seconds',
+    'expected_frames', 'processed_frames', 'window_count', 'expected_window_count',
+    'duration_requirement_met', 'sleep_gap_detected',
+    'bounded_peak_retained_pcm_bytes', 'retained_pcm_limit_bytes',
+    'configured_case_retained_pcm_upper_bound_bytes',
+    'configured_queue_metadata_upper_bound_bytes',
+    'configured_case_retained_upper_bound_bytes',
+    'playback_complete',
+    'cable_a_playback_payload_frames_supplied',
+    'cable_b_playback_payload_frames_supplied',
+    'cable_a_capture_processed_frames',
+    'cable_b_capture_processed_frames',
+    'signal_profile', 'isolation_model', 'isolation_model_exclusions',
+    'opposite_coefficient_semantics',
+    'tone_sample_rate_hz', 'tone_block_frames', 'tone_cable_a_bin',
+    'tone_cable_b_bin', 'tone_amplitude', 'tone_lookup_sha256',
+    'tone_lookup_hash_valid', 'tone_gain_1_005_headroom_valid',
+    'tone_design_valid', 'tone_gram_condition_number',
+    'tone_maximum_design_coherence',
+    'tone_assumed_conversion_error_per_sample',
+    'tone_source_coefficient_relative_bias_upper_bound',
+    'tone_assumed_maximum_residual',
+    'tone_assumed_residual_rms',
+    'tone_residual_projection_maximum_amplification',
+    'expected_opposite_block_count',
+    'cable_a_opposite_blocks_evaluated',
+    'cable_b_opposite_blocks_evaluated',
+    'cable_a_tone_valid_blocks', 'cable_b_tone_valid_blocks',
+    'cable_a_tone_model_valid', 'cable_b_tone_model_valid',
+    'cable_a_tone_conversion_vector_upper_bound',
+    'cable_b_tone_conversion_vector_upper_bound',
+    'cable_a_tone_maximum_observed_frobenius_norm',
+    'cable_b_tone_maximum_observed_frobenius_norm',
+    'cable_a_tone_maximum_upper_frobenius_norm',
+    'cable_b_tone_maximum_upper_frobenius_norm',
+    'cable_a_tone_maximum_observed_residual',
+    'cable_b_tone_maximum_observed_residual',
+    'cable_a_tone_maximum_residual_rms',
+    'cable_b_tone_maximum_residual_rms',
+    'cable_a_tone_clipping_detected', 'cable_b_tone_clipping_detected',
+    'cable_a_tone_block_length_mismatch', 'cable_b_tone_block_length_mismatch',
+    'cable_a_tone_nonfinite_detected', 'cable_b_tone_nonfinite_detected',
+  ]) assert.match(runnerSource, new RegExp(field));
+  assert.match(runnerSource, /playbackFramesA == expectedFrames/);
+  assert.match(runnerSource, /playbackFramesB == expectedFrames/);
+  assert.match(runnerSource, /Stopwatch\.GetTimestamp\(\)/);
+  assert.match(runnerSource, /QueryUnbiasedInterruptTime/);
+  assert.match(streamingSource, /double\.IsFinite\(systemMonotonicElapsedSeconds\)/);
+  assert.match(streamingSource, /systemMonotonicElapsedSeconds >= requestedSeconds/);
+  assert.match(streamingSource, /unbiasedElapsedSeconds >= requestedSeconds/);
+  assert.match(streamingSource, /Math\.Abs\(systemMonotonicElapsedSeconds - unbiasedElapsedSeconds\)/);
+  assert.doesNotMatch(runnerSource, /run[_ ]?id|Guid\.NewGuid|UtcNow|DateTime/);
+});
+
+test('all default endpoint gates are strict and only exact endpoint-not-found is nullable', () => {
+  assert.doesNotMatch(programSource, /DefaultEndpointSnapshot\.Take\(\)/);
+  assert.doesNotMatch(programSource, /\.IsUnchanged\(\)/);
+  assert.match(programSource, /DefaultEndpointSnapshot\.TakeStrict\(\)/g);
+  assert.match(programSource, /\.IsUnchangedStrict\(\)/g);
+  assert.match(runnerSource, /defaults\.IsUnchangedStrict\(\)/);
+  assert.match(endpointSource, /catch \(COMException ex\) when \(ex\.HResult == EndpointNotFoundHResult\)/);
+  assert.doesNotMatch(endpointSource, /!strict \|\| ex\.HResult/);
+});
+
+test('fast selftests cover streaming failure modes without claiming real proof', () => {
+  for (const field of [
+    'streaming_chunk_split', 'streaming_alignment_plus_two',
+    'streaming_late_window_corruption_detected', 'streaming_missing_window_detected',
+    'streaming_tone_clean', 'streaming_tone_bounded_conversion_noise',
+    'streaming_tone_all_4800_phase_bias_certificate',
+    'streaming_tone_e11_e12_e21_e22_detected',
+    'streaming_tone_common_lag_frobenius_invariant',
+    'streaming_tone_threshold_below_pass', 'streaming_tone_threshold_above_fail',
+    'streaming_tone_conversion_ucb_crossing_fail',
+    'streaming_tone_clipping_fails', 'streaming_tone_partial_block_fails',
+    'streaming_tone_drop_jitter_fails',
+    'streaming_tone_residual_only_model_invalid',
+    'streaming_tone_clean_production_100_blocks_both',
+    'streaming_tone_production_100_blocks_both',
+    'streaming_tone_matrix_0005_exploit_detected',
+    'streaming_tone_residual_bound_checked',
+    'streaming_tone_nonlinear_frequency_conversion_out_of_scope',
+    'streaming_tail_amplification_detected',
+    'streaming_transient_leak_detected',
+    'streaming_inactive_early_completion_detected',
+    'streaming_sequence_gap_detected',
+    'streaming_queue_overflow_detected', 'streaming_early_elapsed_detected',
+    'streaming_pipeline_item_overflow_drained',
+    'streaming_pipeline_byte_overflow_drained',
+    'streaming_pipeline_writer_completion_race_drained',
+    'streaming_pipeline_analysis_throw_drained',
+    'streaming_pipeline_completion_first_rejected_zeroized',
+    'streaming_pipeline_production_constants_drained',
+    'streaming_pipeline_sequence_exact_once',
+    'streaming_pipeline_buffers_zeroized',
+    'streaming_retained_bound',
+    'streaming_legacy_parity', 'streaming_legacy_batch_metric_parity',
+    'streaming_procedural_provider_chunk_split',
+    'streaming_virtual_evidence_not_real_proof',
+  ]) assert.match(streamingSource, new RegExp(field));
 });

@@ -9,13 +9,19 @@ const runbook = await readFile(
 
 test("x64 runbook is explicitly non-authorizing and current state remains blocked", () => {
   assert.match(runbook, /does not authorize any action/u);
-  assert.match(runbook, /As of 2026-08-21 the gate is `BLOCKED`/u);
+  assert.match(runbook, /As of 2026-08-21 the overall proof gate is `BLOCKED`/u);
+  assert.match(runbook, /two separate elevated Windows PowerShell 5\.1 samples are field-stable/iu);
+  assert.match(runbook, /FullyEncrypted, Unlocked and 100%, but BitLocker Protection is Off/u);
+  assert.match(runbook, /one RecoveryPassword protector is present/u);
+  assert.doesNotMatch(runbook, /current Codex process is not elevated/u);
+  assert.doesNotMatch(runbook, /recovery-password protector has not been proved/u);
+  assert.match(runbook, /manualSigningPrechecksPass=false/u);
   assert.match(runbook, /installReadinessAsserted=false/u);
   assert.match(runbook, /OWNER_APPROVAL_REQUIRED/u);
   assert.match(runbook, /one grouped approval/u);
   assert.match(runbook, /preliminary reboot.*Edge Update/isu);
-  assert.match(runbook, /classified `pendingReboot=true` state does not deadlock the approval request/isu);
-  assert.match(runbook, /grouped approval.*only conditionally includes later operations/isu);
+  assert.match(runbook, /Protection Off also does not create an approval deadlock/isu);
+  assert.match(runbook, /grouped approval.*protection prerequisite.*only conditionally includes later operations/isu);
   assert.match(runbook, /pendingReboot=false.*absolute post-reboot precondition/isu);
   assert.match(
     runbook,
@@ -27,8 +33,24 @@ test("x64 runbook is explicitly non-authorizing and current state remains blocke
   );
   assert.match(
     runbook,
-    /Without both statements Phase 0 is forbidden/isu,
+    /Without both statements, run nothing/isu,
   );
+});
+
+test("BitLocker protection is restored and proved before the single preliminary reboot", () => {
+  const resume = runbook.indexOf("Resume-BitLocker -MountPoint \"C:\"");
+  const protectionReadback = runbook.indexOf("two stable elevated read-backs proving Protection On");
+  const preliminaryReboot = runbook.indexOf("One preliminary reboot");
+  const createRunDirectory = runbook.indexOf("Creation and final removal of one fresh private run directory");
+  assert.ok(resume >= 0 && protectionReadback > resume);
+  assert.ok(preliminaryReboot > protectionReadback);
+  assert.ok(createRunDirectory > preliminaryReboot);
+  assert.match(runbook, /first and only permitted mutation is `Resume-BitLocker/iu);
+  assert.match(runbook, /Do not reboot and do not create a RunId.*first/isu);
+  assert.match(runbook, /Protection Off is not the rollback baseline/u);
+  assert.match(runbook, /If pending reboot remains, do not reboot a second time/u);
+  assert.match(runbook, /Only when every gate passes may execution proceed to Phase 1/u);
+  assert.match(runbook, /all stop and final paths preserve or restore On/u);
 });
 
 test("x64 runbook fixes the exact target, hashes, one attempt, and audio gate", () => {
@@ -58,10 +80,81 @@ test("x64 runbook fixes the exact target, hashes, one attempt, and audio gate", 
   assert.match(runbook, /exactly one ROOT test device/u);
   assert.match(runbook, /add\/install exactly one run-owned driver package/u);
   assert.match(runbook, /do not create\/install again/u);
-  assert.match(runbook, /--mode shared --case all --seconds 10/u);
-  assert.match(runbook, /--mode exclusive --case all --seconds 300/u);
   assert.match(runbook, /at least 60 dB/u);
   assert.match(runbook, /at least 0\.6 seconds/u);
+});
+
+test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order", () => {
+  const verifyCommands = [...runbook.matchAll(
+    /^dotnet run --project tests\/live\/Wvac\.LiveAudio\/Wvac\.LiveAudio\.csproj -c Release --no-build -- verify --mode (shared|exclusive) --case (a|b|simultaneous) --seconds (10|300|1800)$/gmu,
+  )].map((match) => [match[1], match[2], Number(match[3])]);
+  assert.deepEqual(verifyCommands, [
+    ["shared", "a", 10],
+    ["shared", "b", 10],
+    ["shared", "simultaneous", 10],
+    ["exclusive", "a", 10],
+    ["exclusive", "b", 10],
+    ["exclusive", "simultaneous", 10],
+    ["shared", "a", 300],
+    ["shared", "b", 300],
+    ["shared", "simultaneous", 300],
+    ["exclusive", "a", 300],
+    ["exclusive", "b", 300],
+    ["exclusive", "simultaneous", 300],
+    ["shared", "a", 1_800],
+    ["shared", "b", 1_800],
+    ["shared", "simultaneous", 1_800],
+    ["exclusive", "a", 1_800],
+    ["exclusive", "b", 1_800],
+    ["exclusive", "simultaneous", 1_800],
+  ]);
+  assert.doesNotMatch(runbook, /^dotnet run[^\n]*--case all/gmu);
+  assert.match(runbook, /`--case all` is forbidden/u);
+  assert.match(runbook, /short.*10 seconds.*five-minute.*300 seconds.*thirty-minute.*1,800 seconds/isu);
+  assert.match(runbook, /six five-minute payloads total 1,800 seconds \(30 minutes\)/u);
+  assert.match(runbook, /six thirty-minute payloads total 10,800 seconds \(3 hours\)/u);
+  assert.match(runbook, /five-minute stage occupies at least 36 minutes/iu);
+  assert.match(runbook, /thirty-minute stage occupies at least 3 hours 30 minutes/iu);
+  assert.match(runbook, /60,000.*360,000.*2,100,000/isu);
+});
+
+test("every real trial has a distinct observer and receipt bound to real elapsed proof", () => {
+  assert.match(
+    runbook,
+    /Every trial has its own verify command, observer process, final summary, exit receipt and private receipt digests/u,
+  );
+  assert.match(runbook, /fresh-trial-observer-uuid/u);
+  assert.match(runbook, /wait for READY before starting the corresponding verify command/u);
+  assert.match(runbook, /final public summary must be PASS and its process exit must be 0/u);
+  assert.match(runbook, /All 18 hashes of each kind must be distinct/u);
+  assert.match(runbook, /verifyReceiptSha256.*observerReceiptSha256/u);
+  assert.match(runbook, /same `RunId`, reviewed source commit\/tree, package hashes, seven tool pins/isu);
+  assert.match(runbook, /pre-install default\/full-inventory\/count-vector baseline/isu);
+  assert.match(runbook, /system-monotonic and unbiased elapsed seconds to be at least the trial seconds/u);
+  assert.match(runbook, /duration_requirement_met=true/u);
+  assert.match(runbook, /sleep_gap_detected=false/u);
+  assert.match(runbook, /retained_pcm_limit_bytes=33554432/u);
+  assert.match(runbook, /signal_profile=independent_stereo_prbs/u);
+  assert.match(runbook, /signal_profile=quadrature_tone_dft_v1/u);
+  assert.match(runbook, /isolation_model=real_static_2x2_common_delay_bounded_int16_v1/u);
+  assert.match(runbook, /nonlinear_frequency_conversion_and_fir_out_of_scope/u);
+  assert.match(runbook, /4,800 frames per block.*cable-A bin 97.*cable-B bin 211.*amplitude 24,000/isu);
+  assert.match(runbook, /0439E4856216D524A1D2365994AE38B7304B506098E9ED5DBB784FF0A22F23E2/u);
+  assert.match(runbook, /tone_lookup_hash_valid=true.*tone_gain_1_005_headroom_valid=true/isu);
+  assert.match(runbook, /expected\/evaluated\/valid block count equal.*100, 3,000 or 18,000/isu);
+  assert.match(runbook, /maximum upper Frobenius norm at most 0\.0001/u);
+  assert.match(runbook, /observed residual max\/RMS no greater than its emitted assumed bound/u);
+  assert.match(runbook, /nonlinear frequency conversion and per-channel or frequency-selective FIR behavior remain out of scope/u);
+  assert.match(runbook, /shortened, accelerated, replayed or synthetic clock run.*cannot satisfy real-device acceptance/isu);
+  assert.match(runbook, /not the raw private observer NDJSON artifact/u);
+  assert.match(runbook, /do not create those durable private receipt envelopes automatically/u);
+});
+
+test("observer coverage is bounded per case and never replaced by one three-hour observer", () => {
+  assert.match(runbook, /2,100,000 ms \(35-minute\) maximum/u);
+  assert.match(runbook, /each thirty-minute case starts its own observer, waits for READY/iu);
+  assert.match(runbook, /A three-hour observer is forbidden/iu);
+  assert.match(runbook, /all 18 distinct verify and observer receipt pairs/iu);
 });
 
 test("every mutation has an exact bounded restoration and final proof", () => {
@@ -103,7 +196,7 @@ test("runbook requires lowercase UUID v4 and a Secure Boot On baseline", () => {
   assert.match(runbook, /lowercase UUID v4.*xxxxxxxx-xxxx-4xxx-\[89ab\]xxx-xxxxxxxxxxxx/isu);
   assert.match(runbook, /Reject uppercase, non-v4/isu);
   assert.match(runbook, /Secure Boot Off or unknown.*technically `BLOCKED`/isu);
-  assert.match(runbook, /Secure Boot On.*Off or unknown is failure/isu);
+  assert.match(runbook, /required Secure Boot On baseline.*Secure Boot Off or unknown at baseline is technically `BLOCKED`/isu);
   assert.doesNotMatch(runbook, /Owner-confirmed Off baseline/iu);
   assert.doesNotMatch(runbook, /If the baseline is Off, leave it Off/iu);
 });
