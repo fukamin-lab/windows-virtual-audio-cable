@@ -11,6 +11,10 @@ const windows = fs.readFileSync(
 const program = fs.readFileSync(path.join(live, 'Program.cs'), 'utf8');
 const runner = fs.readFileSync(path.join(live, 'LiveAudioRunner.cs'), 'utf8');
 const endpoints = fs.readFileSync(path.join(live, 'EndpointSet.cs'), 'utf8');
+const targetAbsentSmoke = fs.readFileSync(
+  path.join(live, 'TargetAbsentAttestorSmoke.cs'), 'utf8');
+const digestKeyChannel = fs.readFileSync(
+  path.join(live, 'DigestKeyChannel.cs'), 'utf8');
 
 test('attestation selector is exact, bounded, private stdin only', () => {
   assert.match(pure, /WVAC_ENDPOINT_ATTESTATION_SELECTOR_V1/);
@@ -43,6 +47,13 @@ test('root identity uses strict bounded CfgMgr32 readback', () => {
   assert.match(windows, /DevPropTypeStringList/);
   assert.match(windows, /EndsWith\("\\0\\0"/);
   assert.match(windows, /DevPropTypeGuid && bytes\.Length == 16/);
+  assert.match(windows, /CrNoSuchDeviceNode = 0x0000000d/);
+  assert.match(windows,
+    /CrNoSuchDeviceNode => AttestationFailureReason\.RootNotFound/);
+  assert.match(windows, /_ => AttestationFailureReason\.RootQueryFailure/);
+  assert.match(windows, /failure = ClassifyLocateResult\(locateResult\)/);
+  assert.doesNotMatch(windows,
+    /if \(locateResult != CrSuccess\)[\s\S]{0,160}RootNotFound/);
   assert.match(pure, /DnStarted = 0x00000008/);
   assert.match(pure, /DnHasProblem = 0x00000400/);
   for (const literal of [
@@ -103,6 +114,14 @@ test('attested verify holds exact devices and fails on any bracketed churn', () 
   assert.match(windows, /currentEvaluation = evaluation \?\?/);
   assert.match(windows, /new EndpointAttestationOutcome\(currentEvaluation, false/);
   assert.match(endpoints, /internal static EndpointSet FromAttested/);
+  assert.match(program,
+    /RunAttestedProbe\(digestKeyStartup\)/);
+  assert.match(program,
+    /RunAttestedVerifyCoreAsync\([\s\S]*digestKeyStartup\)/);
+  assert.match(program,
+    /TryReadDigestKey\(digestKeyStartup, out var key\)/);
+  assert.match(digestKeyChannel, /WVAC_DEFAULT_DIGEST_KEY_PIPE_HANDLE/);
+  assert.doesNotMatch(program, /WVAC_DEFAULT_DIGEST_KEY|FromHexString/);
 });
 
 test('public evidence is fixed and raw identities stay behind HMAC', () => {
@@ -147,4 +166,55 @@ test('pure selftest fixes malformed, identity, topology, churn, and privacy case
   ];
   for (const name of required) assert.match(pure, new RegExp(name));
   assert.match(program, /EndpointAttestationSelfTests\.Run\(\)/);
+});
+
+test('target-absent attestor smoke owns its fixed selector and can never pass', () => {
+  const programStart = program.indexOf('private static int RunTargetAbsentAttestorSmoke()');
+  const programEnd = program.indexOf('private static int RunProbe()', programStart);
+  assert.ok(programStart >= 0 && programEnd > programStart);
+  const programBlock = program.slice(programStart, programEnd);
+  assert.match(
+    program,
+    /"target-absent-attestor-smoke" when args\.Length == 1 =>\s*RunTargetAbsentAttestorSmoke\(\)/,
+  );
+  assert.match(pure, /TargetAbsentSmokeRunId = "12345678-1234-4abc-8def-1234567890ab"/);
+  assert.match(pure, /TargetAbsentSmokePublishedInf = "oem42\.inf"/);
+  assert.match(pure, /CreateTargetAbsentSmokeSelector\(\)/);
+  assert.match(pure, /DeriveDeviceInstanceId\(TargetAbsentSmokeRunId\)/);
+  assert.equal(
+    (targetAbsentSmoke.match(/WindowsEndpointAttestationCollector\.TryOpen\(/gu) ?? []).length,
+    1,
+  );
+  assert.doesNotMatch(targetAbsentSmoke, /\.Revalidate\(|LiveAudioRunner|\.Start\(|StartRecording|\.Play\(/u);
+  assert.doesNotMatch(targetAbsentSmoke, /Console\.(?:Write|WriteLine)|Environment\.|OpenStandardInput/u);
+  assert.doesNotMatch(
+    programBlock,
+    /TryReadDigestKey|TryReadFromStandardInput|OpenStandardInput|GetEnvironmentVariable/u,
+  );
+  assert.doesNotMatch(program, /target-absent-attestor-smoke[^\n]*(?:--selector|--run-id|--device|--published)/u);
+  assert.match(program, /RandomNumberGenerator\.GetBytes\(32\)/);
+  assert.match(program, /CryptographicOperations\.ZeroMemory\(key\)/);
+  assert.match(targetAbsentSmoke, /unchanged \? ExitCode\.PrerequisiteFailure/);
+  assert.match(targetAbsentSmoke, /"endpoint_attestation_failure"/);
+  assert.match(targetAbsentSmoke, /AttestationFailureReason\.RootNotFound/);
+  for (const check of [
+    'fixed_selector_root_not_found', 'unexpected_presence_fails_closed',
+    'ambiguity_fails_closed', 'drift_fails_closed', 'defaults_drift_fails_closed',
+    'raw_cli_wire_direct_details', 'locate_no_such_devnode_maps_root_not_found',
+    'locate_other_configret_maps_root_query_failure', 'locate_success_maps_none',
+    'collector_called_once', 'no_audio_started', 'virtual_evidence_not_machine_smoke',
+  ]) assert.match(targetAbsentSmoke, new RegExp(check));
+  assert.match(targetAbsentSmoke,
+    /ClassifyLocateResult\(0x0000000d\)[\s\S]*RootNotFound/);
+  assert.match(targetAbsentSmoke,
+    /ClassifyLocateResult\(0x00000033\)[\s\S]*RootQueryFailure/);
+  assert.match(program,
+    /Console\.WriteLine\(SerializePublicWire\(status, defaultsUnchanged, details\)\)/);
+  assert.match(targetAbsentSmoke,
+    /Program\.SerializePublicWire\([\s\S]*absent\.PublicDetails\)/);
+  assert.match(targetAbsentSmoke,
+    /\"details\\\":\{\" \+\s*\"\\\"schema\\\":\\\"WVAC_ENDPOINT_ATTESTATION_V1/);
+  assert.doesNotMatch(targetAbsentSmoke,
+    /\"details\\\":\{\" \+\s*\"\\\"endpoint_attestation\\\"/);
+  assert.match(program, /TargetAbsentAttestorSmokeSelfTests\.Run\(\)/);
 });

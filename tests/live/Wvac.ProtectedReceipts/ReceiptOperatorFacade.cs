@@ -1,0 +1,993 @@
+using System.Text.Json;
+
+namespace Wvac.ProtectedReceipts;
+
+internal sealed record RecoveryMutationSnapshot(
+    string ForwardId,
+    string InverseId,
+    bool Active,
+    bool SelectorPresent,
+    string? SelectorSha256,
+    bool RollbackAttempted,
+    bool RollbackAttemptPending);
+
+internal sealed record RecoverySnapshot(
+    string RunId,
+    string Phase,
+    bool ForwardAllowed,
+    bool RestorationRequired,
+    bool Aborted,
+    bool FailureRecorded,
+    bool FinalRestorationRecorded,
+    bool ReceiptIndexRecorded,
+    bool Sealed,
+    bool SealPassed,
+    int TrialIndex,
+    int TrialStep,
+    bool DigestKeyAssetPresent,
+    string DigestKeyAssetState,
+    bool EndpointSelectorAssetPresent,
+    string? EndpointSelectorAssetSha256,
+    string? JournalEndpointSelectorSha256,
+    string SignedPackageAssetState,
+    string? RequiredSecurityReadback,
+    string? PendingRollbackInverse,
+    IReadOnlyList<string> RequiredSecurityReadbacks,
+    IReadOnlyList<string> PendingRollbackAttempts,
+    bool InstallWindowStarted,
+    bool InstallWindowCompleted,
+    string ApprovedPinSetSha256,
+    string ProofPlanSha256,
+    string PreflightEvidenceSha256,
+    string BaselineSha256,
+    string InitialResidueSha256,
+    IReadOnlyList<string> ActiveMutationIds,
+    IReadOnlyList<string> FixedRollbackOrder,
+    IReadOnlyList<string> PendingRollbackOrder,
+    IReadOnlyList<RecoveryMutationSnapshot> Mutations)
+{
+    public override string ToString() => nameof(RecoverySnapshot);
+}
+
+internal sealed record EndpointSelectorAsset(
+    string RunId,
+    string DeviceInstanceId,
+    string PublishedInf)
+{
+    internal JsonElement ToJsonElement() => StrictJson.ToElement(new Dictionary<string, object?>
+    {
+        ["schema"] = ContractConstants.EndpointSelectorSchema,
+        ["runId"] = RunId,
+        ["deviceInstanceId"] = DeviceInstanceId,
+        ["publishedInf"] = PublishedInf,
+    });
+
+    public override string ToString() => nameof(EndpointSelectorAsset);
+}
+
+internal sealed record InstalledDriverPackageReadbackV2(
+    string DeviceInstanceId,
+    string PublishedInf,
+    string Provider,
+    string OriginalInf,
+    string InstalledInfSha256)
+{
+    public override string ToString() => nameof(InstalledDriverPackageReadbackV2);
+}
+
+internal sealed class PartialCertificateRealizationV2
+{
+    internal PartialCertificateRealizationV2(
+        bool keyPresent,
+        bool myStorePresent,
+        bool rootStorePresent,
+        bool trustedPublisherStorePresent,
+        string? thumbprint,
+        string? publicDerSha256)
+    {
+        KeyPresent = keyPresent;
+        MyStorePresent = myStorePresent;
+        RootStorePresent = rootStorePresent;
+        TrustedPublisherStorePresent = trustedPublisherStorePresent;
+        Thumbprint = thumbprint;
+        PublicDerSha256 = publicDerSha256;
+    }
+
+    internal bool KeyPresent { get; }
+
+    internal bool MyStorePresent { get; }
+
+    internal bool RootStorePresent { get; }
+
+    internal bool TrustedPublisherStorePresent { get; }
+
+    internal string? Thumbprint { get; }
+
+    internal string? PublicDerSha256 { get; }
+
+    public override string ToString() => nameof(PartialCertificateRealizationV2);
+}
+
+internal enum PartialSignedPackageStateV2
+{
+    Absent,
+    Staging,
+    Present,
+}
+
+internal sealed class PartialSignedPackageRealizationV2
+{
+    internal PartialSignedPackageRealizationV2(
+        PartialSignedPackageStateV2 state,
+        string? infSha256,
+        string? sysSha256,
+        string? catSha256)
+    {
+        State = state;
+        InfSha256 = infSha256;
+        SysSha256 = sysSha256;
+        CatSha256 = catSha256;
+    }
+
+    internal PartialSignedPackageStateV2 State { get; }
+
+    internal string? InfSha256 { get; }
+
+    internal string? SysSha256 { get; }
+
+    internal string? CatSha256 { get; }
+
+    public override string ToString() => nameof(PartialSignedPackageRealizationV2);
+}
+
+internal sealed class SignedPackageAsset : IDisposable
+{
+    private byte[]? _inf;
+    private byte[]? _sys;
+    private byte[]? _cat;
+
+    internal SignedPackageAsset(byte[] inf, byte[] sys, byte[] cat)
+    {
+        _inf = inf;
+        _sys = sys;
+        _cat = cat;
+        InfSha256 = StrictJson.Sha256Hex(inf);
+        SysSha256 = StrictJson.Sha256Hex(sys);
+        CatSha256 = StrictJson.Sha256Hex(cat);
+    }
+
+    internal string InfSha256 { get; }
+
+    internal string SysSha256 { get; }
+
+    internal string CatSha256 { get; }
+
+    internal byte[] CloneInf() => CloneRequired(_inf);
+
+    internal byte[] CloneSys() => CloneRequired(_sys);
+
+    internal byte[] CloneCat() => CloneRequired(_cat);
+
+    public void Dispose()
+    {
+        ZeroAndClear(ref _inf);
+        ZeroAndClear(ref _sys);
+        ZeroAndClear(ref _cat);
+    }
+
+    public override string ToString() => nameof(SignedPackageAsset);
+
+    private static byte[] CloneRequired(byte[]? value) =>
+        value?.ToArray() ?? throw new ObjectDisposedException(nameof(SignedPackageAsset));
+
+    private static void ZeroAndClear(ref byte[]? value)
+    {
+        if (value is not null)
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(value);
+            value = null;
+        }
+    }
+}
+
+/// <summary>
+/// Owns the receipt root and active-run locks while fixed external signing tools
+/// operate on the one-time run-owned in-place package. Paths are fixed by ReceiptStore;
+/// no caller-provided path or file name reaches this object.
+/// </summary>
+internal sealed class ProtectedPackageWorkspaceLease : IDisposable
+{
+    private readonly object _sync = new();
+    private readonly string _infPath;
+    private readonly string _sysPath;
+    private readonly string _catPath;
+    private FileStream? _rootLock;
+    private FileStream? _runLock;
+    private readonly object _authority;
+    private readonly string _runPath;
+    private byte[]? _canonicalInf;
+    private Func<byte[], SignedPackageAsset>? _inspectCandidate;
+
+    internal ProtectedPackageWorkspaceLease(
+        string infPath,
+        string sysPath,
+        string catPath,
+        FileStream rootLock,
+        FileStream runLock,
+        object authority,
+        string runPath,
+        byte[] canonicalInf,
+        Func<byte[], SignedPackageAsset> inspectCandidate)
+    {
+        _infPath = infPath;
+        _sysPath = sysPath;
+        _catPath = catPath;
+        _rootLock = rootLock;
+        _runLock = runLock;
+        _authority = authority;
+        _runPath = runPath;
+        _canonicalInf = canonicalInf;
+        _inspectCandidate = inspectCandidate;
+    }
+
+    internal string InfPath => FixedPath(_infPath);
+
+    internal string SysPath => FixedPath(_sysPath);
+
+    internal string CatPath => FixedPath(_catPath);
+
+    internal SignedPackageAsset InspectCandidate()
+    {
+        lock (_sync)
+        {
+            byte[] canonicalInf = _canonicalInf ??
+                throw new ObjectDisposedException(nameof(ProtectedPackageWorkspaceLease));
+            Func<byte[], SignedPackageAsset> inspect = _inspectCandidate ??
+                throw new ObjectDisposedException(nameof(ProtectedPackageWorkspaceLease));
+            return inspect(canonicalInf);
+        }
+    }
+
+    internal T CommitWithOwner<T>(
+        object authority,
+        string runPath,
+        Func<string, string, string, FileStream, FileStream, T> commit)
+    {
+        ArgumentNullException.ThrowIfNull(commit);
+        lock (_sync)
+        {
+            if (!ReferenceEquals(_authority, authority) ||
+                !string.Equals(_runPath, runPath, StringComparison.Ordinal) ||
+                _rootLock is null || _runLock is null || _canonicalInf is null)
+            {
+                throw new ReceiptException(Reason.InvalidRequest);
+            }
+
+            T result = commit(_infPath, _sysPath, _catPath, _rootLock, _runLock);
+            _rootLock = null;
+            _runLock = null;
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(_canonicalInf);
+            _canonicalInf = null;
+            _inspectCandidate = null;
+            return result;
+        }
+    }
+
+    public void Dispose()
+    {
+        FileStream? runLock;
+        FileStream? rootLock;
+        byte[]? canonicalInf;
+        lock (_sync)
+        {
+            runLock = _runLock;
+            rootLock = _rootLock;
+            canonicalInf = _canonicalInf;
+            _runLock = null;
+            _rootLock = null;
+            _canonicalInf = null;
+            _inspectCandidate = null;
+        }
+
+        if (canonicalInf is not null)
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(canonicalInf);
+        }
+        try
+        {
+            runLock?.Dispose();
+        }
+        finally
+        {
+            rootLock?.Dispose();
+        }
+    }
+
+    public override string ToString() => nameof(ProtectedPackageWorkspaceLease);
+
+    private string FixedPath(string path)
+    {
+        lock (_sync)
+        {
+            if (_rootLock is null || _runLock is null || _canonicalInf is null)
+            {
+                throw new ObjectDisposedException(nameof(ProtectedPackageWorkspaceLease));
+            }
+            return path;
+        }
+    }
+}
+
+/// <summary>
+/// Holds read-only, deny-write/delete handles for the exact run-owned package
+/// and the receipt root/run locks through a later fixed install/readback window.
+/// </summary>
+internal sealed class ProtectedSignedPackageLease : IDisposable
+{
+    private readonly object _sync = new();
+    private readonly string _infPath;
+    private readonly string _sysPath;
+    private readonly string _catPath;
+    private FileStream? _inf;
+    private FileStream? _sys;
+    private FileStream? _cat;
+    private FileStream? _rootLock;
+    private FileStream? _runLock;
+    private readonly object _authority;
+    private readonly string _runPath;
+
+    internal ProtectedSignedPackageLease(
+        string infPath,
+        string sysPath,
+        string catPath,
+        FileStream inf,
+        FileStream sys,
+        FileStream cat,
+        FileStream rootLock,
+        FileStream runLock,
+        object authority,
+        string runPath,
+        string infSha256,
+        string sysSha256,
+        string catSha256)
+    {
+        _infPath = infPath;
+        _sysPath = sysPath;
+        _catPath = catPath;
+        _inf = inf;
+        _sys = sys;
+        _cat = cat;
+        _rootLock = rootLock;
+        _runLock = runLock;
+        _authority = authority;
+        _runPath = runPath;
+        InfSha256 = infSha256;
+        SysSha256 = sysSha256;
+        CatSha256 = catSha256;
+    }
+
+    internal string InfPath => FixedPath(_infPath);
+
+    internal string SysPath => FixedPath(_sysPath);
+
+    internal string CatPath => FixedPath(_catPath);
+
+    internal string InfSha256 { get; }
+
+    internal string SysSha256 { get; }
+
+    internal string CatSha256 { get; }
+
+    internal T RecordInstalledDriverPackageWithOwner<T>(
+        object authority,
+        Func<string, string, string, string, T> record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        lock (_sync)
+        {
+            if (!ReferenceEquals(_authority, authority) ||
+                _inf is null || _sys is null || _cat is null ||
+                _rootLock is null || _runLock is null)
+            {
+                throw new ReceiptException(Reason.InvalidRequest);
+            }
+
+            if (!ConfirmCurrentLocked())
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            try
+            {
+                T result = record(_runPath, InfSha256, SysSha256, CatSha256);
+                if (!ConfirmCurrentLocked())
+                {
+                    throw new ReceiptException(
+                        Reason.StorageFailure,
+                        receiptStoreMutated: true);
+                }
+                return result;
+            }
+            catch
+            {
+                if (!ConfirmCurrentLocked())
+                {
+                    throw new ReceiptException(
+                        Reason.StorageFailure,
+                        receiptStoreMutated: true);
+                }
+                throw;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        FileStream? inf;
+        FileStream? sys;
+        FileStream? cat;
+        FileStream? runLock;
+        FileStream? rootLock;
+        lock (_sync)
+        {
+            inf = _inf;
+            sys = _sys;
+            cat = _cat;
+            runLock = _runLock;
+            rootLock = _rootLock;
+            _inf = null;
+            _sys = null;
+            _cat = null;
+            _runLock = null;
+            _rootLock = null;
+        }
+
+        try
+        {
+            try
+            {
+                inf?.Dispose();
+            }
+            finally
+            {
+                try
+                {
+                    sys?.Dispose();
+                }
+                finally
+                {
+                    cat?.Dispose();
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                runLock?.Dispose();
+            }
+            finally
+            {
+                rootLock?.Dispose();
+            }
+        }
+    }
+
+    public override string ToString() => nameof(ProtectedSignedPackageLease);
+
+    private string FixedPath(string path)
+    {
+        lock (_sync)
+        {
+            if (_inf is null || _sys is null || _cat is null ||
+                _rootLock is null || _runLock is null)
+            {
+                throw new ObjectDisposedException(nameof(ProtectedSignedPackageLease));
+            }
+            return path;
+        }
+    }
+
+    private bool ConfirmCurrentLocked()
+    {
+        try
+        {
+            return _inf is not null && _sys is not null && _cat is not null &&
+                string.Equals(HashHeld(_inf), InfSha256, StringComparison.Ordinal) &&
+                string.Equals(HashHeld(_sys), SysSha256, StringComparison.Ordinal) &&
+                string.Equals(HashHeld(_cat), CatSha256, StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string HashHeld(FileStream stream)
+    {
+        long length = stream.Length;
+        if (length <= 0)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        stream.Position = 0;
+        byte[] digest = System.Security.Cryptography.SHA256.HashData(stream);
+        try
+        {
+            if (stream.Position != length || stream.Length != length)
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            return Convert.ToHexString(digest).ToLowerInvariant();
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(digest);
+            stream.Position = 0;
+        }
+    }
+}
+
+internal sealed record PrivacySafeFinalEvidence(
+    string Schema,
+    bool ProofComplete,
+    bool RestorationVerified,
+    bool ReceiptIndexVerified,
+    bool Sealed,
+    bool SealPassed,
+    string ApprovedPinSetSha256,
+    string ProofPlanSha256,
+    string ManifestSha256,
+    string JournalHeadSha256,
+    string ReceiptIndexRecordSha256,
+    string FinalRestorationRecordSha256,
+    string SealRecordSha256,
+    int RecordCount,
+    int TrialCount,
+    string FinalEvidenceSha256)
+{
+    internal const string EvidenceSchema = "WVAC_PRIVACY_SAFE_FINAL_EVIDENCE_V2";
+
+    internal JsonElement CloneJsonElement() => FinalEvidenceCodec.ToJsonElement(this);
+
+    public override string ToString() => nameof(PrivacySafeFinalEvidence);
+}
+
+internal static class FinalEvidenceCodec
+{
+    private const string EvidenceDomain = "WVAC_PRIVACY_SAFE_FINAL_EVIDENCE_V2";
+
+    internal static PrivacySafeFinalEvidence Create(
+        bool proofComplete,
+        bool restorationVerified,
+        bool receiptIndexVerified,
+        bool sealedState,
+        bool sealPassed,
+        string approvedPinSetSha256,
+        string proofPlanSha256,
+        string manifestSha256,
+        string journalHeadSha256,
+        string receiptIndexRecordSha256,
+        string finalRestorationRecordSha256,
+        string sealRecordSha256,
+        int recordCount,
+        int trialCount)
+    {
+        JsonElement unsigned = UnsignedElement(
+            proofComplete,
+            restorationVerified,
+            receiptIndexVerified,
+            sealedState,
+            sealPassed,
+            approvedPinSetSha256,
+            proofPlanSha256,
+            manifestSha256,
+            journalHeadSha256,
+            receiptIndexRecordSha256,
+            finalRestorationRecordSha256,
+            sealRecordSha256,
+            recordCount,
+            trialCount);
+        return new PrivacySafeFinalEvidence(
+            PrivacySafeFinalEvidence.EvidenceSchema,
+            proofComplete,
+            restorationVerified,
+            receiptIndexVerified,
+            sealedState,
+            sealPassed,
+            approvedPinSetSha256,
+            proofPlanSha256,
+            manifestSha256,
+            journalHeadSha256,
+            receiptIndexRecordSha256,
+            finalRestorationRecordSha256,
+            sealRecordSha256,
+            recordCount,
+            trialCount,
+            ManifestV2.DomainSha256(EvidenceDomain, unsigned));
+    }
+
+    internal static PrivacySafeFinalEvidence Parse(JsonElement element)
+    {
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            element,
+            "schema",
+            "proofComplete",
+            "restorationVerified",
+            "receiptIndexVerified",
+            "sealed",
+            "sealPassed",
+            "approvedPinSetSha256",
+            "proofPlanSha256",
+            "manifestSha256",
+            "journalHeadSha256",
+            "receiptIndexRecordSha256",
+            "finalRestorationRecordSha256",
+            "sealRecordSha256",
+            "recordCount",
+            "trialCount",
+            "finalEvidenceSha256");
+        if (StrictJson.RequireString(value["schema"], 64) !=
+            PrivacySafeFinalEvidence.EvidenceSchema)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+
+        PrivacySafeFinalEvidence parsed = Create(
+            StrictJson.RequireBoolean(value["proofComplete"]),
+            StrictJson.RequireBoolean(value["restorationVerified"]),
+            StrictJson.RequireBoolean(value["receiptIndexVerified"]),
+            StrictJson.RequireBoolean(value["sealed"]),
+            StrictJson.RequireBoolean(value["sealPassed"]),
+            ManifestInput.RequireSha256(value["approvedPinSetSha256"]),
+            ManifestInput.RequireSha256(value["proofPlanSha256"]),
+            ManifestInput.RequireSha256(value["manifestSha256"]),
+            ManifestInput.RequireSha256(value["journalHeadSha256"]),
+            ManifestInput.RequireSha256(value["receiptIndexRecordSha256"]),
+            ManifestInput.RequireSha256(value["finalRestorationRecordSha256"]),
+            ManifestInput.RequireSha256(value["sealRecordSha256"]),
+            StrictJson.RequireInteger(value["recordCount"], 1, ContractConstants.JournalRecordMaximumCount),
+            StrictJson.RequireInteger(value["trialCount"], 0, TrialMatrix.All.Count));
+        if (ManifestInput.RequireSha256(value["finalEvidenceSha256"]) !=
+            parsed.FinalEvidenceSha256)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+
+        return parsed;
+    }
+
+    internal static JsonElement ToJsonElement(PrivacySafeFinalEvidence value) =>
+        StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = value.Schema,
+            ["proofComplete"] = value.ProofComplete,
+            ["restorationVerified"] = value.RestorationVerified,
+            ["receiptIndexVerified"] = value.ReceiptIndexVerified,
+            ["sealed"] = value.Sealed,
+            ["sealPassed"] = value.SealPassed,
+            ["approvedPinSetSha256"] = value.ApprovedPinSetSha256,
+            ["proofPlanSha256"] = value.ProofPlanSha256,
+            ["manifestSha256"] = value.ManifestSha256,
+            ["journalHeadSha256"] = value.JournalHeadSha256,
+            ["receiptIndexRecordSha256"] = value.ReceiptIndexRecordSha256,
+            ["finalRestorationRecordSha256"] = value.FinalRestorationRecordSha256,
+            ["sealRecordSha256"] = value.SealRecordSha256,
+            ["recordCount"] = value.RecordCount,
+            ["trialCount"] = value.TrialCount,
+            ["finalEvidenceSha256"] = value.FinalEvidenceSha256,
+        });
+
+    private static JsonElement UnsignedElement(
+        bool proofComplete,
+        bool restorationVerified,
+        bool receiptIndexVerified,
+        bool sealedState,
+        bool sealPassed,
+        string approvedPinSetSha256,
+        string proofPlanSha256,
+        string manifestSha256,
+        string journalHeadSha256,
+        string receiptIndexRecordSha256,
+        string finalRestorationRecordSha256,
+        string sealRecordSha256,
+        int recordCount,
+        int trialCount) => StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = PrivacySafeFinalEvidence.EvidenceSchema,
+            ["proofComplete"] = proofComplete,
+            ["restorationVerified"] = restorationVerified,
+            ["receiptIndexVerified"] = receiptIndexVerified,
+            ["sealed"] = sealedState,
+            ["sealPassed"] = sealPassed,
+            ["approvedPinSetSha256"] = approvedPinSetSha256,
+            ["proofPlanSha256"] = proofPlanSha256,
+            ["manifestSha256"] = manifestSha256,
+            ["journalHeadSha256"] = journalHeadSha256,
+            ["receiptIndexRecordSha256"] = receiptIndexRecordSha256,
+            ["finalRestorationRecordSha256"] = finalRestorationRecordSha256,
+            ["sealRecordSha256"] = sealRecordSha256,
+            ["recordCount"] = recordCount,
+            ["trialCount"] = trialCount,
+        });
+}
+
+internal sealed class ExactRollbackSelector
+{
+    private readonly JsonElement _selector;
+
+    internal ExactRollbackSelector(JsonElement selector)
+    {
+        _selector = selector.Clone();
+    }
+
+    internal JsonElement CloneJsonElement() => _selector.Clone();
+
+    public override string ToString() => nameof(ExactRollbackSelector);
+}
+
+/// <summary>
+/// In-process-only bridge for Wvac.ProofOperator. It deliberately has no stdout,
+/// argv or arbitrary-root surface. ReceiptStore verifies the complete journal
+/// before every discovery, asset operation, snapshot or selector read.
+/// </summary>
+internal sealed class ReceiptOperatorFacade
+{
+    private readonly ReceiptStore _store;
+
+    private ReceiptOperatorFacade(ReceiptStore store)
+    {
+        _store = store;
+    }
+
+    internal static ReceiptOperatorFacade CreateProduction() =>
+        new(ReceiptStore.CreateProduction());
+
+    internal static ReceiptOperatorFacade CreateForSelfTest(ReceiptStore store) =>
+        new(store);
+
+    internal string DiscoverActiveRunId() => _store.DiscoverVerifiedActiveRunId();
+
+    internal ManifestV2.ValidatedPreflightV2 ValidatePreflightV2(JsonElement request) =>
+        ManifestV2.ValidatedPreflightV2.Parse(request);
+
+    internal RecoverySnapshot InitializeV2(
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ReadOnlySpan<byte> privacyDigestKey)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        string runId = Guid.NewGuid().ToString("D");
+        ManifestInput manifest = validatedPreflight.Materialize(runId);
+        _ = _store.InitializeWithDigestKey(manifest, privacyDigestKey);
+        return _store.ReadRecoverySnapshot();
+    }
+
+    internal RecoverySnapshot RecoverInitializationV2(
+        ManifestV2.ValidatedPreflightV2 validatedPreflight)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        string runId = _store.DiscoverIncompleteInitializationRunId();
+        ManifestInput manifest = validatedPreflight.Materialize(runId);
+        _ = _store.RecoverIncompleteInitialization(manifest);
+        return _store.ReadRecoverySnapshot();
+    }
+
+    internal void CleanupIncompleteInitialization() =>
+        _store.CleanupIncompleteInitialization();
+
+    internal RecoverySnapshot Append(string kind, JsonElement payload)
+    {
+        string runId = _store.DiscoverVerifiedActiveRunId();
+        _ = _store.Append(new AppendRequest(runId, kind, payload.Clone()));
+        return _store.ReadRecoverySnapshot();
+    }
+
+    internal RecoverySnapshot RecordPartialCertificateMutationFailure(
+        PartialCertificateRealizationV2 realization,
+        string evidenceSha256)
+    {
+        ArgumentNullException.ThrowIfNull(realization);
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        string keyContainerName = BindingDigests.CertificateKeyContainerName(manifest.RunId);
+        JsonElement selectorData = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["realization"] = "partial",
+            ["subject"] = $"CN=WVAC Test {manifest.RunId}",
+            ["friendlyName"] = $"WVAC Test {manifest.RunId}",
+            ["keyStorageProvider"] = "Microsoft Software Key Storage Provider",
+            ["machineKey"] = true,
+            ["keyContainerName"] = keyContainerName,
+            ["keyContainerSha256"] = BindingDigests.Utf8(keyContainerName),
+            ["keyPresent"] = realization.KeyPresent,
+            ["myStorePresent"] = realization.MyStorePresent,
+            ["rootStorePresent"] = realization.RootStorePresent,
+            ["trustedPublisherStorePresent"] = realization.TrustedPublisherStorePresent,
+            ["thumbprint"] = realization.Thumbprint,
+            ["publicDerSha256"] = realization.PublicDerSha256,
+            ["cleanupOrder"] = new[] { "TrustedPublisher", "Root", "My", "CngKey" },
+        });
+        return AppendPartialMutationFailure(
+            manifest,
+            "create-test-certificate",
+            "remove-test-certificate",
+            "certificate",
+            selectorData,
+            evidenceSha256);
+    }
+
+    internal PartialSignedPackageRealizationV2 InspectPartialSignedPackageRealization() =>
+        _store.InspectPartialSignedPackageRealization();
+
+    internal RecoverySnapshot RecordPartialSignedAssetsMutationFailure(string evidenceSha256)
+    {
+        PartialSignedPackageRealizationV2 realization =
+            _store.InspectPartialSignedPackageRealization();
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        string state = realization.State switch
+        {
+            PartialSignedPackageStateV2.Absent => "absent",
+            PartialSignedPackageStateV2.Staging =>
+                realization.InfSha256 is null &&
+                realization.SysSha256 is null &&
+                realization.CatSha256 is null
+                    ? "absent"
+                    : "staging",
+            PartialSignedPackageStateV2.Present => "present",
+            _ => throw new ReceiptException(Reason.InvalidRequest),
+        };
+        JsonElement selectorData = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["realization"] = "partial",
+            ["canonicalPackageBindingSha256"] = BindingDigests.Package(manifest),
+            ["assetState"] = state,
+            ["files"] = new Dictionary<string, object?>
+            {
+                ["VirtualAudioCable.inf"] = realization.InfSha256,
+                ["wvac.sys"] = realization.SysSha256,
+                ["wvac.cat"] = realization.CatSha256,
+            },
+        });
+        return AppendPartialMutationFailure(
+            manifest,
+            "create-signed-assets",
+            "remove-signed-assets",
+            "signed-assets",
+            selectorData,
+            evidenceSha256);
+    }
+
+    internal RecoverySnapshot Verify() => _store.ReadRecoverySnapshot();
+
+    internal RecoverySnapshot Seal()
+    {
+        string runId = _store.DiscoverVerifiedActiveRunId();
+        _ = _store.Seal(runId);
+        return _store.ReadRecoverySnapshot();
+    }
+
+    internal StoredManifest ReadManifest() =>
+        _store.ReadRecoveryManifest();
+
+    /// <summary>
+    /// Returns a fresh caller-owned plaintext array. The caller must zeroize it
+    /// with CryptographicOperations.ZeroMemory immediately after its child use.
+    /// </summary>
+    internal byte[] ReadDigestKey() => _store.ReadDigestKeyAsset();
+
+    internal void DeleteDigestKey() => _store.DeleteDigestKeyAsset();
+
+    internal void CreateEndpointSelector(string deviceInstanceId, string publishedInf) =>
+        _store.CreateEndpointSelectorAsset(deviceInstanceId, publishedInf);
+
+    internal EndpointSelectorAsset ReadEndpointSelector() =>
+        _store.ReadEndpointSelectorAsset();
+
+    internal void DeleteEndpointSelector() => _store.DeleteEndpointSelectorAsset();
+
+    internal ProtectedPackageWorkspaceLease CreateProtectedPackageWorkspace(
+        ReadOnlySpan<byte> inf,
+        ReadOnlySpan<byte> sys,
+        ReadOnlySpan<byte> cat) =>
+        _store.CreateProtectedPackageWorkspace(inf, sys, cat);
+
+    internal ProtectedSignedPackageLease CommitSignedPackage(
+        ProtectedPackageWorkspaceLease workspace,
+        string evidenceSha256)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        return _store.CommitProtectedPackageWorkspace(workspace, evidenceSha256);
+    }
+
+    internal ProtectedSignedPackageLease AcquireSignedPackage() =>
+        _store.AcquireSignedPackageCustody();
+
+    internal RecoverySnapshot RecordInstalledDriverPackage(
+        ProtectedSignedPackageLease packageLease,
+        InstalledDriverPackageReadbackV2 readback,
+        string evidenceSha256,
+        bool pass)
+    {
+        ArgumentNullException.ThrowIfNull(packageLease);
+        ArgumentNullException.ThrowIfNull(readback);
+        return _store.RecordInstalledDriverPackage(
+            packageLease,
+            readback,
+            evidenceSha256,
+            pass);
+    }
+
+    internal SignedPackageAsset ReadSignedPackage() => _store.ReadSignedPackageAsset();
+
+    internal void DeleteSignedPackage() => _store.DeleteSignedPackageAsset();
+
+    internal RecoverySnapshot ReadRecoverySnapshot() => _store.ReadRecoverySnapshot();
+
+    internal PrivacySafeFinalEvidence ReadPrivacySafeFinalEvidence() =>
+        _store.ReadPrivacySafeFinalEvidence();
+
+    internal PrivacySafeFinalEvidence CleanupSealedRun() => _store.CleanupSealedRun();
+
+    /// <summary>
+    /// Returns a redacted-display immutable owner only after a full authenticated
+    /// journal replay. CloneJsonElement yields the exact raw device, certificate or
+    /// rollback selector; it must remain in-process and must never be logged or
+    /// serialized to public output, argv or environment variables.
+    /// </summary>
+    internal ExactRollbackSelector ReadExactRollbackSelector(string forwardId) =>
+        _store.ReadExactRollbackSelector(forwardId);
+
+    private RecoverySnapshot AppendPartialMutationFailure(
+        StoredManifest manifest,
+        string forwardId,
+        string inverseId,
+        string selectorType,
+        JsonElement selectorData,
+        string evidenceSha256)
+    {
+        byte[] manifestBytes = StrictJson.Canonicalize(StrictJson.ToElement(manifest));
+        string manifestSha256;
+        try
+        {
+            manifestSha256 = StrictJson.Sha256Hex(manifestBytes);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(manifestBytes);
+        }
+
+        JsonElement selector = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.RollbackSelectorSchema,
+            ["runId"] = manifest.RunId,
+            ["manifestSha256"] = manifestSha256,
+            ["forwardId"] = forwardId,
+            ["inverseId"] = inverseId,
+            ["targetScopeSha256"] = manifest.TargetScopeSha256,
+            ["sourceAndPackageBindingSha256"] = BindingDigests.SourceAndPackage(manifest),
+            ["selectorType"] = selectorType,
+            ["selectorData"] = selectorData,
+        });
+        byte[] selectorBytes = StrictJson.Canonicalize(selector);
+        string selectorSha256;
+        try
+        {
+            selectorSha256 = StrictJson.Sha256Hex(selectorBytes);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(selectorBytes);
+        }
+
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = forwardId,
+            ["inverseId"] = inverseId,
+            ["selectorSha256"] = selectorSha256,
+            ["selector"] = selector,
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = false,
+        });
+        return Append("mutation-complete", payload);
+    }
+}

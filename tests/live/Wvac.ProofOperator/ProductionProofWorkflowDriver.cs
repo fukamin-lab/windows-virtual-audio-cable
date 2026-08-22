@@ -1,0 +1,2109 @@
+using Wvac.ProtectedReceipts;
+
+namespace Wvac.ProofOperator;
+
+// This is a non-durable dispatch vocabulary. The authenticated protected
+// receipt journal remains the only state machine and the only durable authority.
+internal enum ProductionProofWorkflowPhase
+{
+    CertificateStarted,
+    CertificateCompleted,
+    SignedAssetsStarted,
+    SignedAssetsCompleted,
+    SignedAssetsReceipt,
+    PreSecurityReadback,
+    BitLockerStarted,
+    BitLockerCompleted,
+    BitLockerSuspendedReadback,
+    SecureBootStarted,
+    SecureBootCompleted,
+    SecureBootOffReadback,
+    TestSigningStarted,
+    TestSigningCompleted,
+    TestSigningOnReadback,
+    InstallWindowStart,
+    DeviceStarted,
+    DeviceCompleted,
+    PackageStarted,
+    PackageCompleted,
+    InstallSelector,
+    ProbeOne,
+    ProbeTwo,
+    InstallWindowComplete,
+    Trials,
+    Rollback,
+}
+
+internal enum ProductionProofWorkflowAction
+{
+    End,
+    FailClosed,
+
+    VerifyRequiredTestSigningRestoration,
+    VerifyRequiredSecureBootRestoration,
+    VerifyRequiredBitLockerRestoration,
+
+    ReconcilePendingRootDeviceRollback,
+    ReconcilePendingDriverPackageRollback,
+    ReconcilePendingCertificateRollback,
+    ReconcilePendingSignedAssetsRollback,
+    ReconcilePendingTestSigningRollback,
+    ReconcilePendingSecureBootRollback,
+    ReconcilePendingBitLockerRollback,
+
+    RecordFailureAbort,
+    RecordAssetInvariantAbort,
+    RecordInterruptedInstallWindowAbort,
+    RecordInterruptedTrialAbort,
+
+    RollbackRootDevice,
+    RollbackDriverPackage,
+    RollbackCertificate,
+    RollbackSignedAssets,
+    RollbackTestSigning,
+    RollbackTestSigningAndSecureBoot,
+    RollbackSecureBoot,
+    RollbackBitLocker,
+
+    RecordFinalRestoration,
+    RecordReceiptIndex,
+    Seal,
+
+    CreateTestCertificate,
+    ReconcileStartedTestCertificate,
+    CreateSignedAssets,
+    ReconcileStartedSignedAssets,
+    RecordSignedAssets,
+    ReadPreSecurityBaseline,
+    SuspendBitLocker,
+    ReconcileStartedBitLockerSuspension,
+    ReadBitLockerSuspended,
+    RequestSecureBootDisable,
+    ReconcileStartedSecureBootDisable,
+    ReadSecureBootDisabled,
+    EnableTestSigning,
+    ReconcileStartedTestSigningEnable,
+    ReadTestSigningEnabled,
+    RunInstallWindow,
+    RunOneTrial,
+}
+
+internal enum ProductionProofAdvanceStop
+{
+    StepBoundary,
+    RebootRequired,
+    PhysicalActionRequired,
+    TrialBoundary,
+    FirstFailure,
+    AppendFailureNoRetry,
+    ExecutionUnavailable,
+}
+
+internal sealed record ProductionProofDispatchDecision(
+    ProductionProofWorkflowAction Action,
+    ProductionProofWorkflowPhase? Phase)
+{
+    internal static ProductionProofDispatchDecision End { get; } = new(
+        ProductionProofWorkflowAction.End,
+        Phase: null);
+
+    internal static ProductionProofDispatchDecision FailClosed { get; } = new(
+        ProductionProofWorkflowAction.FailClosed,
+        Phase: null);
+}
+
+internal sealed record ProductionProofExecutionOutcome
+{
+    private ProductionProofExecutionOutcome(
+        bool succeeded,
+        OperatorReason reason,
+        ProductionProofAdvanceStop stop)
+    {
+        Succeeded = succeeded;
+        Reason = reason;
+        Stop = stop;
+    }
+
+    internal bool Succeeded { get; }
+
+    internal OperatorReason Reason { get; }
+
+    internal ProductionProofAdvanceStop Stop { get; }
+
+    internal bool BlocksAutomaticRetry => Stop is
+        ProductionProofAdvanceStop.FirstFailure or
+        ProductionProofAdvanceStop.AppendFailureNoRetry or
+        ProductionProofAdvanceStop.ExecutionUnavailable;
+
+    internal static ProductionProofExecutionOutcome StepCompleted() =>
+        Successful(ProductionProofAdvanceStop.StepBoundary);
+
+    internal static ProductionProofExecutionOutcome RebootRequired() =>
+        Successful(ProductionProofAdvanceStop.RebootRequired);
+
+    internal static ProductionProofExecutionOutcome PhysicalActionRequired() =>
+        Successful(ProductionProofAdvanceStop.PhysicalActionRequired);
+
+    internal static ProductionProofExecutionOutcome TrialCompleted() =>
+        Successful(ProductionProofAdvanceStop.TrialBoundary);
+
+    internal static ProductionProofExecutionOutcome FirstFailure(OperatorReason reason) =>
+        Failed(reason, ProductionProofAdvanceStop.FirstFailure);
+
+    internal static ProductionProofExecutionOutcome AppendFailure(OperatorReason reason) =>
+        Failed(reason, ProductionProofAdvanceStop.AppendFailureNoRetry);
+
+    internal static ProductionProofExecutionOutcome Unavailable() => new(
+        succeeded: false,
+        OperatorReason.MutationNotImplemented,
+        ProductionProofAdvanceStop.ExecutionUnavailable);
+
+    private static ProductionProofExecutionOutcome Successful(
+        ProductionProofAdvanceStop stop) => new(
+            succeeded: true,
+            OperatorReason.Ok,
+            stop);
+
+    private static ProductionProofExecutionOutcome Failed(
+        OperatorReason reason,
+        ProductionProofAdvanceStop stop)
+    {
+        if (reason == OperatorReason.Ok)
+        {
+            throw new ArgumentOutOfRangeException(nameof(reason));
+        }
+
+        return new ProductionProofExecutionOutcome(
+            succeeded: false,
+            reason,
+            stop);
+    }
+}
+
+// A production implementation owns construction of every fixed receipt payload
+// from fresh machine evidence. Callers cannot supply a phase, selector, payload,
+// trial, result or next-state claim through this seam.
+internal interface IProductionProofStepExecutor
+{
+    ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
+        ReceiptOperatorFacade receiptAuthority,
+        ProductionProofWorkflowAction action,
+        CancellationToken cancellationToken);
+}
+
+internal sealed class UnavailableProductionProofStepExecutor : IProductionProofStepExecutor
+{
+    public ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
+        ReceiptOperatorFacade receiptAuthority,
+        ProductionProofWorkflowAction action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(receiptAuthority);
+        cancellationToken.ThrowIfCancellationRequested();
+        _ = action;
+        return ValueTask.FromResult(ProductionProofExecutionOutcome.Unavailable());
+    }
+}
+
+internal static class ProductionProofWorkflowDispatch
+{
+    private const string CreateTestCertificate = "create-test-certificate";
+    private const string CreateSignedAssets = "create-signed-assets";
+    private const string SuspendBitLocker = "suspend-bitlocker";
+    private const string DisableSecureBoot = "disable-secure-boot";
+    private const string EnableTestSigning = "enable-testsigning";
+    private const string CreateRootDevice = "create-root-device";
+    private const string InstallDriverPackage = "install-driver-package";
+
+    private static readonly string[] FixedRollbackOrder =
+    [
+        "remove-root-device",
+        "delete-driver-package",
+        "remove-test-certificate",
+        "remove-signed-assets",
+        "restore-testsigning",
+        "enable-secure-boot",
+        "resume-bitlocker",
+    ];
+
+    private static readonly string[] FixedForwardIds =
+    [
+        CreateTestCertificate,
+        CreateSignedAssets,
+        SuspendBitLocker,
+        DisableSecureBoot,
+        EnableTestSigning,
+        CreateRootDevice,
+        InstallDriverPackage,
+    ];
+
+    private static readonly (string Forward, string Inverse)[] FixedMutationPairs =
+    [
+        (CreateTestCertificate, "remove-test-certificate"),
+        (CreateSignedAssets, "remove-signed-assets"),
+        (SuspendBitLocker, "resume-bitlocker"),
+        (DisableSecureBoot, "enable-secure-boot"),
+        (EnableTestSigning, "restore-testsigning"),
+        (CreateRootDevice, "remove-root-device"),
+        (InstallDriverPackage, "delete-driver-package"),
+    ];
+
+    internal static ProductionProofDispatchDecision Select(RecoverySnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        // Sealed runs are terminal even if a caller retained an older view. No
+        // executor is invoked after the fresh replay reports this boundary.
+        if (snapshot.Sealed)
+        {
+            return ProductionProofDispatchDecision.End;
+        }
+
+        if (!HasRequiredShape(snapshot))
+        {
+            return ProductionProofDispatchDecision.FailClosed;
+        }
+
+        string? requiredReadback = snapshot.RequiredSecurityReadbacks.FirstOrDefault();
+        if (requiredReadback is not null)
+        {
+            ProductionProofWorkflowAction action = requiredReadback switch
+            {
+                "testsigning-restored" =>
+                    ProductionProofWorkflowAction.VerifyRequiredTestSigningRestoration,
+                "secure-boot-on" =>
+                    ProductionProofWorkflowAction.VerifyRequiredSecureBootRestoration,
+                "bitlocker-on" =>
+                    ProductionProofWorkflowAction.VerifyRequiredBitLockerRestoration,
+                _ => ProductionProofWorkflowAction.FailClosed,
+            };
+            return Decision(action, snapshot.Phase);
+        }
+
+        string? pendingAttempt = snapshot.PendingRollbackAttempts.FirstOrDefault();
+        if (pendingAttempt is not null)
+        {
+            ProductionProofWorkflowAction action = pendingAttempt switch
+            {
+                // An already-started inverse is never executed again. Ordinary
+                // inverse outcomes become attempt-outcome-ambiguous; security
+                // inverses are reconciled from a fresh security read-back.
+                "remove-root-device" =>
+                    ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback,
+                "delete-driver-package" =>
+                    ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback,
+                "remove-test-certificate" =>
+                    ProductionProofWorkflowAction.ReconcilePendingCertificateRollback,
+                "remove-signed-assets" =>
+                    ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback,
+                "restore-testsigning" =>
+                    ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback,
+                "enable-secure-boot" =>
+                    ProductionProofWorkflowAction.ReconcilePendingSecureBootRollback,
+                "resume-bitlocker" =>
+                    ProductionProofWorkflowAction.ReconcilePendingBitLockerRollback,
+                _ => ProductionProofWorkflowAction.FailClosed,
+            };
+            return Decision(action, snapshot.Phase);
+        }
+
+        // The first durable failure is terminal for forward work. Abort is
+        // appended at most once; later Advances can only select rollback work.
+        if (snapshot.FailureRecorded && !snapshot.Aborted)
+        {
+            return Decision(
+                ProductionProofWorkflowAction.RecordFailureAbort,
+                snapshot.Phase);
+        }
+
+        bool rollback = snapshot.Aborted || snapshot.FailureRecorded ||
+            string.Equals(
+                snapshot.Phase,
+                nameof(ProductionProofWorkflowPhase.Rollback),
+                StringComparison.Ordinal);
+        if (rollback)
+        {
+            string? inverse = snapshot.PendingRollbackOrder.FirstOrDefault();
+            if (inverse is not null)
+            {
+                ProductionProofWorkflowAction action = inverse switch
+                {
+                    "remove-root-device" => ProductionProofWorkflowAction.RollbackRootDevice,
+                    "delete-driver-package" => ProductionProofWorkflowAction.RollbackDriverPackage,
+                    "remove-test-certificate" => ProductionProofWorkflowAction.RollbackCertificate,
+                    "remove-signed-assets" => ProductionProofWorkflowAction.RollbackSignedAssets,
+                    "restore-testsigning" => SelectTestSigningRollback(snapshot),
+                    "enable-secure-boot" => ProductionProofWorkflowAction.RollbackSecureBoot,
+                    "resume-bitlocker" => ProductionProofWorkflowAction.RollbackBitLocker,
+                    _ => ProductionProofWorkflowAction.FailClosed,
+                };
+                return Decision(action, snapshot.Phase);
+            }
+
+            // An active mutation with no remaining exact inverse is unresolved,
+            // not restored. It must never be converted into final PASS evidence.
+            if (snapshot.ActiveMutationIds.Count != 0)
+            {
+                return ProductionProofDispatchDecision.FailClosed;
+            }
+
+            return SelectFinalization(snapshot);
+        }
+
+        if (snapshot.FinalRestorationRecorded || snapshot.ReceiptIndexRecorded ||
+            !snapshot.ForwardAllowed)
+        {
+            return ProductionProofDispatchDecision.FailClosed;
+        }
+
+        // The install observer is process-contained and deliberately cannot
+        // survive a top-level Advance boundary. Once its protected start is
+        // durable, a later top-level replay is an interrupted install window;
+        // it may only record the first abort and enter exact rollback.
+        if (snapshot.InstallWindowStarted && !snapshot.InstallWindowCompleted)
+        {
+            return Decision(
+                ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort,
+                snapshot.Phase);
+        }
+
+        if (!Enum.TryParse(
+                snapshot.Phase,
+                ignoreCase: false,
+                out ProductionProofWorkflowPhase phase) ||
+            !Enum.IsDefined(phase))
+        {
+            return ProductionProofDispatchDecision.FailClosed;
+        }
+
+        ProductionProofDispatchDecision forward = SelectForward(snapshot, phase);
+        if (forward.Action == ProductionProofWorkflowAction.FailClosed)
+        {
+            return forward;
+        }
+
+        // Asset presence is live state, not journal state. It is checked only
+        // after security restoration and rollback precedence and immediately
+        // before a valid forward action can be returned. A breach therefore
+        // records one durable failure/abort and can never authorize another
+        // mutation or trial.
+        return HasForwardAssetInvariants(snapshot, phase)
+            ? forward
+            : Decision(ProductionProofWorkflowAction.RecordAssetInvariantAbort, phase);
+    }
+
+    private static bool HasForwardAssetInvariants(
+        RecoverySnapshot snapshot,
+        ProductionProofWorkflowPhase phase)
+    {
+        if (!snapshot.DigestKeyAssetPresent ||
+            !string.Equals(snapshot.DigestKeyAssetState, "present", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        bool packageValid = phase switch
+        {
+            ProductionProofWorkflowPhase.CertificateStarted or
+            ProductionProofWorkflowPhase.CertificateCompleted or
+            ProductionProofWorkflowPhase.SignedAssetsStarted =>
+                string.Equals(
+                    snapshot.SignedPackageAssetState,
+                    "absent",
+                    StringComparison.Ordinal),
+            ProductionProofWorkflowPhase.SignedAssetsCompleted =>
+                snapshot.SignedPackageAssetState is "absent" or "staging",
+            _ => string.Equals(
+                snapshot.SignedPackageAssetState,
+                "present",
+                StringComparison.Ordinal),
+        };
+        if (!packageValid)
+        {
+            return false;
+        }
+
+        return phase == ProductionProofWorkflowPhase.Trials
+            ? snapshot.EndpointSelectorAssetPresent &&
+              snapshot.EndpointSelectorAssetSha256 is not null &&
+              snapshot.JournalEndpointSelectorSha256 is not null
+            : !snapshot.EndpointSelectorAssetPresent &&
+              snapshot.EndpointSelectorAssetSha256 is null &&
+              snapshot.JournalEndpointSelectorSha256 is null;
+    }
+
+    internal static bool IsOutcomeAllowed(
+        ProductionProofWorkflowAction action,
+        ProductionProofExecutionOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+
+        if (!outcome.Succeeded)
+        {
+            if (outcome.Reason == OperatorReason.Ok)
+            {
+                return false;
+            }
+
+            return outcome.Stop switch
+            {
+                ProductionProofAdvanceStop.ExecutionUnavailable =>
+                    outcome.Reason == OperatorReason.MutationNotImplemented,
+                ProductionProofAdvanceStop.FirstFailure or
+                ProductionProofAdvanceStop.AppendFailureNoRetry =>
+                    action is not (
+                        ProductionProofWorkflowAction.End or
+                        ProductionProofWorkflowAction.FailClosed),
+                _ => false,
+            };
+        }
+
+        if (outcome.Reason != OperatorReason.Ok)
+        {
+            return false;
+        }
+
+        return action switch
+        {
+            ProductionProofWorkflowAction.End or
+            ProductionProofWorkflowAction.FailClosed or
+            ProductionProofWorkflowAction.RecordFailureAbort or
+            ProductionProofWorkflowAction.RecordAssetInvariantAbort or
+            ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort => false,
+
+            ProductionProofWorkflowAction.RequestSecureBootDisable or
+            ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot or
+            ProductionProofWorkflowAction.RollbackSecureBoot =>
+                outcome.Stop == ProductionProofAdvanceStop.PhysicalActionRequired,
+
+            ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable or
+            ProductionProofWorkflowAction.ReconcilePendingSecureBootRollback or
+            ProductionProofWorkflowAction.VerifyRequiredSecureBootRestoration =>
+                outcome.Stop is ProductionProofAdvanceStop.PhysicalActionRequired or
+                    ProductionProofAdvanceStop.StepBoundary,
+
+            ProductionProofWorkflowAction.EnableTestSigning or
+            ProductionProofWorkflowAction.RollbackTestSigning =>
+                outcome.Stop == ProductionProofAdvanceStop.RebootRequired,
+
+            ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable or
+            ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback or
+            ProductionProofWorkflowAction.VerifyRequiredTestSigningRestoration =>
+                outcome.Stop is ProductionProofAdvanceStop.RebootRequired or
+                    ProductionProofAdvanceStop.StepBoundary,
+
+            ProductionProofWorkflowAction.RunOneTrial =>
+                outcome.Stop == ProductionProofAdvanceStop.TrialBoundary,
+
+            _ => outcome.Stop == ProductionProofAdvanceStop.StepBoundary,
+        };
+    }
+
+    internal static bool IsPostconditionAllowed(
+        ProductionProofWorkflowAction action,
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        ProductionProofExecutionOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        ArgumentNullException.ThrowIfNull(outcome);
+
+        if (!IsOutcomeAllowed(action, outcome))
+        {
+            return false;
+        }
+        if (!HasRequiredShape(before) || !HasRequiredShape(after))
+        {
+            return false;
+        }
+
+        // A fresh process may arrive before the Owner has completed a previously
+        // requested reboot or physical firmware action. Re-emit that fixed stop
+        // without appending, executing, or advancing anything. Once the external
+        // action is observable, the same dispatch action records the exact normal
+        // transition below.
+        if (outcome.Succeeded && ExternalStopWithoutJournalProgress(action, outcome))
+        {
+            return SameDispatchState(before, after);
+        }
+
+        if (!outcome.Succeeded)
+        {
+            return outcome.Stop switch
+            {
+                ProductionProofAdvanceStop.ExecutionUnavailable or
+                ProductionProofAdvanceStop.AppendFailureNoRetry =>
+                    SameDispatchState(before, after),
+                ProductionProofAdvanceStop.FirstFailure =>
+                    FailurePostcondition(action, before, after),
+                _ => false,
+            };
+        }
+
+        return action switch
+        {
+            ProductionProofWorkflowAction.VerifyRequiredTestSigningRestoration =>
+                RequiredSecurityReadbackTransition(
+                    before,
+                    after,
+                    "testsigning-restored",
+                    EnableTestSigning),
+            ProductionProofWorkflowAction.VerifyRequiredSecureBootRestoration =>
+                RequiredSecurityReadbackTransition(
+                    before,
+                    after,
+                    "secure-boot-on",
+                    DisableSecureBoot),
+            ProductionProofWorkflowAction.VerifyRequiredBitLockerRestoration =>
+                RequiredSecurityReadbackTransition(
+                    before,
+                    after,
+                    "bitlocker-on",
+                    SuspendBitLocker),
+
+            ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback or
+            ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback or
+            ProductionProofWorkflowAction.ReconcilePendingCertificateRollback or
+            ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback => false,
+            ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback =>
+                PendingSecurityAttemptTransition(
+                    before,
+                    after,
+                    "restore-testsigning",
+                    EnableTestSigning),
+            ProductionProofWorkflowAction.ReconcilePendingSecureBootRollback =>
+                PendingSecurityAttemptTransition(
+                    before,
+                    after,
+                    "enable-secure-boot",
+                    DisableSecureBoot),
+            ProductionProofWorkflowAction.ReconcilePendingBitLockerRollback =>
+                PendingSecurityAttemptTransition(
+                    before,
+                    after,
+                    "resume-bitlocker",
+                    SuspendBitLocker),
+
+            ProductionProofWorkflowAction.RollbackRootDevice => RollbackTransition(
+                before, after, "remove-root-device", CreateRootDevice, requiredReadback: null),
+            ProductionProofWorkflowAction.RollbackDriverPackage => RollbackTransition(
+                before, after, "delete-driver-package", InstallDriverPackage, requiredReadback: null),
+            ProductionProofWorkflowAction.RollbackCertificate => RollbackTransition(
+                before, after, "remove-test-certificate", CreateTestCertificate, requiredReadback: null),
+            ProductionProofWorkflowAction.RollbackSignedAssets => RollbackTransition(
+                before, after, "remove-signed-assets", CreateSignedAssets, requiredReadback: null),
+            ProductionProofWorkflowAction.RollbackTestSigning => RollbackTransition(
+                before,
+                after,
+                "restore-testsigning",
+                EnableTestSigning,
+                "testsigning-restored"),
+            ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot =>
+                GroupedTestSigningSecureBootRollbackTransition(before, after),
+            ProductionProofWorkflowAction.RollbackSecureBoot => RollbackTransition(
+                before,
+                after,
+                "enable-secure-boot",
+                DisableSecureBoot,
+                "secure-boot-on"),
+            ProductionProofWorkflowAction.RollbackBitLocker => RollbackTransition(
+                before,
+                after,
+                "resume-bitlocker",
+                SuspendBitLocker,
+                "bitlocker-on"),
+
+            ProductionProofWorkflowAction.RecordFinalRestoration => ExactTransition(
+                before,
+                after,
+                before with
+                {
+                    FinalRestorationRecorded = true,
+                    RestorationRequired = false,
+                    EndpointSelectorAssetPresent = false,
+                    EndpointSelectorAssetSha256 = null,
+                    SignedPackageAssetState = "absent",
+                }),
+            ProductionProofWorkflowAction.RecordReceiptIndex => ExactTransition(
+                before,
+                after,
+                before with { ReceiptIndexRecorded = true }),
+            ProductionProofWorkflowAction.Seal => ExactTransition(
+                before,
+                after,
+                before with
+                {
+                    Sealed = true,
+                    SealPassed = !before.Aborted &&
+                        !before.FailureRecorded &&
+                        before.InstallWindowStarted &&
+                        before.InstallWindowCompleted &&
+                        before.TrialIndex == TrialMatrix.All.Count &&
+                        before.ReceiptIndexRecorded,
+                    ForwardAllowed = false,
+                    RestorationRequired = false,
+                }),
+
+            ProductionProofWorkflowAction.CreateTestCertificate =>
+                ForwardMutationRoundTrip(
+                before,
+                after,
+                ProductionProofWorkflowPhase.CertificateStarted,
+                ProductionProofWorkflowPhase.SignedAssetsStarted,
+                CreateTestCertificate),
+            ProductionProofWorkflowAction.ReconcileStartedTestCertificate =>
+                ForwardMutationCompleted(
+                before,
+                after,
+                ProductionProofWorkflowPhase.CertificateCompleted,
+                ProductionProofWorkflowPhase.SignedAssetsStarted,
+                CreateTestCertificate),
+            ProductionProofWorkflowAction.CreateSignedAssets =>
+                ForwardMutationRoundTrip(
+                before,
+                after,
+                ProductionProofWorkflowPhase.SignedAssetsStarted,
+                ProductionProofWorkflowPhase.SignedAssetsReceipt,
+                CreateSignedAssets,
+                signedPackageStateAfter: "present"),
+            ProductionProofWorkflowAction.ReconcileStartedSignedAssets =>
+                ForwardMutationCompleted(
+                before,
+                after,
+                ProductionProofWorkflowPhase.SignedAssetsCompleted,
+                ProductionProofWorkflowPhase.SignedAssetsReceipt,
+                CreateSignedAssets,
+                signedPackageStateAfter: "present"),
+            ProductionProofWorkflowAction.RecordSignedAssets => ForwardPhase(
+                before,
+                after,
+                ProductionProofWorkflowPhase.SignedAssetsReceipt,
+                ProductionProofWorkflowPhase.PreSecurityReadback),
+            ProductionProofWorkflowAction.ReadPreSecurityBaseline => ForwardPhase(
+                before,
+                after,
+                ProductionProofWorkflowPhase.PreSecurityReadback,
+                ProductionProofWorkflowPhase.BitLockerStarted),
+            ProductionProofWorkflowAction.SuspendBitLocker =>
+                ForwardMutationRoundTrip(
+                before,
+                after,
+                ProductionProofWorkflowPhase.BitLockerStarted,
+                ProductionProofWorkflowPhase.BitLockerSuspendedReadback,
+                SuspendBitLocker),
+            ProductionProofWorkflowAction.ReconcileStartedBitLockerSuspension =>
+                ForwardMutationCompleted(
+                before,
+                after,
+                ProductionProofWorkflowPhase.BitLockerCompleted,
+                ProductionProofWorkflowPhase.BitLockerSuspendedReadback,
+                SuspendBitLocker),
+            ProductionProofWorkflowAction.ReadBitLockerSuspended => ForwardPhase(
+                before,
+                after,
+                ProductionProofWorkflowPhase.BitLockerSuspendedReadback,
+                ProductionProofWorkflowPhase.SecureBootStarted),
+            ProductionProofWorkflowAction.RequestSecureBootDisable => ForwardMutationStarted(
+                before,
+                after,
+                ProductionProofWorkflowPhase.SecureBootStarted,
+                ProductionProofWorkflowPhase.SecureBootCompleted,
+                DisableSecureBoot),
+            ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable =>
+                ForwardMutationCompleted(
+                before,
+                after,
+                ProductionProofWorkflowPhase.SecureBootCompleted,
+                ProductionProofWorkflowPhase.SecureBootOffReadback,
+                DisableSecureBoot),
+            ProductionProofWorkflowAction.ReadSecureBootDisabled => ForwardPhase(
+                before,
+                after,
+                ProductionProofWorkflowPhase.SecureBootOffReadback,
+                ProductionProofWorkflowPhase.TestSigningStarted),
+            ProductionProofWorkflowAction.EnableTestSigning => ForwardMutationStarted(
+                before,
+                after,
+                ProductionProofWorkflowPhase.TestSigningStarted,
+                ProductionProofWorkflowPhase.TestSigningCompleted,
+                EnableTestSigning),
+            ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable =>
+                ForwardMutationCompleted(
+                before,
+                after,
+                ProductionProofWorkflowPhase.TestSigningCompleted,
+                ProductionProofWorkflowPhase.TestSigningOnReadback,
+                EnableTestSigning),
+            ProductionProofWorkflowAction.ReadTestSigningEnabled => ForwardPhase(
+                before,
+                after,
+                ProductionProofWorkflowPhase.TestSigningOnReadback,
+                ProductionProofWorkflowPhase.InstallWindowStart),
+            ProductionProofWorkflowAction.RunInstallWindow =>
+                InstallWindowTransition(before, after),
+            ProductionProofWorkflowAction.RunOneTrial => TrialTransition(before, after),
+
+            ProductionProofWorkflowAction.End or
+            ProductionProofWorkflowAction.FailClosed or
+            ProductionProofWorkflowAction.RecordFailureAbort or
+            ProductionProofWorkflowAction.RecordAssetInvariantAbort or
+            ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort => false,
+            _ => false,
+        };
+    }
+
+    private static bool FailurePostcondition(
+        ProductionProofWorkflowAction action,
+        RecoverySnapshot before,
+        RecoverySnapshot after)
+    {
+        if (action is
+            ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback or
+            ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback or
+            ProductionProofWorkflowAction.ReconcilePendingCertificateRollback or
+            ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback)
+        {
+            return OrdinaryRollbackAmbiguityPostcondition(action, before, after);
+        }
+
+        if (action == ProductionProofWorkflowAction.RecordAssetInvariantAbort)
+        {
+            return AssetInvariantFailurePostcondition(before, after);
+        }
+
+        bool exactAbort = action is ProductionProofWorkflowAction.RecordFailureAbort or
+            ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort;
+        if (exactAbort)
+        {
+            RecoverySnapshot expected = before with
+            {
+                Phase = nameof(ProductionProofWorkflowPhase.Rollback),
+                ForwardAllowed = false,
+                RestorationRequired = true,
+                Aborted = true,
+            };
+            return !before.Aborted && ExactTransition(before, after, expected);
+        }
+
+        // A hard evidence or mutation failure may have made a bounded partial
+        // selector durable, but it may not advance a completed trial or emit any
+        // final evidence. The next replay can only append the single abort or
+        // select rollback; the failed top-level action is never retried.
+        return !SameDispatchState(before, after) &&
+               FailureImmutableFieldsAllowed(action, before, after) &&
+               (after.FailureRecorded || after.Aborted ||
+                string.Equals(
+                    after.Phase,
+                    nameof(ProductionProofWorkflowPhase.Rollback),
+                    StringComparison.Ordinal)) &&
+               after.TrialIndex == before.TrialIndex &&
+               !after.FinalRestorationRecorded &&
+               !after.ReceiptIndexRecorded &&
+               !after.Sealed;
+    }
+
+    private static bool OrdinaryRollbackAmbiguityPostcondition(
+        ProductionProofWorkflowAction action,
+        RecoverySnapshot before,
+        RecoverySnapshot after)
+    {
+        (string forward, string inverse) = action switch
+        {
+            ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback =>
+                (CreateRootDevice, "remove-root-device"),
+            ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback =>
+                (InstallDriverPackage, "delete-driver-package"),
+            ProductionProofWorkflowAction.ReconcilePendingCertificateRollback =>
+                (CreateTestCertificate, "remove-test-certificate"),
+            ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback =>
+                (CreateSignedAssets, "remove-signed-assets"),
+            _ => throw new InvalidOperationException(),
+        };
+
+        if (!string.Equals(
+                before.Phase,
+                nameof(ProductionProofWorkflowPhase.Rollback),
+                StringComparison.Ordinal) ||
+            before.RequiredSecurityReadbacks.Count != 0 ||
+            before.PendingRollbackAttempts.Count == 0 ||
+            !string.Equals(
+                before.PendingRollbackAttempts[0],
+                inverse,
+                StringComparison.Ordinal) ||
+            !string.Equals(
+                before.PendingRollbackInverse,
+                inverse,
+                StringComparison.Ordinal) ||
+            !TryGetMutation(before.Mutations, forward, out RecoveryMutationSnapshot prior) ||
+            !prior.Active ||
+            !prior.SelectorPresent ||
+            !IsSha256(prior.SelectorSha256) ||
+            !prior.RollbackAttempted ||
+            !prior.RollbackAttemptPending)
+        {
+            return false;
+        }
+
+        IReadOnlyList<string> remainingAttempts = Array.AsReadOnly(
+            before.PendingRollbackAttempts.Skip(1).ToArray());
+        IReadOnlyList<RecoveryMutationSnapshot> expectedMutations = UpdateMutation(
+            before.Mutations,
+            forward,
+            mutation => mutation with { RollbackAttemptPending = false });
+        RecoverySnapshot expected = before with
+        {
+            FailureRecorded = true,
+            PendingRollbackInverse = remainingAttempts.FirstOrDefault(),
+            PendingRollbackAttempts = remainingAttempts,
+            Mutations = expectedMutations,
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool AssetInvariantFailurePostcondition(
+        RecoverySnapshot before,
+        RecoverySnapshot after)
+    {
+        string? incomplete = IncompleteMutationForPhase(before.Phase);
+        if (incomplete is null)
+        {
+            RecoverySnapshot expectedAbort = before with
+            {
+                Phase = nameof(ProductionProofWorkflowPhase.Rollback),
+                ForwardAllowed = false,
+                RestorationRequired = true,
+                Aborted = true,
+            };
+            return !before.Aborted &&
+                !before.FailureRecorded &&
+                ExactTransition(before, after, expectedAbort);
+        }
+
+        if (!TryGetMutation(
+                before.Mutations,
+                incomplete,
+                out RecoveryMutationSnapshot prior) ||
+            !TryGetMutation(
+                after.Mutations,
+                incomplete,
+                out RecoveryMutationSnapshot completed) ||
+            !prior.Active ||
+            prior.SelectorPresent ||
+            prior.SelectorSha256 is not null ||
+            !completed.Active ||
+            !completed.SelectorPresent ||
+            !IsSha256(completed.SelectorSha256) ||
+            completed.RollbackAttempted != prior.RollbackAttempted ||
+            completed.RollbackAttemptPending != prior.RollbackAttemptPending)
+        {
+            return false;
+        }
+
+        IReadOnlyList<RecoveryMutationSnapshot> expectedMutations = UpdateMutation(
+            before.Mutations,
+            incomplete,
+            _ => completed);
+        RecoverySnapshot expectedFailure = before with
+        {
+            Phase = nameof(ProductionProofWorkflowPhase.Rollback),
+            ForwardAllowed = false,
+            RestorationRequired = true,
+            FailureRecorded = true,
+            Mutations = expectedMutations,
+        };
+        return !before.Aborted &&
+            !before.FailureRecorded &&
+            !after.Aborted &&
+            ExactTransition(before, after, expectedFailure);
+    }
+
+    private static bool FailureImmutableFieldsAllowed(
+        ProductionProofWorkflowAction action,
+        RecoverySnapshot before,
+        RecoverySnapshot after)
+    {
+        if (before.DigestKeyAssetPresent != after.DigestKeyAssetPresent ||
+            !string.Equals(
+                before.DigestKeyAssetState,
+                after.DigestKeyAssetState,
+                StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        bool installAction = action == ProductionProofWorkflowAction.RunInstallWindow;
+        if (!installAction &&
+            (before.EndpointSelectorAssetPresent != after.EndpointSelectorAssetPresent ||
+             !string.Equals(
+                 before.EndpointSelectorAssetSha256,
+                 after.EndpointSelectorAssetSha256,
+                 StringComparison.Ordinal) ||
+             !string.Equals(
+                 before.JournalEndpointSelectorSha256,
+                 after.JournalEndpointSelectorSha256,
+                 StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        bool signedAssetAction = action is
+            ProductionProofWorkflowAction.CreateSignedAssets or
+            ProductionProofWorkflowAction.ReconcileStartedSignedAssets or
+            ProductionProofWorkflowAction.RollbackSignedAssets;
+        if (!signedAssetAction &&
+            !string.Equals(
+                before.SignedPackageAssetState,
+                after.SignedPackageAssetState,
+                StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        HashSet<string> allowedMutationIds = FailureMutableForwardIds(action);
+        for (int index = 0; index < before.Mutations.Count; index++)
+        {
+            RecoveryMutationSnapshot prior = before.Mutations[index];
+            RecoveryMutationSnapshot current = after.Mutations[index];
+            if (!allowedMutationIds.Contains(prior.ForwardId) && prior != current)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static HashSet<string> FailureMutableForwardIds(
+        ProductionProofWorkflowAction action)
+    {
+        string[] ids = action switch
+        {
+            ProductionProofWorkflowAction.CreateTestCertificate or
+            ProductionProofWorkflowAction.ReconcileStartedTestCertificate or
+            ProductionProofWorkflowAction.RollbackCertificate => [CreateTestCertificate],
+            ProductionProofWorkflowAction.CreateSignedAssets or
+            ProductionProofWorkflowAction.ReconcileStartedSignedAssets or
+            ProductionProofWorkflowAction.RollbackSignedAssets => [CreateSignedAssets],
+            ProductionProofWorkflowAction.SuspendBitLocker or
+            ProductionProofWorkflowAction.ReconcileStartedBitLockerSuspension or
+            ProductionProofWorkflowAction.RollbackBitLocker => [SuspendBitLocker],
+            ProductionProofWorkflowAction.RequestSecureBootDisable or
+            ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable or
+            ProductionProofWorkflowAction.RollbackSecureBoot => [DisableSecureBoot],
+            ProductionProofWorkflowAction.EnableTestSigning or
+            ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable or
+            ProductionProofWorkflowAction.RollbackTestSigning => [EnableTestSigning],
+            ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot =>
+                [EnableTestSigning, DisableSecureBoot],
+            ProductionProofWorkflowAction.RunInstallWindow =>
+                [CreateRootDevice, InstallDriverPackage],
+            ProductionProofWorkflowAction.RollbackRootDevice => [CreateRootDevice],
+            ProductionProofWorkflowAction.RollbackDriverPackage => [InstallDriverPackage],
+            _ => [],
+        };
+        return ids.ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static string? IncompleteMutationForPhase(string phase) => phase switch
+    {
+        nameof(ProductionProofWorkflowPhase.CertificateCompleted) =>
+            CreateTestCertificate,
+        nameof(ProductionProofWorkflowPhase.SignedAssetsCompleted) =>
+            CreateSignedAssets,
+        nameof(ProductionProofWorkflowPhase.BitLockerCompleted) =>
+            SuspendBitLocker,
+        nameof(ProductionProofWorkflowPhase.SecureBootCompleted) =>
+            DisableSecureBoot,
+        nameof(ProductionProofWorkflowPhase.TestSigningCompleted) =>
+            EnableTestSigning,
+        _ => null,
+    };
+
+    private static bool ForwardMutationStarted(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        ProductionProofWorkflowPhase beforePhase,
+        ProductionProofWorkflowPhase afterPhase,
+        string forwardId,
+        string? signedPackageStateAfter = null)
+    {
+        if (!string.Equals(before.Phase, beforePhase.ToString(), StringComparison.Ordinal) ||
+            before.ActiveMutationIds.Contains(forwardId, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        RecoveryMutationSnapshot prior = GetMutation(before.Mutations, forwardId);
+        if (prior.Active || prior.SelectorPresent || prior.SelectorSha256 is not null ||
+            prior.RollbackAttempted || prior.RollbackAttemptPending)
+        {
+            return false;
+        }
+
+        IReadOnlyList<string> active = CanonicalActive(
+            before.ActiveMutationIds.Append(forwardId));
+        IReadOnlyList<RecoveryMutationSnapshot> mutations = UpdateMutation(
+            before.Mutations,
+            forwardId,
+            mutation => mutation with { Active = true });
+        RecoverySnapshot expected = before with
+        {
+            Phase = afterPhase.ToString(),
+            ForwardAllowed = true,
+            RestorationRequired = true,
+            ActiveMutationIds = active,
+            SignedPackageAssetState = signedPackageStateAfter ??
+                before.SignedPackageAssetState,
+            Mutations = mutations,
+            PendingRollbackOrder = CanonicalPendingRollback(active, mutations),
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool ForwardMutationRoundTrip(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        ProductionProofWorkflowPhase beforePhase,
+        ProductionProofWorkflowPhase afterPhase,
+        string forwardId,
+        string? signedPackageStateAfter = null)
+    {
+        if (!string.Equals(before.Phase, beforePhase.ToString(), StringComparison.Ordinal) ||
+            before.ActiveMutationIds.Contains(forwardId, StringComparer.Ordinal) ||
+            !MutationCompletedFromPristine(before, after, forwardId))
+        {
+            return false;
+        }
+
+        IReadOnlyList<string> active = CanonicalActive(
+            before.ActiveMutationIds.Append(forwardId));
+        IReadOnlyList<RecoveryMutationSnapshot> mutations = UpdateMutation(
+            before.Mutations,
+            forwardId,
+            _ => GetMutation(after.Mutations, forwardId));
+        RecoverySnapshot expected = before with
+        {
+            Phase = afterPhase.ToString(),
+            ForwardAllowed = true,
+            RestorationRequired = true,
+            ActiveMutationIds = active,
+            SignedPackageAssetState = signedPackageStateAfter ??
+                before.SignedPackageAssetState,
+            Mutations = mutations,
+            PendingRollbackOrder = CanonicalPendingRollback(active, mutations),
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool ForwardMutationCompleted(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        ProductionProofWorkflowPhase beforePhase,
+        ProductionProofWorkflowPhase afterPhase,
+        string forwardId,
+        string? signedPackageStateAfter = null)
+    {
+        if (!string.Equals(before.Phase, beforePhase.ToString(), StringComparison.Ordinal) ||
+            !TryGetMutation(before.Mutations, forwardId, out RecoveryMutationSnapshot prior) ||
+            !TryGetMutation(after.Mutations, forwardId, out RecoveryMutationSnapshot completed) ||
+            !prior.Active || prior.SelectorPresent || prior.SelectorSha256 is not null ||
+            !completed.Active || !completed.SelectorPresent ||
+            !IsSha256(completed.SelectorSha256) ||
+            completed.RollbackAttempted != prior.RollbackAttempted ||
+            completed.RollbackAttemptPending != prior.RollbackAttemptPending)
+        {
+            return false;
+        }
+
+        IReadOnlyList<RecoveryMutationSnapshot> expectedMutations = UpdateMutation(
+            before.Mutations,
+            forwardId,
+            _ => completed);
+        RecoverySnapshot expected = before with
+        {
+            Phase = afterPhase.ToString(),
+            ForwardAllowed = true,
+            RestorationRequired = true,
+            SignedPackageAssetState = signedPackageStateAfter ??
+                before.SignedPackageAssetState,
+            Mutations = expectedMutations,
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool ForwardPhase(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        ProductionProofWorkflowPhase beforePhase,
+        ProductionProofWorkflowPhase afterPhase)
+    {
+        if (!string.Equals(before.Phase, beforePhase.ToString(), StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        RecoverySnapshot expected = before with
+        {
+            Phase = afterPhase.ToString(),
+            ForwardAllowed = true,
+            RestorationRequired = before.ActiveMutationIds.Count != 0,
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool InstallWindowTransition(
+        RecoverySnapshot before,
+        RecoverySnapshot after)
+    {
+        if (!string.Equals(
+                before.Phase,
+                nameof(ProductionProofWorkflowPhase.InstallWindowStart),
+                StringComparison.Ordinal) ||
+            before.InstallWindowStarted ||
+            before.InstallWindowCompleted ||
+            before.TrialIndex != 0 ||
+            before.TrialStep != 0 ||
+            before.ActiveMutationIds.Contains(CreateRootDevice, StringComparer.Ordinal) ||
+            before.ActiveMutationIds.Contains(InstallDriverPackage, StringComparer.Ordinal) ||
+            before.EndpointSelectorAssetPresent ||
+            before.EndpointSelectorAssetSha256 is not null ||
+            before.JournalEndpointSelectorSha256 is not null)
+        {
+            return false;
+        }
+
+        IReadOnlyList<string> active = CanonicalActive(
+            before.ActiveMutationIds.Append(CreateRootDevice).Append(InstallDriverPackage));
+        if (!MutationCompletedFromPristine(before, after, CreateRootDevice) ||
+            !MutationCompletedFromPristine(before, after, InstallDriverPackage))
+        {
+            return false;
+        }
+
+        IReadOnlyList<RecoveryMutationSnapshot> mutations = UpdateMutation(
+            UpdateMutation(
+                before.Mutations,
+                CreateRootDevice,
+                _ => GetMutation(after.Mutations, CreateRootDevice)),
+            InstallDriverPackage,
+            _ => GetMutation(after.Mutations, InstallDriverPackage));
+        RecoverySnapshot expected = before with
+        {
+            Phase = nameof(ProductionProofWorkflowPhase.Trials),
+            ForwardAllowed = true,
+            RestorationRequired = true,
+            InstallWindowStarted = true,
+            InstallWindowCompleted = true,
+            EndpointSelectorAssetPresent = true,
+            EndpointSelectorAssetSha256 = after.EndpointSelectorAssetSha256,
+            JournalEndpointSelectorSha256 = after.JournalEndpointSelectorSha256,
+            ActiveMutationIds = active,
+            Mutations = mutations,
+            PendingRollbackOrder = CanonicalPendingRollback(active, mutations),
+        };
+        return after.EndpointSelectorAssetPresent &&
+               IsSha256(after.EndpointSelectorAssetSha256) &&
+               IsSha256(after.JournalEndpointSelectorSha256) &&
+               ExactTransition(before, after, expected);
+    }
+
+    private static bool TrialTransition(
+        RecoverySnapshot before,
+        RecoverySnapshot after)
+    {
+        if (!string.Equals(
+                before.Phase,
+                nameof(ProductionProofWorkflowPhase.Trials),
+                StringComparison.Ordinal) ||
+            !before.InstallWindowStarted ||
+            !before.InstallWindowCompleted ||
+            before.TrialStep != 0 ||
+            before.TrialIndex < 0 ||
+            before.TrialIndex >= TrialMatrix.All.Count)
+        {
+            return false;
+        }
+
+        int trialIndex = before.TrialIndex + 1;
+        bool complete = trialIndex == TrialMatrix.All.Count;
+        RecoverySnapshot expected = before with
+        {
+            Phase = complete
+                ? nameof(ProductionProofWorkflowPhase.Rollback)
+                : nameof(ProductionProofWorkflowPhase.Trials),
+            ForwardAllowed = !complete,
+            RestorationRequired = complete || before.ActiveMutationIds.Count != 0,
+            TrialIndex = trialIndex,
+            TrialStep = 0,
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool RequiredSecurityReadbackTransition(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        string expectedReadback,
+        string forwardId)
+    {
+        if (before.RequiredSecurityReadbacks.Count == 0 ||
+            !string.Equals(
+                before.RequiredSecurityReadbacks[0],
+                expectedReadback,
+                StringComparison.Ordinal) ||
+            !before.ActiveMutationIds.Contains(forwardId, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        IReadOnlyList<string> required = Array.AsReadOnly(
+            before.RequiredSecurityReadbacks.Skip(1).ToArray());
+        RecoveryMutationSnapshot prior = GetMutation(before.Mutations, forwardId);
+        if (!prior.Active || !prior.SelectorPresent || !IsSha256(prior.SelectorSha256) ||
+            !prior.RollbackAttempted || prior.RollbackAttemptPending)
+        {
+            return false;
+        }
+        IReadOnlyList<string> active = CanonicalActive(
+            before.ActiveMutationIds.Where(value =>
+                !string.Equals(value, forwardId, StringComparison.Ordinal)));
+        RecoverySnapshot expected = before with
+        {
+            RequiredSecurityReadback = required.FirstOrDefault(),
+            RequiredSecurityReadbacks = required,
+            ActiveMutationIds = active,
+            RestorationRequired = true,
+            Mutations = UpdateMutation(
+                before.Mutations,
+                forwardId,
+                mutation => mutation with { Active = false }),
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool PendingSecurityAttemptTransition(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        string expectedInverse,
+        string forwardId)
+    {
+        if (before.PendingRollbackAttempts.Count == 0 ||
+            !string.Equals(
+                before.PendingRollbackAttempts[0],
+                expectedInverse,
+                StringComparison.Ordinal) ||
+            !before.ActiveMutationIds.Contains(forwardId, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        IReadOnlyList<string> attempts = Array.AsReadOnly(
+            before.PendingRollbackAttempts.Skip(1).ToArray());
+        RecoveryMutationSnapshot prior = GetMutation(before.Mutations, forwardId);
+        if (!prior.Active || !prior.SelectorPresent || !IsSha256(prior.SelectorSha256) ||
+            !prior.RollbackAttempted || !prior.RollbackAttemptPending)
+        {
+            return false;
+        }
+        IReadOnlyList<string> active = CanonicalActive(
+            before.ActiveMutationIds.Where(value =>
+                !string.Equals(value, forwardId, StringComparison.Ordinal)));
+        RecoverySnapshot expected = before with
+        {
+            PendingRollbackInverse = attempts.FirstOrDefault(),
+            PendingRollbackAttempts = attempts,
+            ActiveMutationIds = active,
+            RestorationRequired = true,
+            Mutations = UpdateMutation(
+                before.Mutations,
+                forwardId,
+                mutation => mutation with
+                {
+                    Active = false,
+                    RollbackAttemptPending = false,
+                }),
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool RollbackTransition(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        string inverseId,
+        string forwardId,
+        string? requiredReadback)
+    {
+        if (!string.Equals(
+                before.Phase,
+                nameof(ProductionProofWorkflowPhase.Rollback),
+                StringComparison.Ordinal) ||
+            before.PendingRollbackOrder.Count == 0 ||
+            !string.Equals(before.PendingRollbackOrder[0], inverseId, StringComparison.Ordinal) ||
+            before.PendingRollbackAttempts.Count != 0 ||
+            before.RequiredSecurityReadbacks.Count != 0 ||
+            !before.ActiveMutationIds.Contains(forwardId, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        IReadOnlyList<string> pendingOrder = Array.AsReadOnly(
+            before.PendingRollbackOrder.Skip(1).ToArray());
+        RecoveryMutationSnapshot prior = GetMutation(before.Mutations, forwardId);
+        if (!prior.Active || !prior.SelectorPresent || !IsSha256(prior.SelectorSha256) ||
+            prior.RollbackAttempted || prior.RollbackAttemptPending)
+        {
+            return false;
+        }
+        IReadOnlyList<string> required = requiredReadback is null
+            ? Array.AsReadOnly(Array.Empty<string>())
+            : Array.AsReadOnly(new[] { requiredReadback });
+        IReadOnlyList<string> active = requiredReadback is null
+            ? CanonicalActive(before.ActiveMutationIds.Where(value =>
+                !string.Equals(value, forwardId, StringComparison.Ordinal)))
+            : CanonicalActive(before.ActiveMutationIds);
+        RecoverySnapshot expected = before with
+        {
+            RequiredSecurityReadback = required.FirstOrDefault(),
+            RequiredSecurityReadbacks = required,
+            ActiveMutationIds = active,
+            PendingRollbackOrder = pendingOrder,
+            RestorationRequired = true,
+            SignedPackageAssetState = string.Equals(
+                forwardId,
+                CreateSignedAssets,
+                StringComparison.Ordinal)
+                    ? "absent"
+                    : before.SignedPackageAssetState,
+            Mutations = UpdateMutation(
+                before.Mutations,
+                forwardId,
+                mutation => mutation with
+                {
+                    Active = requiredReadback is not null,
+                    RollbackAttempted = true,
+                    RollbackAttemptPending = false,
+                }),
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static bool GroupedTestSigningSecureBootRollbackTransition(
+        RecoverySnapshot before,
+        RecoverySnapshot after)
+    {
+        string[] expectedAttempts = ["restore-testsigning", "enable-secure-boot"];
+        if (!string.Equals(
+                before.Phase,
+                nameof(ProductionProofWorkflowPhase.Rollback),
+                StringComparison.Ordinal) ||
+            before.RequiredSecurityReadbacks.Count != 0 ||
+            before.PendingRollbackAttempts.Count != 0 ||
+            before.PendingRollbackOrder.Count < expectedAttempts.Length ||
+            !before.PendingRollbackOrder.Take(expectedAttempts.Length).SequenceEqual(
+                expectedAttempts,
+                StringComparer.Ordinal) ||
+            !before.ActiveMutationIds.Contains(EnableTestSigning, StringComparer.Ordinal) ||
+            !before.ActiveMutationIds.Contains(DisableSecureBoot, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        IReadOnlyList<string> attempts = Array.AsReadOnly(expectedAttempts);
+        RecoveryMutationSnapshot testSigning = GetMutation(
+            before.Mutations,
+            EnableTestSigning);
+        RecoveryMutationSnapshot secureBoot = GetMutation(
+            before.Mutations,
+            DisableSecureBoot);
+        if (new[] { testSigning, secureBoot }.Any(mutation =>
+                !mutation.Active ||
+                !mutation.SelectorPresent ||
+                !IsSha256(mutation.SelectorSha256) ||
+                mutation.RollbackAttempted ||
+                mutation.RollbackAttemptPending))
+        {
+            return false;
+        }
+
+        IReadOnlyList<RecoveryMutationSnapshot> mutations = UpdateMutation(
+            UpdateMutation(
+                before.Mutations,
+                EnableTestSigning,
+                mutation => mutation with
+                {
+                    RollbackAttempted = true,
+                    RollbackAttemptPending = true,
+                }),
+            DisableSecureBoot,
+            mutation => mutation with
+            {
+                RollbackAttempted = true,
+                RollbackAttemptPending = true,
+            });
+        RecoverySnapshot expected = before with
+        {
+            PendingRollbackInverse = expectedAttempts[0],
+            PendingRollbackAttempts = attempts,
+            PendingRollbackOrder = Array.AsReadOnly(
+                before.PendingRollbackOrder.Skip(expectedAttempts.Length).ToArray()),
+            Mutations = mutations,
+        };
+        return ExactTransition(before, after, expected);
+    }
+
+    private static IReadOnlyList<string> CanonicalActive(IEnumerable<string> values)
+    {
+        HashSet<string> active = values.ToHashSet(StringComparer.Ordinal);
+        return Array.AsReadOnly(FixedForwardIds.Where(active.Contains).ToArray());
+    }
+
+    private static IReadOnlyList<string> CanonicalPendingRollback(
+        IReadOnlyList<string> active,
+        IReadOnlyList<RecoveryMutationSnapshot> mutations) => Array.AsReadOnly(
+        FixedRollbackOrder.Where(inverse =>
+        {
+            string forward = FixedMutationPairs.Single(pair =>
+                string.Equals(pair.Inverse, inverse, StringComparison.Ordinal)).Forward;
+            return active.Contains(forward, StringComparer.Ordinal) &&
+                   !GetMutation(mutations, forward).RollbackAttempted;
+        }).ToArray());
+
+    private static bool MutationCompletedFromPristine(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        string forwardId)
+    {
+        RecoveryMutationSnapshot prior = GetMutation(before.Mutations, forwardId);
+        RecoveryMutationSnapshot completed = GetMutation(after.Mutations, forwardId);
+        return !prior.Active &&
+               !prior.SelectorPresent &&
+               prior.SelectorSha256 is null &&
+               !prior.RollbackAttempted &&
+               !prior.RollbackAttemptPending &&
+               completed.Active &&
+               completed.SelectorPresent &&
+               IsSha256(completed.SelectorSha256) &&
+               !completed.RollbackAttempted &&
+               !completed.RollbackAttemptPending;
+    }
+
+    private static RecoveryMutationSnapshot GetMutation(
+        IReadOnlyList<RecoveryMutationSnapshot> mutations,
+        string forwardId) =>
+        mutations.Single(mutation => string.Equals(
+            mutation.ForwardId,
+            forwardId,
+            StringComparison.Ordinal));
+
+    private static bool TryGetMutation(
+        IReadOnlyList<RecoveryMutationSnapshot> mutations,
+        string forwardId,
+        out RecoveryMutationSnapshot mutation)
+    {
+        mutation = mutations.SingleOrDefault(value => string.Equals(
+            value.ForwardId,
+            forwardId,
+            StringComparison.Ordinal))!;
+        return mutation is not null;
+    }
+
+    private static IReadOnlyList<RecoveryMutationSnapshot> UpdateMutation(
+        IReadOnlyList<RecoveryMutationSnapshot> mutations,
+        string forwardId,
+        Func<RecoveryMutationSnapshot, RecoveryMutationSnapshot> update)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        var found = false;
+        RecoveryMutationSnapshot[] result = mutations.Select(mutation =>
+        {
+            if (!string.Equals(mutation.ForwardId, forwardId, StringComparison.Ordinal))
+            {
+                return mutation;
+            }
+
+            if (found)
+            {
+                throw new InvalidOperationException();
+            }
+            found = true;
+            return update(mutation);
+        }).ToArray();
+        if (!found)
+        {
+            throw new InvalidOperationException();
+        }
+        return Array.AsReadOnly(result);
+    }
+
+    private static bool MutationsEqual(
+        IReadOnlyList<RecoveryMutationSnapshot> left,
+        IReadOnlyList<RecoveryMutationSnapshot> right) =>
+        left.Count == right.Count &&
+        left.Zip(right).All(static pair => pair.First == pair.Second);
+
+    private static bool HasExactMutationShape(RecoverySnapshot snapshot)
+    {
+        if (snapshot.Mutations.Count != FixedMutationPairs.Length)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < FixedMutationPairs.Length; index++)
+        {
+            (string forward, string inverse) = FixedMutationPairs[index];
+            RecoveryMutationSnapshot mutation = snapshot.Mutations[index];
+            if (!string.Equals(mutation.ForwardId, forward, StringComparison.Ordinal) ||
+                !string.Equals(mutation.InverseId, inverse, StringComparison.Ordinal) ||
+                mutation.Active != snapshot.ActiveMutationIds.Contains(
+                    forward,
+                    StringComparer.Ordinal) ||
+                mutation.SelectorPresent != (mutation.SelectorSha256 is not null) ||
+                (mutation.SelectorSha256 is not null &&
+                 !IsSha256(mutation.SelectorSha256)) ||
+                mutation.RollbackAttemptPending !=
+                    snapshot.PendingRollbackAttempts.Contains(inverse, StringComparer.Ordinal) ||
+                (mutation.RollbackAttemptPending && !mutation.RollbackAttempted) ||
+                (mutation.RollbackAttempted &&
+                 snapshot.PendingRollbackOrder.Contains(inverse, StringComparer.Ordinal)))
+            {
+                return false;
+            }
+        }
+
+        return snapshot.ActiveMutationIds.SequenceEqual(
+                   snapshot.Mutations.Where(static mutation => mutation.Active)
+                       .Select(static mutation => mutation.ForwardId),
+                   StringComparer.Ordinal) &&
+               snapshot.PendingRollbackOrder.SequenceEqual(
+                   CanonicalPendingRollback(
+                       snapshot.ActiveMutationIds,
+                       snapshot.Mutations),
+                   StringComparer.Ordinal);
+    }
+
+    private static bool IsSha256(string? value) =>
+        value is { Length: 64 } && value.All(static character =>
+            character is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static bool ExactTransition(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        RecoverySnapshot expected) =>
+        !SameDispatchState(before, after) && SameDispatchState(expected, after);
+
+    private static bool SameDispatchState(
+        RecoverySnapshot left,
+        RecoverySnapshot right) =>
+        string.Equals(left.Phase, right.Phase, StringComparison.Ordinal) &&
+        left.ForwardAllowed == right.ForwardAllowed &&
+        left.RestorationRequired == right.RestorationRequired &&
+        left.Aborted == right.Aborted &&
+        left.FailureRecorded == right.FailureRecorded &&
+        left.FinalRestorationRecorded == right.FinalRestorationRecorded &&
+        left.ReceiptIndexRecorded == right.ReceiptIndexRecorded &&
+        left.Sealed == right.Sealed &&
+        left.SealPassed == right.SealPassed &&
+        left.TrialIndex == right.TrialIndex &&
+        left.TrialStep == right.TrialStep &&
+        left.DigestKeyAssetPresent == right.DigestKeyAssetPresent &&
+        string.Equals(
+            left.DigestKeyAssetState,
+            right.DigestKeyAssetState,
+            StringComparison.Ordinal) &&
+        left.EndpointSelectorAssetPresent == right.EndpointSelectorAssetPresent &&
+        string.Equals(
+            left.EndpointSelectorAssetSha256,
+            right.EndpointSelectorAssetSha256,
+            StringComparison.Ordinal) &&
+        string.Equals(
+            left.JournalEndpointSelectorSha256,
+            right.JournalEndpointSelectorSha256,
+            StringComparison.Ordinal) &&
+        string.Equals(
+            left.SignedPackageAssetState,
+            right.SignedPackageAssetState,
+            StringComparison.Ordinal) &&
+        string.Equals(
+            left.RequiredSecurityReadback,
+            right.RequiredSecurityReadback,
+            StringComparison.Ordinal) &&
+        string.Equals(
+            left.PendingRollbackInverse,
+            right.PendingRollbackInverse,
+            StringComparison.Ordinal) &&
+        left.RequiredSecurityReadbacks.SequenceEqual(
+            right.RequiredSecurityReadbacks,
+            StringComparer.Ordinal) &&
+        left.PendingRollbackAttempts.SequenceEqual(
+            right.PendingRollbackAttempts,
+            StringComparer.Ordinal) &&
+        left.InstallWindowStarted == right.InstallWindowStarted &&
+        left.InstallWindowCompleted == right.InstallWindowCompleted &&
+        left.ActiveMutationIds.SequenceEqual(
+            right.ActiveMutationIds,
+            StringComparer.Ordinal) &&
+        left.FixedRollbackOrder.SequenceEqual(
+            right.FixedRollbackOrder,
+            StringComparer.Ordinal) &&
+        left.PendingRollbackOrder.SequenceEqual(
+            right.PendingRollbackOrder,
+            StringComparer.Ordinal) &&
+        MutationsEqual(left.Mutations, right.Mutations);
+
+    private static bool ExternalStopWithoutJournalProgress(
+        ProductionProofWorkflowAction action,
+        ProductionProofExecutionOutcome outcome) =>
+        (outcome.Stop == ProductionProofAdvanceStop.PhysicalActionRequired &&
+         action is ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable or
+             ProductionProofWorkflowAction.VerifyRequiredSecureBootRestoration or
+             ProductionProofWorkflowAction.ReconcilePendingSecureBootRollback) ||
+        (outcome.Stop == ProductionProofAdvanceStop.RebootRequired &&
+         action is ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable or
+             ProductionProofWorkflowAction.VerifyRequiredTestSigningRestoration or
+             ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback);
+
+    private static ProductionProofDispatchDecision SelectFinalization(
+        RecoverySnapshot snapshot)
+    {
+        if (!snapshot.FinalRestorationRecorded)
+        {
+            if (!snapshot.Aborted && !snapshot.FailureRecorded &&
+                (snapshot.TrialIndex != TrialMatrix.All.Count ||
+                 snapshot.TrialStep != 0 ||
+                 !snapshot.InstallWindowCompleted))
+            {
+                return ProductionProofDispatchDecision.FailClosed;
+            }
+
+            return Decision(
+                ProductionProofWorkflowAction.RecordFinalRestoration,
+                snapshot.Phase);
+        }
+
+        if (snapshot.Aborted || snapshot.FailureRecorded)
+        {
+            return snapshot.ReceiptIndexRecorded
+                ? ProductionProofDispatchDecision.FailClosed
+                : Decision(ProductionProofWorkflowAction.Seal, snapshot.Phase);
+        }
+
+        if (snapshot.TrialIndex != TrialMatrix.All.Count ||
+            snapshot.TrialStep != 0 ||
+            !snapshot.InstallWindowCompleted)
+        {
+            return ProductionProofDispatchDecision.FailClosed;
+        }
+
+        return !snapshot.ReceiptIndexRecorded
+            ? Decision(ProductionProofWorkflowAction.RecordReceiptIndex, snapshot.Phase)
+            : Decision(ProductionProofWorkflowAction.Seal, snapshot.Phase);
+    }
+
+    private static ProductionProofDispatchDecision SelectForward(
+        RecoverySnapshot snapshot,
+        ProductionProofWorkflowPhase phase) => phase switch
+        {
+            ProductionProofWorkflowPhase.CertificateStarted => StartMutation(
+                snapshot,
+                phase,
+                CreateTestCertificate,
+                ProductionProofWorkflowAction.CreateTestCertificate),
+            ProductionProofWorkflowPhase.CertificateCompleted => ReconcileMutation(
+                snapshot,
+                phase,
+                CreateTestCertificate,
+                ProductionProofWorkflowAction.ReconcileStartedTestCertificate),
+            ProductionProofWorkflowPhase.SignedAssetsStarted => StartMutation(
+                snapshot,
+                phase,
+                CreateSignedAssets,
+                ProductionProofWorkflowAction.CreateSignedAssets),
+            ProductionProofWorkflowPhase.SignedAssetsCompleted => ReconcileMutation(
+                snapshot,
+                phase,
+                CreateSignedAssets,
+                ProductionProofWorkflowAction.ReconcileStartedSignedAssets),
+            ProductionProofWorkflowPhase.SignedAssetsReceipt =>
+                Decision(ProductionProofWorkflowAction.RecordSignedAssets, phase),
+            ProductionProofWorkflowPhase.PreSecurityReadback =>
+                Decision(ProductionProofWorkflowAction.ReadPreSecurityBaseline, phase),
+            ProductionProofWorkflowPhase.BitLockerStarted => StartMutation(
+                snapshot,
+                phase,
+                SuspendBitLocker,
+                ProductionProofWorkflowAction.SuspendBitLocker),
+            ProductionProofWorkflowPhase.BitLockerCompleted => ReconcileMutation(
+                snapshot,
+                phase,
+                SuspendBitLocker,
+                ProductionProofWorkflowAction.ReconcileStartedBitLockerSuspension),
+            ProductionProofWorkflowPhase.BitLockerSuspendedReadback =>
+                Decision(ProductionProofWorkflowAction.ReadBitLockerSuspended, phase),
+            ProductionProofWorkflowPhase.SecureBootStarted => StartMutation(
+                snapshot,
+                phase,
+                DisableSecureBoot,
+                ProductionProofWorkflowAction.RequestSecureBootDisable),
+            ProductionProofWorkflowPhase.SecureBootCompleted => ReconcileMutation(
+                snapshot,
+                phase,
+                DisableSecureBoot,
+                ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable),
+            ProductionProofWorkflowPhase.SecureBootOffReadback =>
+                Decision(ProductionProofWorkflowAction.ReadSecureBootDisabled, phase),
+            ProductionProofWorkflowPhase.TestSigningStarted => StartMutation(
+                snapshot,
+                phase,
+                EnableTestSigning,
+                ProductionProofWorkflowAction.EnableTestSigning),
+            ProductionProofWorkflowPhase.TestSigningCompleted => ReconcileMutation(
+                snapshot,
+                phase,
+                EnableTestSigning,
+                ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable),
+            ProductionProofWorkflowPhase.TestSigningOnReadback =>
+                Decision(ProductionProofWorkflowAction.ReadTestSigningEnabled, phase),
+            ProductionProofWorkflowPhase.InstallWindowStart => SelectInstallWindow(
+                snapshot,
+                phase),
+            ProductionProofWorkflowPhase.DeviceStarted or
+            ProductionProofWorkflowPhase.DeviceCompleted or
+            ProductionProofWorkflowPhase.PackageStarted or
+            ProductionProofWorkflowPhase.PackageCompleted or
+            ProductionProofWorkflowPhase.InstallSelector or
+            ProductionProofWorkflowPhase.ProbeOne or
+            ProductionProofWorkflowPhase.ProbeTwo or
+            ProductionProofWorkflowPhase.InstallWindowComplete =>
+                ProductionProofDispatchDecision.FailClosed,
+            ProductionProofWorkflowPhase.Trials => SelectTrial(snapshot, phase),
+            ProductionProofWorkflowPhase.Rollback =>
+                ProductionProofDispatchDecision.FailClosed,
+            _ => ProductionProofDispatchDecision.FailClosed,
+        };
+
+    private static ProductionProofDispatchDecision SelectTrial(
+        RecoverySnapshot snapshot,
+        ProductionProofWorkflowPhase phase)
+    {
+        if (!snapshot.InstallWindowStarted || !snapshot.InstallWindowCompleted ||
+            snapshot.TrialIndex >= TrialMatrix.All.Count)
+        {
+            return ProductionProofDispatchDecision.FailClosed;
+        }
+
+        // TrialStep 1/2 means the observer or verifier was interrupted. Restarting
+        // would create a corrected retry, so the only permitted action is abort.
+        return snapshot.TrialStep == 0
+            ? Decision(ProductionProofWorkflowAction.RunOneTrial, phase)
+            : Decision(ProductionProofWorkflowAction.RecordInterruptedTrialAbort, phase);
+    }
+
+    private static ProductionProofDispatchDecision SelectInstallWindow(
+        RecoverySnapshot snapshot,
+        ProductionProofWorkflowPhase phase) =>
+        !snapshot.InstallWindowStarted &&
+        !snapshot.InstallWindowCompleted &&
+        snapshot.TrialIndex == 0 &&
+        snapshot.TrialStep == 0 &&
+        !snapshot.ActiveMutationIds.Contains(CreateRootDevice, StringComparer.Ordinal) &&
+        !snapshot.ActiveMutationIds.Contains(InstallDriverPackage, StringComparer.Ordinal)
+            ? Decision(ProductionProofWorkflowAction.RunInstallWindow, phase)
+            : ProductionProofDispatchDecision.FailClosed;
+
+    private static ProductionProofWorkflowAction SelectTestSigningRollback(
+        RecoverySnapshot snapshot)
+    {
+        if (!snapshot.ActiveMutationIds.Contains(EnableTestSigning, StringComparer.Ordinal))
+        {
+            return ProductionProofWorkflowAction.FailClosed;
+        }
+
+        if (!snapshot.ActiveMutationIds.Contains(DisableSecureBoot, StringComparer.Ordinal))
+        {
+            return ProductionProofWorkflowAction.RollbackTestSigning;
+        }
+
+        return snapshot.PendingRollbackOrder.Count >= 2 &&
+               string.Equals(
+                   snapshot.PendingRollbackOrder[0],
+                   "restore-testsigning",
+                   StringComparison.Ordinal) &&
+               string.Equals(
+                   snapshot.PendingRollbackOrder[1],
+                   "enable-secure-boot",
+                   StringComparison.Ordinal)
+            ? ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot
+            : ProductionProofWorkflowAction.FailClosed;
+    }
+
+    private static ProductionProofDispatchDecision StartMutation(
+        RecoverySnapshot snapshot,
+        ProductionProofWorkflowPhase phase,
+        string forwardId,
+        ProductionProofWorkflowAction action) =>
+        snapshot.ActiveMutationIds.Contains(forwardId, StringComparer.Ordinal)
+            ? ProductionProofDispatchDecision.FailClosed
+            : Decision(action, phase);
+
+    private static ProductionProofDispatchDecision ReconcileMutation(
+        RecoverySnapshot snapshot,
+        ProductionProofWorkflowPhase phase,
+        string forwardId,
+        ProductionProofWorkflowAction action) =>
+        snapshot.ActiveMutationIds.Contains(forwardId, StringComparer.Ordinal)
+            ? Decision(action, phase)
+            : ProductionProofDispatchDecision.FailClosed;
+
+    private static ProductionProofDispatchDecision Decision(
+        ProductionProofWorkflowAction action,
+        string phase) =>
+        action == ProductionProofWorkflowAction.FailClosed ||
+        !Enum.TryParse(
+            phase,
+            ignoreCase: false,
+            out ProductionProofWorkflowPhase parsed) ||
+        !Enum.IsDefined(parsed)
+            ? ProductionProofDispatchDecision.FailClosed
+            : new ProductionProofDispatchDecision(action, parsed);
+
+    private static ProductionProofDispatchDecision Decision(
+        ProductionProofWorkflowAction action,
+        ProductionProofWorkflowPhase phase) => new(action, phase);
+
+    private static bool HasRequiredShape(RecoverySnapshot snapshot)
+    {
+        bool expectedForwardAllowed = !snapshot.Sealed &&
+            !snapshot.Aborted &&
+            !snapshot.FailureRecorded &&
+            !string.Equals(
+                snapshot.Phase,
+                nameof(ProductionProofWorkflowPhase.Rollback),
+                StringComparison.Ordinal);
+        bool expectedRestorationRequired = !snapshot.Sealed &&
+            !snapshot.FinalRestorationRecorded &&
+            (snapshot.ActiveMutationIds.Count != 0 ||
+             snapshot.Aborted ||
+             snapshot.FailureRecorded ||
+             string.Equals(
+                 snapshot.Phase,
+                 nameof(ProductionProofWorkflowPhase.Rollback),
+                 StringComparison.Ordinal));
+        if (snapshot.RequiredSecurityReadbacks is null ||
+            snapshot.PendingRollbackAttempts is null ||
+            snapshot.ActiveMutationIds is null ||
+            snapshot.FixedRollbackOrder is null ||
+            snapshot.PendingRollbackOrder is null ||
+            snapshot.Mutations is null ||
+            snapshot.TrialIndex < 0 ||
+            snapshot.TrialIndex > TrialMatrix.All.Count ||
+            snapshot.TrialStep < 0 ||
+            snapshot.TrialStep > 2 ||
+            snapshot.ForwardAllowed != expectedForwardAllowed ||
+            snapshot.RestorationRequired != expectedRestorationRequired ||
+            (snapshot.TrialIndex == TrialMatrix.All.Count && snapshot.TrialStep != 0) ||
+            (snapshot.InstallWindowCompleted && !snapshot.InstallWindowStarted) ||
+            !snapshot.FixedRollbackOrder.SequenceEqual(
+                FixedRollbackOrder,
+                StringComparer.Ordinal) ||
+            snapshot.ActiveMutationIds.Any(static value =>
+                !FixedForwardIds.Contains(value, StringComparer.Ordinal)) ||
+            !IsOrderedSubset(snapshot.PendingRollbackOrder, FixedRollbackOrder) ||
+            !IsOrderedSubset(snapshot.PendingRollbackAttempts, FixedRollbackOrder) ||
+            snapshot.RequiredSecurityReadbacks.Distinct(StringComparer.Ordinal).Count() !=
+                snapshot.RequiredSecurityReadbacks.Count ||
+            snapshot.PendingRollbackAttempts.Distinct(StringComparer.Ordinal).Count() !=
+                snapshot.PendingRollbackAttempts.Count ||
+            !HasExactMutationShape(snapshot) ||
+            snapshot.DigestKeyAssetState is not ("absent" or "staging" or "present") ||
+            snapshot.DigestKeyAssetPresent !=
+                (snapshot.DigestKeyAssetState == "present") ||
+            snapshot.EndpointSelectorAssetPresent !=
+                (snapshot.EndpointSelectorAssetSha256 is not null) ||
+            (snapshot.EndpointSelectorAssetSha256 is not null &&
+             !IsSha256(snapshot.EndpointSelectorAssetSha256)) ||
+            (snapshot.JournalEndpointSelectorSha256 is not null &&
+             !IsSha256(snapshot.JournalEndpointSelectorSha256)) ||
+            snapshot.SignedPackageAssetState is not (
+                "absent" or "staging" or "present" or "delete-pending") ||
+            (snapshot.FinalRestorationRecorded &&
+             (snapshot.EndpointSelectorAssetPresent ||
+              snapshot.EndpointSelectorAssetSha256 is not null ||
+              snapshot.SignedPackageAssetState != "absent" ||
+              snapshot.ActiveMutationIds.Count != 0 ||
+              snapshot.RequiredSecurityReadbacks.Count != 0 ||
+              snapshot.PendingRollbackAttempts.Count != 0)))
+        {
+            return false;
+        }
+
+        string? required = snapshot.RequiredSecurityReadbacks.FirstOrDefault();
+        string? pending = snapshot.PendingRollbackAttempts.FirstOrDefault();
+        return string.Equals(
+                   snapshot.RequiredSecurityReadback,
+                   required,
+                   StringComparison.Ordinal) &&
+               string.Equals(
+                   snapshot.PendingRollbackInverse,
+                   pending,
+                   StringComparison.Ordinal) &&
+               snapshot.ActiveMutationIds.Distinct(StringComparer.Ordinal).Count() ==
+                   snapshot.ActiveMutationIds.Count &&
+               snapshot.PendingRollbackOrder.Distinct(StringComparer.Ordinal).Count() ==
+                   snapshot.PendingRollbackOrder.Count;
+    }
+
+    private static bool IsOrderedSubset(
+        IReadOnlyList<string> values,
+        IReadOnlyList<string> fixedOrder)
+    {
+        var next = 0;
+        foreach (string value in values)
+        {
+            while (next < fixedOrder.Count &&
+                   !string.Equals(fixedOrder[next], value, StringComparison.Ordinal))
+            {
+                next++;
+            }
+            if (next == fixedOrder.Count)
+            {
+                return false;
+            }
+            next++;
+        }
+        return true;
+    }
+}
+
+internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
+{
+    private readonly IProductionProofStepExecutor _executor;
+
+    internal ProductionProofWorkflowDriver(IProductionProofStepExecutor executor)
+    {
+        _executor = executor ?? throw new ArgumentNullException(nameof(executor));
+    }
+
+    public async ValueTask<WorkflowStepResult> AdvanceAsync(
+        ReceiptOperatorFacade receiptAuthority,
+        RecoverySnapshot authenticatedSnapshot,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(receiptAuthority);
+        ArgumentNullException.ThrowIfNull(authenticatedSnapshot);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        RecoverySnapshot before;
+        try
+        {
+            // The service snapshot is only a binding check. This fresh protected
+            // replay is the sole authority used to select the action.
+            before = receiptAuthority.Verify();
+        }
+        catch (ReceiptException)
+        {
+            return Failed(OperatorReason.StateUnavailable);
+        }
+
+        if (!SameAuthorityBinding(authenticatedSnapshot, before))
+        {
+            return Failed(OperatorReason.BindingMismatch);
+        }
+
+        ProductionProofDispatchDecision decision =
+            ProductionProofWorkflowDispatch.Select(before);
+        if (decision.Action == ProductionProofWorkflowAction.End)
+        {
+            return new WorkflowStepResult(
+                Succeeded: true,
+                OperatorReason.Ok,
+                ProductionProofAdvanceStop.StepBoundary);
+        }
+        if (decision.Action == ProductionProofWorkflowAction.FailClosed)
+        {
+            return Failed(OperatorReason.StateUnavailable);
+        }
+
+        ProductionProofExecutionOutcome outcome;
+        try
+        {
+            // Exactly one fixed top-level action is invoked. RunInstallWindow is
+            // the one bounded macro: its executor must keep the same observer and
+            // child Job alive while it replays every internal receipt transition
+            // through InstallWindowComplete in this invocation.
+            outcome = await _executor.ExecuteAsync(
+                receiptAuthority,
+                decision.Action,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // A production executor must translate an append failure into the
+            // explicit AppendFailureNoRetry outcome. An unexpected exception is
+            // fail-closed and is never converted into another executor call.
+            return Failed(OperatorReason.InternalFailure);
+        }
+
+        if (!ProductionProofWorkflowDispatch.IsOutcomeAllowed(decision.Action, outcome))
+        {
+            return Failed(OperatorReason.InternalFailure);
+        }
+
+        RecoverySnapshot after;
+        try
+        {
+            // The executor outcome cannot authorize the next phase. Only this new
+            // authenticated replay can do so on a later Advance invocation.
+            after = receiptAuthority.Verify();
+        }
+        catch (ReceiptException)
+        {
+            return Failed(OperatorReason.StateUnavailable);
+        }
+
+        if (!SameAuthorityBinding(before, after))
+        {
+            return Failed(OperatorReason.BindingMismatch);
+        }
+
+        if (!ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                decision.Action,
+                before,
+                after,
+                outcome))
+        {
+            return Failed(OperatorReason.InternalFailure);
+        }
+
+        return new WorkflowStepResult(outcome.Succeeded, outcome.Reason, outcome.Stop);
+    }
+
+    private static WorkflowStepResult Failed(OperatorReason reason) => new(
+        Succeeded: false,
+        reason);
+
+    private static bool SameAuthorityBinding(
+        RecoverySnapshot left,
+        RecoverySnapshot right) =>
+        string.Equals(left.RunId, right.RunId, StringComparison.Ordinal) &&
+        string.Equals(
+            left.ApprovedPinSetSha256,
+            right.ApprovedPinSetSha256,
+            StringComparison.Ordinal) &&
+        string.Equals(left.ProofPlanSha256, right.ProofPlanSha256, StringComparison.Ordinal) &&
+        string.Equals(
+            left.PreflightEvidenceSha256,
+            right.PreflightEvidenceSha256,
+            StringComparison.Ordinal) &&
+        string.Equals(left.BaselineSha256, right.BaselineSha256, StringComparison.Ordinal) &&
+        string.Equals(
+            left.InitialResidueSha256,
+            right.InitialResidueSha256,
+            StringComparison.Ordinal);
+
+}

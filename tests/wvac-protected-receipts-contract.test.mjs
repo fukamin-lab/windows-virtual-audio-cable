@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   X64_FRESH_PROOF_TRIAL_MATRIX,
   X64_FRESH_PROOF_TRIAL_MATRIX_SHA256,
+  createFreshProofPlan,
 } from '../src/reference/x64-proof-plan.mjs';
 import { canonicalSha256 } from '../src/reference/x64-run-lifecycle.mjs';
 
@@ -19,6 +20,12 @@ const sources = fs.readdirSync(project)
 const program = fs.readFileSync(path.join(project, 'Program.cs'), 'utf8');
 const store = fs.readFileSync(path.join(project, 'ReceiptStore.cs'), 'utf8');
 const state = fs.readFileSync(path.join(project, 'StateMachine.cs'), 'utf8');
+const manifestV2 = fs.readFileSync(path.join(project, 'ManifestV2.cs'), 'utf8');
+const facade = fs.readFileSync(path.join(project, 'ReceiptOperatorFacade.cs'), 'utf8');
+const proofPlanTemplate = JSON.parse(fs.readFileSync(
+  path.join(project, 'ProofPlanV3Template.json'),
+  'utf8',
+));
 const security = fs.readFileSync(path.join(project, 'WindowsSecurity.cs'), 'utf8');
 const selftests = fs.readFileSync(path.join(project, 'SelfTests.cs'), 'utf8');
 const liveAudioRunner = fs.readFileSync(
@@ -26,23 +33,25 @@ const liveAudioRunner = fs.readFileSync(
   'utf8',
 );
 
-test('protected receipts is a Windows x64 zero-package helper with only fixed stdin commands', () => {
+test('protected receipts is a Windows x64 zero-package helper with a read-only public CLI', () => {
   assert.match(csproj, /net10\.0-windows10\.0\.26100\.0/);
   assert.match(csproj, /RuntimeIdentifier>win-x64/);
   assert.match(csproj, /PlatformTarget>x64/);
   assert.doesNotMatch(csproj, /PackageReference/);
-  for (const command of ['selftest', 'initialize', 'append', 'verify', 'seal']) {
+  for (const command of ['selftest', 'root-absent']) {
     assert.match(program, new RegExp(`"${command}"`));
   }
-  assert.match(program, /\["initialize", "--request-stdin"\]/);
-  assert.match(program, /\["append", "--request-stdin"\]/);
-  assert.match(program, /\["verify", "--request-stdin"\]/);
-  assert.match(program, /\["seal", "--request-stdin"\]/);
-  assert.match(sources, /ReadBoundedStdin/);
+  for (const command of ['initialize', 'append', 'verify', 'seal']) {
+    assert.doesNotMatch(program, new RegExp(`"${command}"`));
+  }
+  assert.match(program, /\["root-absent"\]/);
+  assert.doesNotMatch(program, /request-stdin|ReadBoundedStdin|OpenStandardInput/);
   assert.match(sources, /InitializeMaximumBytes = 32 \* 1024/);
   assert.match(sources, /AppendMaximumBytes = 256 \* 1024/);
   assert.match(sources, /RecordMaximumBytes = AppendMaximumBytes \+ 4 \* 1024/);
   assert.match(sources, /RunRequestMaximumBytes = 512/);
+  assert.match(sources, /InternalsVisibleTo\("Wvac\.ProofOperator"\)/);
+  assert.match(csproj, /EmbeddedResource Include="ProofPlanV3Template\.json"/);
   assert.doesNotMatch(program, /--(?:run-id|path|selector|thumbprint|receipt)/i);
   assert.doesNotMatch(program, /GetEnvironmentVariable|SetEnvironmentVariable/);
 });
@@ -82,9 +91,9 @@ test('DPAPI is CurrentUser UI-forbidden PInvoke and plaintext keys are zeroized'
 
 test('journal is canonical immutable hash-chain storage with an atomic no-repair tail', () => {
   for (const literal of [
-    'WVAC_PROTECTED_RECEIPT_RUN_V1',
-    'WVAC_PROTECTED_RECEIPT_MANIFEST_V1',
-    'WVAC_PROTECTED_RECEIPT_RECORD_V1',
+    'WVAC_PROTECTED_RECEIPT_RUN_V2',
+    'WVAC_PROTECTED_RECEIPT_MANIFEST_V2',
+    'WVAC_PROTECTED_RECEIPT_RECORD_V2',
     'WVAC_PROTECTED_RECEIPT_RECORD_HMAC_V1',
     'run.v1',
     'manifest.v1.json',
@@ -106,7 +115,7 @@ test('journal is canonical immutable hash-chain storage with an atomic no-repair
   assert.match(store, /ReadBounded\(entries\[sequence\], ContractConstants\.RecordMaximumBytes\)/);
   assert.match(store, /RecordSizeGuard\.RequireWritable\(bytes\.Length\)/);
   assert.doesNotMatch(store, /FileMode\.Truncate|\bFile\.Move\(|overwrite: true|File\.Replace/);
-  assert.doesNotMatch(sources, /active\.marker|sealed\.marker|repair/i);
+  assert.doesNotMatch(sources, /active\.marker|sealed\.marker|\brepair\b/i);
 });
 
 test('forward append uses a permanent exact intent and commit protocol before semantic evaluation', () => {
@@ -150,8 +159,10 @@ test('state machine fixes source/package/tools, security phases, selectors and t
   ]) assert.match(sources, new RegExp(`"${pin}"`));
   for (const kind of [
     'run-manifest', 'signed-assets', 'security-readback', 'install-selector',
+    'install-window-start', 'install-window-complete',
     'post-install-probe', 'observer-ready', 'verify-complete',
-    'observer-complete', 'rollback-action', 'final-restoration',
+    'observer-complete', 'rollback-attempt', 'rollback-result',
+    'rollback-unavailable', 'final-restoration',
     'receipt-index', 'abort', 'seal',
   ]) assert.match(state + store, new RegExp(`"${kind}"`));
   for (const phase of [
@@ -287,8 +298,77 @@ test('C# and JavaScript share one exact canonical 18-trial matrix and digest', (
   assert.ok(match);
   assert.equal(match[1], X64_FRESH_PROOF_TRIAL_MATRIX_SHA256);
   assert.match(sources, /"trialMatrixSha256"/);
-  assert.match(sources, /trialMatrix != TrialMatrix\.CanonicalSha256/);
+  assert.match(sources, /matrix != TrialMatrix\.CanonicalSha256/);
   assert.match(selftests, /TrialMatrix\.Sha256\(\) == TrialMatrix\.CanonicalSha256/);
+});
+
+test('C# embedded proof-plan template is byte-for-value exact with JavaScript V3', () => {
+  const runId = '12345678-1234-4123-8123-123456789abc';
+  const plan = createFreshProofPlan({
+    schemaVersion: 3,
+    runId,
+    sourceCommit: '1'.repeat(40),
+    sourceTree: '2'.repeat(40),
+    sourceClean: true,
+    packageSha256: {
+      inf: 'a'.repeat(64),
+      sys: 'b'.repeat(64),
+      cat: 'c'.repeat(64),
+    },
+    toolPins: {
+      readiness: '1'.repeat(64),
+      observer: '2'.repeat(64),
+      liveHarness: '3'.repeat(64),
+      protectedReceipts: '4'.repeat(64),
+      devgen: '5'.repeat(64),
+      inf2cat: '6'.repeat(64),
+      signtool: '7'.repeat(64),
+      pnputil: '8'.repeat(64),
+    },
+  });
+  assert.deepEqual(proofPlanTemplate, plan);
+  assert.equal(
+    canonicalSha256(proofPlanTemplate),
+    'a833d181e91146d1bffc1d6ee879f85b8aabdfcd68864178bced8a626cd39814',
+  );
+});
+
+test('production source verification accepts only semantic pinned runtime evidence', () => {
+  const validator = manifestV2.match(
+    /private static void ValidateSourceVerification\(JsonElement element\)([\s\S]*?)private static void ValidateMissingRoot/,
+  );
+  assert.ok(validator);
+  assert.match(
+    validator[1],
+    /StrictJson\.RequireObject\(\s*element,\s*"schema",\s*"liveHarnessSelftest",\s*"protectedReceiptsSelftest"\s*\)/,
+  );
+  assert.match(validator[1], /ValidateLiveHarnessSelftestEvidence/);
+  assert.match(validator[1], /ContractConstants\.PublicCode/);
+  assert.match(validator[1], /"selftest_pass"/);
+  assert.doesNotMatch(
+    validator[1],
+    /wvacCore|wvacNative|chappyObserver|ValidateHashedToolRun|stdoutSha256/,
+  );
+
+  const fixture = selftests.match(
+    /private static Dictionary<string, object\?> TestSourceVerification\(\) => new\(\)([\s\S]*?)private static Dictionary<string, object\?> TestEndpointVisibility/,
+  );
+  assert.ok(fixture);
+  assert.match(fixture[1], /"liveHarnessSelftest"/);
+  assert.match(fixture[1], /"protectedReceiptsSelftest"/);
+  assert.doesNotMatch(fixture[1], /wvacCore|wvacNative|chappyObserver|stdoutSha256/);
+
+  for (const [field, tool] of [
+    ['wvacCore', 'wvac-core'],
+    ['wvacNative', 'wvac-native'],
+    ['chappyObserver', 'chappy-observer'],
+  ]) {
+    assert.match(selftests, new RegExp(`\\("${field}", "${tool}"\\)`));
+  }
+  assert.match(selftests, /callerShapedGenericRun/);
+  assert.match(selftests, /genericRunEnvelope/);
+  assert.match(selftests, /genericSemanticEvidence/);
+  assert.match(selftests, /genericSemanticEnvelope/);
 });
 
 test('the exact 18 trials are ordered ready to verify to observer with no forward retry', () => {
@@ -333,13 +413,16 @@ test('rollback and final restoration remain possible after abort or public failu
   assert.match(state, /_rollbackAttempted\.Add\(inverse\)/);
   assert.match(state, /_rollbackEvidenceFailed = true/);
   assert.match(state, /"rollback-unavailable"/);
-  assert.match(state, /"selector-not-recoverable" or "selector-ambiguous"/);
+  assert.match(state, /"selector-not-recoverable" or[\s\S]*"selector-ambiguous"/);
   assert.doesNotMatch(state, /_rollbackAttempted\.(?:Remove|Clear)/);
   assert.match(state, /ApplyFinalRestoration/);
-  assert.match(state, /baselineFirst == baselineSecond/);
-  assert.match(state, /residueFirst == residueSecond/);
-  assert.match(state, /packageBinding == BindingDigests\.Package\(Manifest\)/);
-  assert.match(state, /sourceClean && audioSmokePass/);
+  assert.match(state, /ValidateSecurityReadback/);
+  assert.match(state, /FinalResidueMatches/);
+  assert.match(state, /AudioSnapshotPairMatchesBaseline/);
+  assert.match(state, /ValidateApprovedPinPair/);
+  assert.match(state, /sourcePinSamples/);
+  assert.match(state, /ordinaryAudioSmokeEvidenceSha256/);
+  assert.match(state, /ValidateOrdinaryAudioSmokeEvidence/);
   assert.doesNotMatch(sources, /rollback_(?:prohibited|forbidden)|rollbackProhibited/i);
   assert.match(store, /terminal intent|ApplyJournalTransition\(payload => state\.Apply\("abort", payload\), abortPayload\)/i);
   assert.match(store, /receiptStoreMutated: true/);
@@ -352,6 +435,10 @@ test('helper has no process, approval, audio, driver, certificate-store or secur
     /ProcessStartInfo|Process\.Start|child_process|powershell|pwsh|cmd\.exe/i);
   assert.doesNotMatch(sources,
     /ownerApproval|approvalToken|approvalRecorded|commandLine|commandGeneration/i);
+  assert.doesNotMatch(
+    program + manifestV2 + facade,
+    /ownerAcknowledged|pinReviewAcknowledgement/i,
+  );
   assert.doesNotMatch(sources,
     /NAudio|MMDevice|IPolicyConfig|SetupDi|CM_Locate|pnputil\.exe|bcdedit\s+\/|Resume-BitLocker\s+-|Suspend-BitLocker\s+-|New-SelfSignedCertificate|X509Store|RegistryKey/i);
   assert.doesNotMatch(sources, /HttpClient|TcpClient|UdpClient|Socket/);
@@ -360,6 +447,11 @@ test('helper has no process, approval, audio, driver, certificate-store or secur
 test('selftest covers private temp cleanup and all corruption and transition seams', () => {
   for (const fixture of [
     'TestCurrentUserDpapiRoundTripAndTamper',
+    'TestOperatorFacadeValidatedPreflightOrdering',
+    'TestOperatorFacadeDigestKeyCustodyAndAtomicity',
+    'TestSignedPackageAssetCustodyAndCrashRecovery',
+    'TestPartialRealizationFacadeAndRollbackCustody',
+    'TestOperatorFacadeRemainsInternalWithoutCliExpansion',
     'TestReparseGuardSeam',
     'TestExistingRootReparseRejectedBeforeAclMutation',
     'TestStoreRoundTripAbortSealAndConcurrentWriter',
@@ -378,9 +470,12 @@ test('selftest covers private temp cleanup and all corruption and transition sea
     'TestRollbackFailuresDoNotBlockIndependentRestoration',
     'TestRollbackUnavailableDoesNotBlockSecurityRestoration',
     'TestFailedTrialCannotRetry',
+    'TestInstallWindowOrderingAndRawEvidence',
+    'TestPendingRollbackAttemptCrashReconciliation',
+    'TestPrivacySafeFinalEvidenceAndSealedCleanupCrashRecovery',
   ]) assert.match(selftests, new RegExp(fixture));
   for (const drift of [
-    'wrongMatrix',
+    'driftedOrdinaryPreflight',
     'emptySelector',
     'crossRunSelector',
     'driftedProbeReceipt',

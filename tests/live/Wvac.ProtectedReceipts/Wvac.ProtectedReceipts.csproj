@@ -10,4 +10,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="ProofPlanV3Template.json"
+                      LogicalName="Wvac.ProtectedReceipts.ProofPlanV3Template.json" />
+  </ItemGroup>
 </Project>

@@ -22,10 +22,57 @@ internal enum AtomicRecordRole
     AppendCommit,
 }
 
+internal enum AtomicAssetCrashPoint
+{
+    None,
+    BeforeTempCreate,
+    AfterTempFlush,
+    AfterAtomicRename,
+    BeforeDelete,
+    AfterDelete,
+}
+
+internal enum AtomicPackageCrashPoint
+{
+    None,
+    AfterFirstFileFlush,
+    AfterInitialPackageComplete,
+    AfterDurableSelectorAppend,
+    AfterCustodyConfirmation,
+    AfterDeleteTombstoneRename,
+    AfterFirstDelete,
+}
+
+internal enum PackageCommitInjectionPoint
+{
+    BeforeSelectorAppend,
+    AfterSelectorAppend,
+}
+
+internal enum SealedCleanupCrashPoint
+{
+    None,
+    AfterIntent,
+    AfterFinalEvidenceMarker,
+    AfterRootTombstoneRename,
+    AfterJournalDeletion,
+}
+
+internal enum IncompleteInitializationCleanupCrashPoint
+{
+    None,
+    AfterRootTombstoneRename,
+}
+
 internal sealed record StoreOutcome(JournalState State, bool Mutated);
 
 internal sealed class ReceiptStore
 {
+    private sealed record CleanupIntent(
+        string RunId,
+        string RootBindingSha256,
+        PrivacySafeFinalEvidence FinalEvidence);
+
     private const string RootLockName = "manual.lock";
     private const string RunLockName = "run.lock";
     private const string RunMarkerName = "run.v1";
@@ -34,14 +81,28 @@ internal sealed class ReceiptStore
     private const string RecordsName = "records";
     private const string AssetsName = "assets";
     private const string DigestKeyAssetName = "digest-key.dpapi";
+    private const string DigestKeyStagingName = "digest-key.dpapi.tmp";
     private const string SelectorAssetName = "endpoint-selector.v1.json";
     private const string PackageAssetName = "package";
+    private const string PackageStagingName = "package.tmp";
+    private const string PackageDeleteTombstoneName = "package.delete-v2";
+    private const string CleanupIntentName = "cleanup-intent.v2.json";
+    private const string CleanupIntentSchema = "WVAC_PROTECTED_SEALED_CLEANUP_INTENT_V2";
+    private const string RootCleanupTombstoneSuffix = ".cleanup-v2";
+    private const string FinalEvidenceMarkerSuffix = ".final-evidence.v2.json";
+    private const string IncompleteInitializationTombstoneSuffix = ".init-cleanup-v2";
     private const string AppendIntentKind = "append-intent";
     private const string AppendCommitKind = "append-commit";
+    private const int DigestKeyPlaintextBytes = 32;
+    private const int ProtectedAssetMaximumBytes = 16 * 1024;
+    private const int EndpointSelectorMaximumBytes = 2 * 1024;
+    private const int SignedPackageFileMaximumBytes = 16 * 1024 * 1024;
+    private const int CleanupIntentMaximumBytes = 8 * 1024;
     private const string AppendIntentEvidenceDomain = "WVAC_PROTECTED_APPEND_REJECTION_EVIDENCE_V1\0";
     private static readonly string[] PackageAssetFileNames = ["VirtualAudioCable.inf", "wvac.sys", "wvac.cat"];
     private readonly string _root;
     private readonly bool _production;
+    private readonly object _packageLeaseAuthority = new();
 
     internal ReceiptStore(string root, bool production)
     {
@@ -50,6 +111,24 @@ internal sealed class ReceiptStore
     }
 
     internal AtomicWriteCrashPoint CrashPoint { get; set; }
+
+    internal AtomicAssetCrashPoint AssetCrashPoint { get; set; }
+
+    internal AtomicPackageCrashPoint PackageCrashPoint { get; set; }
+
+    internal Action<PackageCommitInjectionPoint, string, string, string>? PackageCommitInjection
+    {
+        get;
+        set;
+    }
+
+    internal SealedCleanupCrashPoint CleanupCrashPoint { get; set; }
+
+    internal IncompleteInitializationCleanupCrashPoint IncompleteInitializationCleanupCrashPoint
+    {
+        get;
+        set;
+    }
 
     internal Func<string, IEnumerable<string>> ConservativeEntryReader { get; set; } =
         Directory.EnumerateFileSystemEntries;
@@ -71,7 +150,29 @@ internal sealed class ReceiptStore
         return new ReceiptStore(expected, production: true);
     }
 
-    internal StoreOutcome Initialize(ManifestInput input)
+    internal StoreOutcome Initialize(ManifestInput input) => InitializeCore(input, privacyDigestKey: null);
+
+    internal StoreOutcome InitializeWithDigestKey(
+        ManifestInput input,
+        ReadOnlySpan<byte> privacyDigestKey)
+    {
+        byte[] callerOwnedCopy = privacyDigestKey.ToArray();
+        try
+        {
+            if (callerOwnedCopy.Length != DigestKeyPlaintextBytes)
+            {
+                throw new ReceiptException(Reason.InvalidRequest);
+            }
+
+            return InitializeCore(input, callerOwnedCopy);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(callerOwnedCopy);
+        }
+    }
+
+    private StoreOutcome InitializeCore(ManifestInput input, byte[]? privacyDigestKey)
     {
         EnsureRootForInitialize();
         using FileStream rootLock = AcquireRootLock(create: true);
@@ -82,6 +183,8 @@ internal sealed class ReceiptStore
         {
             throw new ReceiptException(Reason.RunAlreadyExists);
         }
+
+        ValidateManifestSizeBeforeRunCreation(input);
 
         Directory.CreateDirectory(runPath);
         PathGuard.RequireNoReparseComponents(runPath);
@@ -98,35 +201,69 @@ internal sealed class ReceiptStore
 
         StoredManifest manifest = BuildManifest(input);
         byte[] manifestBytes = StrictJson.Canonicalize(StrictJson.ToElement(manifest));
-        string manifestSha256 = StrictJson.Sha256Hex(manifestBytes);
-        byte[] key = RandomNumberGenerator.GetBytes(32);
-        byte[]? protectedKey = null;
         try
         {
-            protectedKey = CurrentUserDpapi.Protect(key);
+            // The immutable manifest fixes the exact validated preflight and RunId,
+            // but is not an authenticated active run.  No journal key, marker or
+            // record becomes visible until the privacy digest key has reached a
+            // fully flushed DPAPI staging file (and normally its final name).
             WriteImmutable(Path.Combine(runPath, ManifestName), manifestBytes);
-            WriteImmutable(Path.Combine(runPath, KeyName), protectedKey);
-            JsonElement marker = StrictJson.ToElement(new Dictionary<string, object?>
+            if (privacyDigestKey is not null)
             {
-                ["schema"] = ContractConstants.RunMarkerSchema,
-                ["runId"] = input.RunId,
-            });
-            WriteImmutable(Path.Combine(runPath, RunMarkerName), StrictJson.Canonicalize(marker));
+                CreateDigestKeyAssetLocked(runPath, privacyDigestKey);
+            }
 
-            JsonElement initialPayload = StrictJson.ToElement(new Dictionary<string, object?>
-            {
-                ["manifestSha256"] = manifestSha256,
-            });
-            WriteRecord(runPath, key, manifestSha256, sequence: 0, previousSha256: null, "run-manifest", initialPayload);
+            CompleteJournalInitializationLocked(runPath, manifest, manifestBytes);
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(key);
-            if (protectedKey is not null)
-            {
-                CryptographicOperations.ZeroMemory(protectedKey);
-            }
+            CryptographicOperations.ZeroMemory(manifestBytes);
+        }
 
+        JournalState state = LoadLocked(runPath);
+        return new StoreOutcome(state, Mutated: true);
+    }
+
+    internal string DiscoverIncompleteInitializationRunId()
+    {
+        ValidateExistingRoot();
+        using FileStream rootLock = AcquireRootLock(create: false);
+        string runId = DiscoverActiveRunIdLocked();
+        string runPath = RunPath(runId);
+        ValidateIncompleteInitializationLayout(
+            runPath,
+            expectedManifestBytes: null,
+            requireRecoverableDigestKey: false,
+            rejectAuthenticatedRecord: true,
+            allowCleanupProgress: false);
+        return runId;
+    }
+
+    internal StoreOutcome RecoverIncompleteInitialization(ManifestInput input)
+    {
+        ValidateExistingRoot();
+        using FileStream rootLock = AcquireRootLock(create: false);
+        ValidateRootEntries(input.RunId);
+        string runPath = RunPath(input.RunId);
+        ValidateRunLockPreOpen(runPath);
+        using FileStream runLock = AcquireRunLock(runPath);
+
+        StoredManifest manifest = BuildManifest(input);
+        byte[] manifestBytes = StrictJson.Canonicalize(StrictJson.ToElement(manifest));
+        try
+        {
+            ValidateIncompleteInitializationLayout(
+                runPath,
+                manifestBytes,
+                requireRecoverableDigestKey: true,
+                rejectAuthenticatedRecord: false,
+                allowCleanupProgress: false);
+            byte[] recoveredDigestKey = RecoverDigestKeyAssetLocked(runPath);
+            CryptographicOperations.ZeroMemory(recoveredDigestKey);
+            CompleteJournalInitializationLocked(runPath, manifest, manifestBytes);
+        }
+        finally
+        {
             CryptographicOperations.ZeroMemory(manifestBytes);
         }
 
@@ -155,84 +292,95 @@ internal sealed class ReceiptStore
         return new StoreOutcome(LoadLocked(runPath), Mutated: false);
     }
 
+    internal StoreOutcome VerifyActive() =>
+        WithVerifiedActiveRun(static (_, _, state) => new StoreOutcome(state, Mutated: false));
+
     internal StoreOutcome Append(AppendRequest request)
     {
         return MutateExisting(request.RunId, (runPath, key, state, records) =>
+            AppendLocked(runPath, key, state, records, request));
+    }
+
+    private void AppendLocked(
+        string runPath,
+        byte[] key,
+        JournalState state,
+        IReadOnlyList<VerifiedRecord> records,
+        AppendRequest request)
+    {
+        int sequence = records.Count;
+        string previous = records[^1].FullSha256;
+        if (!state.ForwardAllowed)
         {
-            int sequence = records.Count;
-            string previous = records[^1].FullSha256;
-            if (!state.ForwardAllowed)
+            state.Apply(request.Kind, request.Payload);
+            WriteRecord(runPath, key, state.ManifestSha256, sequence, previous, request.Kind, request.Payload);
+            return;
+        }
+
+        byte[] payloadCanonical = StrictJson.Canonicalize(request.Payload);
+        try
+        {
+            string payloadSha256 = StrictJson.Sha256Hex(payloadCanonical);
+            string evidenceSha256 = ComputeAppendIntentEvidence(request.Kind, payloadCanonical);
+            Dictionary<string, object?> intentFields = new()
             {
-                state.Apply(request.Kind, request.Payload);
-                WriteRecord(runPath, key, state.ManifestSha256, sequence, previous, request.Kind, request.Payload);
-                return;
+                ["requestKind"] = request.Kind,
+                ["requestPayloadSha256"] = payloadSha256,
+                ["evidenceSha256"] = evidenceSha256,
+            };
+            if (request.Kind == "mutation-complete")
+            {
+                intentFields["requestPayload"] = request.Payload;
             }
 
-            byte[] payloadCanonical = StrictJson.Canonicalize(request.Payload);
+            JsonElement intentPayload = StrictJson.ToElement(intentFields);
+            string intentRecordSha256 = WriteRecord(
+                runPath,
+                key,
+                state.ManifestSha256,
+                sequence,
+                previous,
+                AppendIntentKind,
+                intentPayload,
+                AtomicRecordRole.AppendIntent);
+
             try
             {
-                string payloadSha256 = StrictJson.Sha256Hex(payloadCanonical);
-                string evidenceSha256 = ComputeAppendIntentEvidence(request.Kind, payloadCanonical);
-                Dictionary<string, object?> intentFields = new()
-                {
-                    ["requestKind"] = request.Kind,
-                    ["requestPayloadSha256"] = payloadSha256,
-                    ["evidenceSha256"] = evidenceSha256,
-                };
-                if (request.Kind == "mutation-complete")
-                {
-                    intentFields["requestPayload"] = request.Payload;
-                }
+                state.Apply(request.Kind, request.Payload);
+            }
+            catch (ReceiptException exception)
+            {
+                throw new ReceiptException(exception.Reason, receiptStoreMutated: true);
+            }
 
-                JsonElement intentPayload = StrictJson.ToElement(intentFields);
-                string intentRecordSha256 = WriteRecord(
+            JsonElement commitPayload = StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                ["intentRecordSha256"] = intentRecordSha256,
+                ["requestKind"] = request.Kind,
+                ["requestPayloadSha256"] = payloadSha256,
+                ["requestPayload"] = request.Payload,
+            });
+            try
+            {
+                WriteRecord(
                     runPath,
                     key,
                     state.ManifestSha256,
-                    sequence,
-                    previous,
-                    AppendIntentKind,
-                    intentPayload,
-                    AtomicRecordRole.AppendIntent);
-
-                try
-                {
-                    state.Apply(request.Kind, request.Payload);
-                }
-                catch (ReceiptException exception)
-                {
-                    throw new ReceiptException(exception.Reason, receiptStoreMutated: true);
-                }
-
-                JsonElement commitPayload = StrictJson.ToElement(new Dictionary<string, object?>
-                {
-                    ["intentRecordSha256"] = intentRecordSha256,
-                    ["requestKind"] = request.Kind,
-                    ["requestPayloadSha256"] = payloadSha256,
-                    ["requestPayload"] = request.Payload,
-                });
-                try
-                {
-                    WriteRecord(
-                        runPath,
-                        key,
-                        state.ManifestSha256,
-                        sequence + 1,
-                        intentRecordSha256,
-                        AppendCommitKind,
-                        commitPayload,
-                        AtomicRecordRole.AppendCommit);
-                }
-                catch (ReceiptException exception) when (!exception.ReceiptStoreMutated)
-                {
-                    throw new ReceiptException(exception.Reason, receiptStoreMutated: true);
-                }
+                    sequence + 1,
+                    intentRecordSha256,
+                    AppendCommitKind,
+                    commitPayload,
+                    AtomicRecordRole.AppendCommit);
             }
-            finally
+            catch (ReceiptException exception) when (!exception.ReceiptStoreMutated)
             {
-                CryptographicOperations.ZeroMemory(payloadCanonical);
+                throw new ReceiptException(exception.Reason, receiptStoreMutated: true);
             }
-        });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(payloadCanonical);
+        }
     }
 
     internal StoreOutcome Seal(string runId)
@@ -296,6 +444,2950 @@ internal sealed class ReceiptStore
         catch
         {
             return true;
+        }
+    }
+
+    internal string DiscoverVerifiedActiveRunId()
+    {
+        return WithVerifiedActiveRun(static (runId, _, _) => runId);
+    }
+
+    internal RecoverySnapshot ReadRecoverySnapshot()
+    {
+        return WithVerifiedActiveRun(BuildRecoverySnapshotLocked);
+    }
+
+    private RecoverySnapshot BuildRecoverySnapshotLocked(
+        string runId,
+        string runPath,
+        JournalState state)
+    {
+        string digestKeyPath = Path.Combine(runPath, AssetsName, DigestKeyAssetName);
+        string digestKeyStagingPath = Path.Combine(
+            runPath, AssetsName, DigestKeyStagingName);
+        string endpointSelectorPath = Path.Combine(runPath, AssetsName, SelectorAssetName);
+        string packagePath = Path.Combine(runPath, AssetsName, PackageAssetName);
+        string packageStagingPath = Path.Combine(runPath, AssetsName, PackageStagingName);
+        string packageDeletePath = Path.Combine(
+            runPath, AssetsName, PackageDeleteTombstoneName);
+        bool digestKeyPresent = File.Exists(digestKeyPath);
+        bool endpointSelectorPresent = File.Exists(endpointSelectorPath);
+        string? endpointSelectorAssetSha256 = null;
+        if (endpointSelectorPresent)
+        {
+            byte[] selectorBytes = ReadAsset(
+                runPath,
+                SelectorAssetName,
+                EndpointSelectorMaximumBytes);
+            try
+            {
+                EndpointSelectorAsset selector = ParseEndpointSelector(selectorBytes, runId);
+                MatchEndpointSelectorToJournalWhenPresent(state, selector);
+                endpointSelectorAssetSha256 = StrictJson.Sha256Hex(selectorBytes);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(selectorBytes);
+            }
+        }
+
+        string signedPackageState = ValidateAndReadSignedPackageState(
+            packagePath,
+            packageStagingPath,
+            packageDeletePath,
+            state);
+
+        return state.ToRecoverySnapshot() with
+        {
+            DigestKeyAssetPresent = digestKeyPresent,
+            DigestKeyAssetState = digestKeyPresent
+                ? "present"
+                : File.Exists(digestKeyStagingPath)
+                    ? "staging"
+                    : "absent",
+            EndpointSelectorAssetPresent = endpointSelectorPresent,
+            EndpointSelectorAssetSha256 = endpointSelectorAssetSha256,
+            SignedPackageAssetState = signedPackageState,
+        };
+    }
+
+    internal StoredManifest ReadRecoveryManifest()
+    {
+        return WithVerifiedActiveRun(static (_, _, state) => state.Manifest with
+        {
+            PackageSha256 = new Dictionary<string, string>(state.Manifest.PackageSha256, StringComparer.Ordinal),
+            ToolPins = new Dictionary<string, string>(state.Manifest.ToolPins, StringComparer.Ordinal),
+            PreflightEvidence = state.Manifest.PreflightEvidence.Clone(),
+            SecurityBaseline = state.Manifest.SecurityBaseline.Clone(),
+            AudioBaseline = state.Manifest.AudioBaseline.Clone(),
+            InitialResidue = state.Manifest.InitialResidue.Clone(),
+            RollbackPlan = Array.AsReadOnly(state.Manifest.RollbackPlan.ToArray()),
+        });
+    }
+
+    internal PrivacySafeFinalEvidence ReadPrivacySafeFinalEvidence()
+    {
+        ValidateProductionRoot();
+        if (Directory.Exists(_root))
+        {
+            return WithVerifiedActiveRunAndRecords(static (_, _, state, records) =>
+                BuildPrivacySafeFinalEvidence(state, records));
+        }
+        string tombstonePath = RootCleanupTombstonePath();
+        if (File.Exists(_root) || Directory.Exists(tombstonePath) ||
+            File.Exists(tombstonePath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        string markerPath = FinalEvidenceMarkerPath();
+        if (!File.Exists(markerPath) || Directory.Exists(markerPath))
+        {
+            throw new ReceiptException(Reason.RunNotFound);
+        }
+        return ReadFinalEvidenceMarker(markerPath);
+    }
+
+    internal PrivacySafeFinalEvidence CleanupSealedRun()
+    {
+        ValidateProductionRoot();
+        string tombstonePath = RootCleanupTombstonePath();
+        string markerPath = FinalEvidenceMarkerPath();
+        if ((Directory.Exists(_root) || File.Exists(_root)) &&
+            (Directory.Exists(tombstonePath) || File.Exists(tombstonePath)))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        PrivacySafeFinalEvidence? markerEvidence = File.Exists(markerPath)
+            ? ReadFinalEvidenceMarker(markerPath)
+            : null;
+        if (Directory.Exists(_root))
+        {
+            string intentPath = Path.Combine(_root, CleanupIntentName);
+            CleanupIntent intent;
+            if (!File.Exists(intentPath))
+            {
+                intent = CreateCleanupIntent();
+                if (CleanupCrashPoint == SealedCleanupCrashPoint.AfterIntent)
+                {
+                    CleanupCrashPoint = SealedCleanupCrashPoint.None;
+                    throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+                }
+            }
+            else
+            {
+                intent = ReadCleanupIntent(_root, verifyCompleteJournal: true);
+            }
+
+            RequireSameFinalEvidence(markerEvidence, intent.FinalEvidence);
+            markerEvidence ??= intent.FinalEvidence;
+            WriteOrVerifyFinalEvidenceMarker(markerEvidence);
+            if (CleanupCrashPoint == SealedCleanupCrashPoint.AfterFinalEvidenceMarker)
+            {
+                CleanupCrashPoint = SealedCleanupCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            }
+
+            intent = ReadCleanupIntent(_root, verifyCompleteJournal: true);
+            RequireSameFinalEvidence(markerEvidence, intent.FinalEvidence);
+            if (File.Exists(tombstonePath) || Directory.Exists(tombstonePath))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            AtomicFile.MoveNoReplaceWriteThrough(_root, tombstonePath);
+            PathGuard.RequireNoReparseComponents(tombstonePath);
+            ProtectedAcl.VerifyDirectory(tombstonePath);
+            if (CleanupCrashPoint == SealedCleanupCrashPoint.AfterRootTombstoneRename)
+            {
+                CleanupCrashPoint = SealedCleanupCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            }
+        }
+        else if (File.Exists(_root))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (Directory.Exists(tombstonePath))
+        {
+            CleanupIntent intent = ReadCleanupIntent(
+                tombstonePath,
+                verifyCompleteJournal: false);
+            RequireSameFinalEvidence(markerEvidence, intent.FinalEvidence);
+            markerEvidence ??= intent.FinalEvidence;
+            WriteOrVerifyFinalEvidenceMarker(markerEvidence);
+            DeleteCleanupTombstone(tombstonePath, intent);
+        }
+        else if (File.Exists(tombstonePath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (Directory.Exists(_root) || File.Exists(_root) ||
+            Directory.Exists(tombstonePath) || File.Exists(tombstonePath) ||
+            markerEvidence is null)
+        {
+            throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+        }
+        PrivacySafeFinalEvidence finalMarker = ReadFinalEvidenceMarker(markerPath);
+        RequireSameFinalEvidence(markerEvidence, finalMarker);
+        return finalMarker;
+    }
+
+    internal void CleanupIncompleteInitialization()
+    {
+        ValidateProductionRoot();
+        string tombstonePath = IncompleteInitializationTombstonePath();
+        if ((Directory.Exists(_root) || File.Exists(_root)) &&
+            (Directory.Exists(tombstonePath) || File.Exists(tombstonePath)))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (Directory.Exists(_root))
+        {
+            ValidateExistingRoot();
+            using (FileStream rootLock = AcquireRootLock(create: false))
+            {
+                string runId = DiscoverActiveRunIdLocked();
+                string runPath = RunPath(runId);
+                ValidateRunLockPreOpen(runPath);
+                using FileStream runLock = AcquireRunLock(runPath);
+                ValidateIncompleteInitializationLayout(
+                    runPath,
+                    expectedManifestBytes: null,
+                    requireRecoverableDigestKey: false,
+                    rejectAuthenticatedRecord: true,
+                    allowCleanupProgress: false);
+            }
+
+            if (File.Exists(tombstonePath) || Directory.Exists(tombstonePath))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            AtomicFile.MoveNoReplaceWriteThrough(_root, tombstonePath);
+            PathGuard.RequireNoReparseComponents(tombstonePath);
+            ProtectedAcl.VerifyDirectory(tombstonePath);
+            if (IncompleteInitializationCleanupCrashPoint ==
+                IncompleteInitializationCleanupCrashPoint.AfterRootTombstoneRename)
+            {
+                IncompleteInitializationCleanupCrashPoint =
+                    IncompleteInitializationCleanupCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            }
+        }
+        else if (File.Exists(_root))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (!Directory.Exists(tombstonePath))
+        {
+            if (File.Exists(tombstonePath))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            throw new ReceiptException(Reason.RunNotFound);
+        }
+
+        DeleteIncompleteInitializationTombstone(tombstonePath);
+        if (Directory.Exists(_root) || File.Exists(_root) ||
+            Directory.Exists(tombstonePath) || File.Exists(tombstonePath))
+        {
+            throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+        }
+    }
+
+    internal ExactRollbackSelector ReadExactRollbackSelector(string forwardId)
+    {
+        if (string.IsNullOrEmpty(forwardId) || forwardId.Length > 32)
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+
+        return WithVerifiedActiveRun((_, _, state) =>
+            new ExactRollbackSelector(state.ReadExactActiveRollbackSelector(forwardId)));
+    }
+
+    internal void CreateDigestKeyAsset(ReadOnlySpan<byte> plaintextKey)
+    {
+        byte[] plaintextCopy = plaintextKey.ToArray();
+        try
+        {
+            if (plaintextCopy.Length != DigestKeyPlaintextBytes)
+            {
+                throw new ReceiptException(Reason.InvalidRequest);
+            }
+
+            WithVerifiedActiveRun((_, runPath, _) =>
+            {
+                CreateDigestKeyAssetLocked(runPath, plaintextCopy);
+
+                return true;
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintextCopy);
+        }
+    }
+
+    internal byte[] ReadDigestKeyAsset()
+    {
+        return WithVerifiedActiveRun((_, runPath, _) =>
+        {
+            byte[] protectedValue = ReadAsset(runPath, DigestKeyAssetName, ProtectedAssetMaximumBytes);
+            byte[]? plaintext = null;
+            try
+            {
+                plaintext = CurrentUserDpapi.Unprotect(protectedValue);
+                if (plaintext.Length != DigestKeyPlaintextBytes)
+                {
+                    throw new ReceiptException(Reason.DpapiFailure);
+                }
+
+                return plaintext.ToArray();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(protectedValue);
+                if (plaintext is not null)
+                {
+                    CryptographicOperations.ZeroMemory(plaintext);
+                }
+            }
+        });
+    }
+
+    internal byte[] RecoverDigestKeyAsset()
+    {
+        return WithVerifiedActiveRun((_, runPath, _) =>
+            RecoverDigestKeyAssetLocked(runPath));
+    }
+
+    internal void DeleteDigestKeyAsset()
+    {
+        WithVerifiedActiveRun((_, runPath, _) =>
+        {
+            byte[] protectedValue = ReadAsset(runPath, DigestKeyAssetName, ProtectedAssetMaximumBytes);
+            byte[]? plaintext = null;
+            try
+            {
+                plaintext = CurrentUserDpapi.Unprotect(protectedValue);
+                if (plaintext.Length != DigestKeyPlaintextBytes)
+                {
+                    throw new ReceiptException(Reason.DpapiFailure);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(protectedValue);
+                if (plaintext is not null)
+                {
+                    CryptographicOperations.ZeroMemory(plaintext);
+                }
+            }
+
+            DeleteAsset(runPath, DigestKeyAssetName);
+            return true;
+        });
+    }
+
+    internal void CreateEndpointSelectorAsset(string deviceInstanceId, string publishedInf)
+    {
+        WithVerifiedActiveRun((runId, runPath, state) =>
+        {
+            EndpointSelectorAsset selector = ValidateEndpointSelector(
+                new EndpointSelectorAsset(runId, deviceInstanceId, publishedInf),
+                runId);
+            if (!state.ActiveMutationIds.Contains("install-driver-package", StringComparer.Ordinal))
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            MatchEndpointSelectorToJournalWhenPresent(state, selector);
+            CreateEndpointSelectorAssetLocked(runPath, selector);
+
+            return true;
+        });
+    }
+
+    private void CreateEndpointSelectorAssetLocked(
+        string runPath,
+        EndpointSelectorAsset selector)
+    {
+        byte[] canonical = StrictJson.Canonicalize(selector.ToJsonElement());
+        try
+        {
+            if (canonical.Length <= 0 || canonical.Length > EndpointSelectorMaximumBytes)
+            {
+                throw new ReceiptException(Reason.InvalidRequest);
+            }
+
+            WriteAtomicAsset(runPath, SelectorAssetName, canonical);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(canonical);
+        }
+    }
+
+    internal EndpointSelectorAsset ReadEndpointSelectorAsset()
+    {
+        return WithVerifiedActiveRun((runId, runPath, state) =>
+        {
+            byte[] bytes = ReadAsset(runPath, SelectorAssetName, EndpointSelectorMaximumBytes);
+            try
+            {
+                EndpointSelectorAsset selector = ParseEndpointSelector(bytes, runId);
+                MatchEndpointSelectorToJournalWhenPresent(state, selector);
+                return selector;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        });
+    }
+
+    internal void DeleteEndpointSelectorAsset()
+    {
+        WithVerifiedActiveRun((runId, runPath, state) =>
+        {
+            byte[] bytes = ReadAsset(runPath, SelectorAssetName, EndpointSelectorMaximumBytes);
+            try
+            {
+                EndpointSelectorAsset selector = ParseEndpointSelector(bytes, runId);
+                MatchEndpointSelectorToJournalWhenPresent(state, selector);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+
+            DeleteAsset(runPath, SelectorAssetName);
+            return true;
+        });
+    }
+
+    internal ProtectedPackageWorkspaceLease CreateProtectedPackageWorkspace(
+        ReadOnlySpan<byte> inf,
+        ReadOnlySpan<byte> sys,
+        ReadOnlySpan<byte> cat)
+    {
+        ValidateSignedPackageLengths(inf.Length, sys.Length, cat.Length);
+        byte[]? infCopy = inf.ToArray();
+        byte[]? sysCopy = sys.ToArray();
+        byte[]? catCopy = cat.ToArray();
+        FileStream? rootLock = null;
+        FileStream? runLock = null;
+        bool packageMayExist = false;
+        try
+        {
+            if (!Directory.Exists(_root))
+            {
+                throw new ReceiptException(Reason.RunNotFound);
+            }
+
+            ValidateExistingRoot();
+            rootLock = AcquireRootLock(create: false);
+            string runId = DiscoverActiveRunIdLocked();
+            string runPath = RunPath(runId);
+            ValidateRunLockPreOpen(runPath);
+            runLock = AcquireRunLock(runPath);
+            JournalState state = LoadLocked(runPath);
+            bool selectorPresent = state.RecoveryMutations.Single(
+                static mutation => mutation.ForwardId == "create-signed-assets").SelectorPresent;
+            if (state.Phase != ForwardPhase.SignedAssetsCompleted ||
+                !state.ActiveMutationIds.Contains("create-signed-assets", StringComparer.Ordinal) ||
+                selectorPresent)
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            ValidatePinnedPackageHashes(state.Manifest, infCopy, sysCopy, catCopy);
+            string assetsPath = Path.Combine(runPath, AssetsName);
+            string packagePath = Path.Combine(assetsPath, PackageAssetName);
+            string stagingPath = Path.Combine(assetsPath, PackageStagingName);
+            string deletePath = Path.Combine(assetsPath, PackageDeleteTombstoneName);
+            if (Directory.Exists(packagePath) || File.Exists(packagePath) ||
+                Directory.Exists(stagingPath) || File.Exists(stagingPath) ||
+                Directory.Exists(deletePath) || File.Exists(deletePath))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            packageMayExist = true;
+            Directory.CreateDirectory(packagePath);
+            PathGuard.RequireNoReparse(packagePath);
+            ProtectedAcl.ProtectDirectory(packagePath);
+            WriteImmutable(Path.Combine(packagePath, PackageAssetFileNames[0]), infCopy);
+            if (PackageCrashPoint == AtomicPackageCrashPoint.AfterFirstFileFlush)
+            {
+                PackageCrashPoint = AtomicPackageCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            }
+            WriteImmutable(Path.Combine(packagePath, PackageAssetFileNames[1]), sysCopy);
+            WriteImmutable(Path.Combine(packagePath, PackageAssetFileNames[2]), catCopy);
+            ValidatePackageDirectoryEntries(packagePath, allowPartial: false);
+            if (PackageCrashPoint == AtomicPackageCrashPoint.AfterInitialPackageComplete)
+            {
+                PackageCrashPoint = AtomicPackageCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            }
+
+            ProtectedPackageWorkspaceLease lease = new(
+                Path.Combine(packagePath, PackageAssetFileNames[0]),
+                Path.Combine(packagePath, PackageAssetFileNames[1]),
+                Path.Combine(packagePath, PackageAssetFileNames[2]),
+                rootLock,
+                runLock,
+                _packageLeaseAuthority,
+                runPath,
+                infCopy,
+                canonicalInf => InspectProtectedPackageCandidate(packagePath, canonicalInf));
+            rootLock = null;
+            runLock = null;
+            infCopy = null;
+            return lease;
+        }
+        catch (ReceiptException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new ReceiptException(
+                Reason.StorageFailure,
+                receiptStoreMutated: packageMayExist);
+        }
+        finally
+        {
+            runLock?.Dispose();
+            rootLock?.Dispose();
+            if (infCopy is not null)
+            {
+                CryptographicOperations.ZeroMemory(infCopy);
+            }
+            if (sysCopy is not null)
+            {
+                CryptographicOperations.ZeroMemory(sysCopy);
+            }
+            if (catCopy is not null)
+            {
+                CryptographicOperations.ZeroMemory(catCopy);
+            }
+        }
+    }
+
+    internal ProtectedSignedPackageLease CommitProtectedPackageWorkspace(
+        ProtectedPackageWorkspaceLease workspace,
+        string evidenceSha256)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        if (!ContractPatterns.IsSha256(evidenceSha256))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+        string exactEvidenceSha256 = evidenceSha256;
+        if (!Directory.Exists(_root))
+        {
+            throw new ReceiptException(Reason.RunNotFound);
+        }
+
+        ValidateExistingRoot();
+        string runId = DiscoverActiveRunIdLocked();
+        string runPath = RunPath(runId);
+        return workspace.CommitWithOwner(
+            _packageLeaseAuthority,
+            runPath,
+            (infPath, sysPath, catPath, rootLock, runLock) => CommitPackageLocked(
+                runId,
+                runPath,
+                infPath,
+                sysPath,
+                catPath,
+                rootLock,
+                runLock,
+                exactEvidenceSha256));
+    }
+
+    internal ProtectedSignedPackageLease AcquireSignedPackageCustody()
+    {
+        FileStream? rootLock = null;
+        FileStream? runLock = null;
+        PackageFileCustody? custody = null;
+        try
+        {
+            if (!Directory.Exists(_root))
+            {
+                throw new ReceiptException(Reason.RunNotFound);
+            }
+
+            ValidateExistingRoot();
+            rootLock = AcquireRootLock(create: false);
+            string runId = DiscoverActiveRunIdLocked();
+            string runPath = RunPath(runId);
+            ValidateRunLockPreOpen(runPath);
+            runLock = AcquireRunLock(runPath);
+            JournalState state = LoadLocked(runPath);
+            MutationSelectorFacts facts = state.ReadMutationSelectorFacts("create-signed-assets");
+            if (facts.PartialRealization || facts.SignedAssetState != "present" ||
+                !state.ActiveMutationIds.Contains("create-signed-assets", StringComparer.Ordinal))
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            string packagePath = Path.Combine(runPath, AssetsName, PackageAssetName);
+            custody = OpenPackageFileCustody(packagePath, state.Manifest.PackageSha256["inf"]);
+            RequireCustodyMatchesSelector(custody, facts, Reason.UnsafeStorage);
+            ValidatePackageDirectoryEntries(packagePath, allowPartial: false);
+            if (!custody.ConfirmCurrent())
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            ProtectedSignedPackageLease result = custody.Transfer(
+                rootLock,
+                runLock,
+                _packageLeaseAuthority,
+                runPath);
+            custody = null;
+            rootLock = null;
+            runLock = null;
+            return result;
+        }
+        finally
+        {
+            custody?.Dispose();
+            runLock?.Dispose();
+            rootLock?.Dispose();
+        }
+    }
+
+    internal RecoverySnapshot RecordInstalledDriverPackage(
+        ProtectedSignedPackageLease packageLease,
+        InstalledDriverPackageReadbackV2 readback,
+        string evidenceSha256,
+        bool pass)
+    {
+        ArgumentNullException.ThrowIfNull(packageLease);
+        ArgumentNullException.ThrowIfNull(readback);
+        if (!ContractPatterns.IsSha256(evidenceSha256))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+
+        return packageLease.RecordInstalledDriverPackageWithOwner(
+            _packageLeaseAuthority,
+            (runPath, infSha256, sysSha256, catSha256) =>
+                RecordInstalledDriverPackageLocked(
+                    runPath,
+                    infSha256,
+                    sysSha256,
+                    catSha256,
+                    readback,
+                    evidenceSha256,
+                    pass));
+    }
+
+    private RecoverySnapshot RecordInstalledDriverPackageLocked(
+        string runPath,
+        string infSha256,
+        string sysSha256,
+        string catSha256,
+        InstalledDriverPackageReadbackV2 readback,
+        string evidenceSha256,
+        bool pass)
+    {
+        if (!Directory.Exists(_root))
+        {
+            throw new ReceiptException(Reason.RunNotFound);
+        }
+
+        ValidateExistingRoot();
+        string runId = Path.GetFileName(runPath);
+        if (!ContractPatterns.IsUuidV4(runId) ||
+            !StringComparer.Ordinal.Equals(RunPath(runId), Path.GetFullPath(runPath)))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        ValidateRootEntries(runId);
+        ValidateRunLockPreOpen(runPath);
+
+        EndpointSelectorAsset endpointSelector = ValidateEndpointSelector(
+            new EndpointSelectorAsset(
+                runId,
+                readback.DeviceInstanceId,
+                readback.PublishedInf),
+            runId);
+
+        (JournalState state, List<VerifiedRecord> records, byte[] key) =
+            LoadLockedWithKey(runPath);
+        try
+        {
+            RequireInstalledDriverPackageContext(
+                state,
+                readback,
+                infSha256,
+                sysSha256,
+                catSha256,
+                allowInstallSelectorPhase: pass,
+                requireExpectedIdentity: pass);
+
+            if (state.Phase == ForwardPhase.PackageCompleted)
+            {
+                EnsureEndpointSelectorAssetLocked(
+                    runId,
+                    runPath,
+                    state,
+                    endpointSelector,
+                    allowCreate: true);
+                JsonElement mutationCompleted =
+                    CreateInstalledDriverPackageMutationCompletedPayload(
+                        state,
+                        readback,
+                        evidenceSha256,
+                        pass);
+                AppendLocked(
+                    runPath,
+                    key,
+                    state,
+                    records,
+                    new AppendRequest(runId, "mutation-complete", mutationCompleted));
+            }
+            else if (!pass || state.Phase != ForwardPhase.InstallSelector)
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+
+        (state, records, key) = LoadLockedWithKey(runPath);
+        try
+        {
+            if (!pass)
+            {
+                if (state.Phase != ForwardPhase.Rollback ||
+                    !state.FailureRecorded)
+                {
+                    throw new ReceiptException(Reason.JournalInvalid);
+                }
+                EnsureEndpointSelectorAssetLocked(
+                    runId,
+                    runPath,
+                    state,
+                    endpointSelector,
+                    allowCreate: false);
+                return BuildRecoverySnapshotLocked(runId, runPath, state);
+            }
+
+            RequireInstalledDriverPackageContext(
+                state,
+                readback,
+                infSha256,
+                sysSha256,
+                catSha256,
+                allowInstallSelectorPhase: true,
+                requireExpectedIdentity: true);
+            if (state.Phase != ForwardPhase.InstallSelector)
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+            EnsureEndpointSelectorAssetLocked(
+                runId,
+                runPath,
+                state,
+                endpointSelector,
+                allowCreate: false);
+            JsonElement installSelector = CreateInstallSelectorPayload(
+                state,
+                endpointSelector,
+                readback.InstalledInfSha256);
+            AppendLocked(
+                runPath,
+                key,
+                state,
+                records,
+                new AppendRequest(runId, "install-selector", installSelector));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+
+        JournalState finalState = LoadLocked(runPath);
+        if (finalState.Phase != ForwardPhase.ProbeOne)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+        return BuildRecoverySnapshotLocked(runId, runPath, finalState);
+    }
+
+    private void EnsureEndpointSelectorAssetLocked(
+        string runId,
+        string runPath,
+        JournalState state,
+        EndpointSelectorAsset expected,
+        bool allowCreate)
+    {
+        string path = Path.Combine(runPath, AssetsName, SelectorAssetName);
+        if (!File.Exists(path))
+        {
+            if (!allowCreate || Directory.Exists(path))
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+            CreateEndpointSelectorAssetLocked(runPath, expected);
+        }
+
+        byte[] bytes = ReadAsset(runPath, SelectorAssetName, EndpointSelectorMaximumBytes);
+        try
+        {
+            EndpointSelectorAsset actual = ParseEndpointSelector(bytes, runId);
+            if (actual != expected)
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+            MatchEndpointSelectorToJournalWhenPresent(state, actual);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    private static void RequireInstalledDriverPackageContext(
+        JournalState state,
+        InstalledDriverPackageReadbackV2 readback,
+        string infSha256,
+        string sysSha256,
+        string catSha256,
+        bool allowInstallSelectorPhase,
+        bool requireExpectedIdentity)
+    {
+        if (state.Phase != ForwardPhase.PackageCompleted &&
+            (!allowInstallSelectorPhase || state.Phase != ForwardPhase.InstallSelector) ||
+            !state.ActiveMutationIds.Contains("create-signed-assets", StringComparer.Ordinal) ||
+            !state.ActiveMutationIds.Contains("create-root-device", StringComparer.Ordinal) ||
+            !state.ActiveMutationIds.Contains("install-driver-package", StringComparer.Ordinal) ||
+            !ContractPatterns.IsSha256(readback.InstalledInfSha256) ||
+            !ContractPatterns.IsPublishedInf(readback.PublishedInf) ||
+            !ContractPatterns.IsDriverProviderReadback(readback.Provider) ||
+            !ContractPatterns.IsOriginalInfReadback(readback.OriginalInf) ||
+            (requireExpectedIdentity &&
+                (!string.Equals(readback.Provider, "Fukamin Lab", StringComparison.Ordinal) ||
+                 !string.Equals(
+                     readback.OriginalInf,
+                     "VirtualAudioCable.inf",
+                     StringComparison.Ordinal))))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        MutationSelectorFacts signedAssets = state.ReadMutationSelectorFacts(
+            "create-signed-assets");
+        MutationSelectorFacts rootDevice = state.ReadMutationSelectorFacts(
+            "create-root-device");
+        if (signedAssets.PartialRealization ||
+            !string.Equals(signedAssets.SignedInfSha256, infSha256, StringComparison.Ordinal) ||
+            !string.Equals(signedAssets.SignedSysSha256, sysSha256, StringComparison.Ordinal) ||
+            !string.Equals(signedAssets.SignedCatSha256, catSha256, StringComparison.Ordinal) ||
+            !string.Equals(
+                rootDevice.DeviceInstanceId,
+                readback.DeviceInstanceId,
+                StringComparison.Ordinal))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        bool packageSelectorExpected = state.Phase == ForwardPhase.InstallSelector;
+        if (!packageSelectorExpected)
+        {
+            if (state.TryReadExactMutationSelector("install-driver-package", out _))
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+            return;
+        }
+
+        MutationSelectorFacts installedPackage = state.ReadMutationSelectorFacts(
+            "install-driver-package");
+        if (!string.Equals(
+                installedPackage.DeviceInstanceId,
+                readback.DeviceInstanceId,
+                StringComparison.Ordinal) ||
+            !string.Equals(
+                installedPackage.PublishedInf,
+                readback.PublishedInf,
+                StringComparison.Ordinal) ||
+            !string.Equals(
+                installedPackage.InstalledInfSha256,
+                readback.InstalledInfSha256,
+                StringComparison.Ordinal))
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+    }
+
+    private static JsonElement CreateInstalledDriverPackageMutationCompletedPayload(
+        JournalState state,
+        InstalledDriverPackageReadbackV2 readback,
+        string evidenceSha256,
+        bool pass)
+    {
+        JsonElement selector = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.RollbackSelectorSchema,
+            ["runId"] = state.Manifest.RunId,
+            ["manifestSha256"] = state.ManifestSha256,
+            ["forwardId"] = "install-driver-package",
+            ["inverseId"] = "delete-driver-package",
+            ["targetScopeSha256"] = state.Manifest.TargetScopeSha256,
+            ["sourceAndPackageBindingSha256"] =
+                BindingDigests.SourceAndPackage(state.Manifest),
+            ["selectorType"] = "driver-package",
+            ["selectorData"] = new Dictionary<string, object?>
+            {
+                ["deviceInstanceId"] = readback.DeviceInstanceId,
+                ["publishedInf"] = readback.PublishedInf,
+                ["provider"] = readback.Provider,
+                ["originalInf"] = readback.OriginalInf,
+                ["installedInfSha256"] = readback.InstalledInfSha256,
+            },
+        });
+        string selectorSha256 = CanonicalObjectSha256(selector);
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = "install-driver-package",
+            ["inverseId"] = "delete-driver-package",
+            ["selectorSha256"] = selectorSha256,
+            ["selector"] = selector,
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = pass,
+        });
+    }
+
+    private static JsonElement CreateInstallSelectorPayload(
+        JournalState state,
+        EndpointSelectorAsset selector,
+        string installedInfSha256)
+    {
+        JsonElement exact = selector.ToJsonElement();
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["selectorSha256"] = CanonicalObjectSha256(exact),
+            ["selector"] = exact,
+            ["deviceInstanceSha256"] = BindingDigests.Utf8(selector.DeviceInstanceId),
+            ["publishedInfSha256"] = BindingDigests.Utf8(selector.PublishedInf),
+            ["installedInfSha256"] = installedInfSha256,
+            ["sourceAndPackageBindingSha256"] =
+                BindingDigests.SourceAndPackage(state.Manifest),
+            ["pass"] = true,
+        });
+    }
+
+    private static string CanonicalObjectSha256(JsonElement value)
+    {
+        byte[] canonical = StrictJson.Canonicalize(value);
+        try
+        {
+            return StrictJson.Sha256Hex(canonical);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(canonical);
+        }
+    }
+
+    private ProtectedSignedPackageLease CommitPackageLocked(
+        string runId,
+        string runPath,
+        string infPath,
+        string sysPath,
+        string catPath,
+        FileStream rootLock,
+        FileStream runLock,
+        string evidenceSha256)
+    {
+        string packagePath = Path.Combine(runPath, AssetsName, PackageAssetName);
+        if (!string.Equals(
+                infPath,
+                Path.Combine(packagePath, PackageAssetFileNames[0]),
+                StringComparison.Ordinal) ||
+            !string.Equals(
+                sysPath,
+                Path.Combine(packagePath, PackageAssetFileNames[1]),
+                StringComparison.Ordinal) ||
+            !string.Equals(
+                catPath,
+                Path.Combine(packagePath, PackageAssetFileNames[2]),
+                StringComparison.Ordinal))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+
+        (JournalState state, List<VerifiedRecord> records, byte[] key) =
+            LoadLockedWithKey(runPath);
+        PackageFileCustody? custody = null;
+        try
+        {
+            bool selectorPresent = state.RecoveryMutations.Single(
+                static mutation => mutation.ForwardId == "create-signed-assets").SelectorPresent;
+            if (state.Manifest.RunId != runId ||
+                state.Phase != ForwardPhase.SignedAssetsCompleted ||
+                !state.ActiveMutationIds.Contains("create-signed-assets", StringComparer.Ordinal) ||
+                selectorPresent)
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            custody = OpenPackageFileCustody(
+                packagePath,
+                state.Manifest.PackageSha256["inf"]);
+            PackageCommitInjection?.Invoke(
+                PackageCommitInjectionPoint.BeforeSelectorAppend,
+                infPath,
+                sysPath,
+                catPath);
+            if (!custody.ConfirmCurrent())
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            JsonElement payload = CreateSignedPackageMutationCompletedPayload(
+                state,
+                custody,
+                evidenceSha256);
+            AppendLocked(
+                runPath,
+                key,
+                state,
+                records,
+                new AppendRequest(runId, "mutation-complete", payload));
+
+            PackageCommitInjection?.Invoke(
+                PackageCommitInjectionPoint.AfterSelectorAppend,
+                infPath,
+                sysPath,
+                catPath);
+            if (PackageCrashPoint == AtomicPackageCrashPoint.AfterDurableSelectorAppend)
+            {
+                PackageCrashPoint = AtomicPackageCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            }
+
+            ValidatePackageDirectoryEntries(packagePath, allowPartial: false);
+            if (!custody.ConfirmCurrent())
+            {
+                throw new ReceiptException(
+                    Reason.StorageFailure,
+                    receiptStoreMutated: true);
+            }
+            if (PackageCrashPoint == AtomicPackageCrashPoint.AfterCustodyConfirmation)
+            {
+                PackageCrashPoint = AtomicPackageCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            }
+
+            ProtectedSignedPackageLease result = custody.Transfer(
+                rootLock,
+                runLock,
+                _packageLeaseAuthority,
+                runPath);
+            custody = null;
+            return result;
+        }
+        finally
+        {
+            custody?.Dispose();
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static JsonElement CreateSignedPackageMutationCompletedPayload(
+        JournalState state,
+        PackageFileCustody custody,
+        string evidenceSha256)
+    {
+        JsonElement selector = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.RollbackSelectorSchema,
+            ["runId"] = state.Manifest.RunId,
+            ["manifestSha256"] = state.ManifestSha256,
+            ["forwardId"] = "create-signed-assets",
+            ["inverseId"] = "remove-signed-assets",
+            ["targetScopeSha256"] = state.Manifest.TargetScopeSha256,
+            ["sourceAndPackageBindingSha256"] = BindingDigests.SourceAndPackage(state.Manifest),
+            ["selectorType"] = "signed-assets",
+            ["selectorData"] = new Dictionary<string, object?>
+            {
+                ["canonicalPackageBindingSha256"] = BindingDigests.Package(state.Manifest),
+                ["signedInfSha256"] = custody.InfSha256,
+                ["signedSysSha256"] = custody.SysSha256,
+                ["signedCatSha256"] = custody.CatSha256,
+            },
+        });
+        byte[] canonical = StrictJson.Canonicalize(selector);
+        string selectorSha256;
+        try
+        {
+            selectorSha256 = StrictJson.Sha256Hex(canonical);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(canonical);
+        }
+
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = "create-signed-assets",
+            ["inverseId"] = "remove-signed-assets",
+            ["selectorSha256"] = selectorSha256,
+            ["selector"] = selector,
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = true,
+        });
+    }
+
+    private static PackageFileCustody OpenPackageFileCustody(
+        string packagePath,
+        string expectedInfSha256)
+    {
+        ValidatePackageDirectoryEntries(packagePath, allowPartial: false);
+        PackageFileCustody? custody = null;
+        try
+        {
+            custody = new PackageFileCustody(
+                Path.Combine(packagePath, PackageAssetFileNames[0]),
+                Path.Combine(packagePath, PackageAssetFileNames[1]),
+                Path.Combine(packagePath, PackageAssetFileNames[2]));
+            ValidatePackageDirectoryEntries(packagePath, allowPartial: false);
+            if (custody.InfSha256 != expectedInfSha256 || !custody.ConfirmCurrent())
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            PackageFileCustody result = custody;
+            custody = null;
+            return result;
+        }
+        finally
+        {
+            custody?.Dispose();
+        }
+    }
+
+    private static void RequireCustodyMatchesSelector(
+        PackageFileCustody custody,
+        MutationSelectorFacts facts,
+        Reason reason)
+    {
+        if (custody.InfSha256 != facts.SignedInfSha256 ||
+            custody.SysSha256 != facts.SignedSysSha256 ||
+            custody.CatSha256 != facts.SignedCatSha256)
+        {
+            throw new ReceiptException(reason);
+        }
+    }
+
+    private static string ValidateAndReadSignedPackageState(
+        string packagePath,
+        string stagingPath,
+        string deletePath,
+        JournalState state)
+    {
+        bool packageExists = Directory.Exists(packagePath);
+        bool stagingExists = Directory.Exists(stagingPath);
+        bool deleteExists = Directory.Exists(deletePath);
+        if (new[] { packageExists, stagingExists, deleteExists }.Count(static value => value) > 1 ||
+            File.Exists(packagePath) || File.Exists(stagingPath) || File.Exists(deletePath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        if (deleteExists)
+        {
+            ValidateOwnedPackageDirectoryForRollback(deletePath);
+            return "delete-pending";
+        }
+
+        bool selectorPresent = state.RecoveryMutations.Single(
+            static mutation => mutation.ForwardId == "create-signed-assets").SelectorPresent;
+        if (!packageExists && !stagingExists)
+        {
+            return "absent";
+        }
+        string path = packageExists ? packagePath : stagingPath;
+        if (!selectorPresent)
+        {
+            if (state.Phase != ForwardPhase.SignedAssetsCompleted ||
+                !state.ActiveMutationIds.Contains("create-signed-assets", StringComparer.Ordinal))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            ValidatePackageDirectoryEntries(
+                path,
+                allowPartial: true,
+                allowEmptyFiles: true);
+            return "staging";
+        }
+        if (!packageExists)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        MutationSelectorFacts facts = state.ReadMutationSelectorFacts("create-signed-assets");
+        ValidatePartialSignedPackageDirectory(
+            packagePath,
+            facts,
+            allowDeletedSubset: false,
+            allowFullSelectorStagingSubset: false);
+        return facts.SignedAssetState ?? throw new ReceiptException(Reason.JournalInvalid);
+    }
+
+    internal PartialSignedPackageRealizationV2 InspectPartialSignedPackageRealization()
+    {
+        return WithVerifiedActiveRun((_, runPath, state) =>
+        {
+            string assetsPath = Path.Combine(runPath, AssetsName);
+            string finalPath = Path.Combine(assetsPath, PackageAssetName);
+            string stagingPath = Path.Combine(assetsPath, PackageStagingName);
+            string deletePath = Path.Combine(assetsPath, PackageDeleteTombstoneName);
+            if (Directory.Exists(deletePath) || File.Exists(deletePath))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            bool selectorPresent = state.RecoveryMutations.Single(
+                static mutation => mutation.ForwardId == "create-signed-assets").SelectorPresent;
+            if (!selectorPresent &&
+                (state.Phase != ForwardPhase.SignedAssetsCompleted ||
+                 !state.ActiveMutationIds.Contains("create-signed-assets", StringComparer.Ordinal)))
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            bool packageExists = Directory.Exists(finalPath);
+            bool legacyStagingExists = Directory.Exists(stagingPath);
+            if (packageExists && legacyStagingExists)
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            if (!packageExists && !legacyStagingExists)
+            {
+                if (File.Exists(finalPath) || File.Exists(stagingPath))
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                if (selectorPresent)
+                {
+                    MutationSelectorFacts facts = state.ReadMutationSelectorFacts(
+                        "create-signed-assets");
+                    if (facts.SignedAssetState != "absent" ||
+                        facts.SignedInfSha256 is not null ||
+                        facts.SignedSysSha256 is not null ||
+                        facts.SignedCatSha256 is not null)
+                    {
+                        throw new ReceiptException(Reason.UnsafeStorage);
+                    }
+                }
+                return new PartialSignedPackageRealizationV2(
+                    PartialSignedPackageStateV2.Absent, null, null, null);
+            }
+
+            if (selectorPresent && !packageExists)
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            string path = packageExists ? finalPath : stagingPath;
+            ValidatePackageDirectoryEntries(
+                path,
+                allowPartial: true,
+                allowEmptyFiles: true);
+            PartialSignedPackageStateV2 realizationState = PartialSignedPackageStateV2.Staging;
+            if (selectorPresent)
+            {
+                MutationSelectorFacts facts = state.ReadMutationSelectorFacts(
+                    "create-signed-assets");
+                ValidatePartialSignedPackageDirectory(
+                    path,
+                    facts,
+                    allowDeletedSubset: false,
+                    allowFullSelectorStagingSubset: false);
+                realizationState = facts.SignedAssetState switch
+                {
+                    "absent" => PartialSignedPackageStateV2.Absent,
+                    "staging" => PartialSignedPackageStateV2.Staging,
+                    "present" => PartialSignedPackageStateV2.Present,
+                    _ => throw new ReceiptException(Reason.JournalInvalid),
+                };
+            }
+
+            PartialSignedPackageRealizationV2 realization = ReadPartialPackageRealization(
+                path,
+                realizationState);
+            return realization;
+        });
+    }
+
+    internal SignedPackageAsset ReadSignedPackageAsset()
+    {
+        return WithVerifiedActiveRun((_, runPath, state) =>
+            ReadSignedPackageDirectory(
+                Path.Combine(runPath, AssetsName, PackageAssetName),
+                state,
+                Reason.StorageFailure));
+    }
+
+    internal void DeleteSignedPackageAsset()
+    {
+        WithVerifiedActiveRun((_, runPath, state) =>
+        {
+            bool signedAssetsActive = state.ActiveMutationIds.Contains(
+                "create-signed-assets", StringComparer.Ordinal);
+            bool rollbackAttemptPending = state.PendingRollbackAttempts.Contains(
+                "remove-signed-assets", StringComparer.Ordinal);
+            if ((signedAssetsActive && !rollbackAttemptPending) ||
+                (!signedAssetsActive && rollbackAttemptPending))
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+            state.ReadMutationSelectorFacts("create-signed-assets");
+            string assetsPath = Path.Combine(runPath, AssetsName);
+            string packagePath = Path.Combine(assetsPath, PackageAssetName);
+            string stagingPath = Path.Combine(assetsPath, PackageStagingName);
+            string tombstonePath = Path.Combine(assetsPath, PackageDeleteTombstoneName);
+            if (Directory.Exists(packagePath))
+            {
+                if (Directory.Exists(stagingPath) || File.Exists(stagingPath) ||
+                    Directory.Exists(tombstonePath) || File.Exists(tombstonePath))
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                ValidateOwnedPackageDirectoryForRollback(packagePath);
+                AtomicFile.MoveNoReplaceWriteThrough(packagePath, tombstonePath);
+                PathGuard.RequireNoReparse(tombstonePath);
+                ProtectedAcl.VerifyDirectory(tombstonePath);
+                if (PackageCrashPoint == AtomicPackageCrashPoint.AfterDeleteTombstoneRename)
+                {
+                    PackageCrashPoint = AtomicPackageCrashPoint.None;
+                    throw new ReceiptException(Reason.StorageFailure);
+                }
+            }
+            else if (File.Exists(packagePath))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            else if (Directory.Exists(stagingPath))
+            {
+                if (File.Exists(stagingPath) || Directory.Exists(tombstonePath) ||
+                    File.Exists(tombstonePath))
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                ValidateOwnedPackageDirectoryForRollback(stagingPath);
+                AtomicFile.MoveNoReplaceWriteThrough(stagingPath, tombstonePath);
+                PathGuard.RequireNoReparse(tombstonePath);
+                ProtectedAcl.VerifyDirectory(tombstonePath);
+                if (PackageCrashPoint == AtomicPackageCrashPoint.AfterDeleteTombstoneRename)
+                {
+                    PackageCrashPoint = AtomicPackageCrashPoint.None;
+                    throw new ReceiptException(Reason.StorageFailure);
+                }
+            }
+            else if (File.Exists(stagingPath))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            if (!Directory.Exists(tombstonePath) && !File.Exists(tombstonePath))
+            {
+                return true;
+            }
+            if (!Directory.Exists(tombstonePath) || File.Exists(tombstonePath))
+            {
+                throw new ReceiptException(Reason.StorageFailure);
+            }
+            ValidateOwnedPackageDirectoryForRollback(tombstonePath);
+            DeleteResumablePackageDirectory(tombstonePath);
+            if (Directory.Exists(packagePath) || File.Exists(packagePath) ||
+                Directory.Exists(stagingPath) || File.Exists(stagingPath) ||
+                Directory.Exists(tombstonePath) || File.Exists(tombstonePath))
+            {
+                throw new ReceiptException(Reason.StorageFailure);
+            }
+            return true;
+        });
+    }
+
+    private T WithVerifiedActiveRun<T>(Func<string, string, JournalState, T> action)
+    {
+        if (!Directory.Exists(_root))
+        {
+            throw new ReceiptException(Reason.RunNotFound);
+        }
+
+        ValidateExistingRoot();
+        using FileStream rootLock = AcquireRootLock(create: false);
+        string runId = DiscoverActiveRunIdLocked();
+        string runPath = RunPath(runId);
+        ValidateRunLockPreOpen(runPath);
+        using FileStream runLock = AcquireRunLock(runPath);
+        JournalState state = LoadLocked(runPath);
+        return action(runId, runPath, state);
+    }
+
+    private T WithVerifiedActiveRunAndRecords<T>(
+        Func<string, string, JournalState, List<VerifiedRecord>, T> action)
+    {
+        if (!Directory.Exists(_root))
+        {
+            throw new ReceiptException(Reason.RunNotFound);
+        }
+
+        ValidateExistingRoot();
+        using FileStream rootLock = AcquireRootLock(create: false);
+        string runId = DiscoverActiveRunIdLocked();
+        string runPath = RunPath(runId);
+        ValidateRunLockPreOpen(runPath);
+        using FileStream runLock = AcquireRunLock(runPath);
+        (JournalState state, List<VerifiedRecord> records, byte[] key) =
+            LoadLockedWithKey(runPath);
+        try
+        {
+            return action(runId, runPath, state, records);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static PrivacySafeFinalEvidence BuildPrivacySafeFinalEvidence(
+        JournalState state,
+        List<VerifiedRecord> records)
+    {
+        if (!state.Sealed || !state.SealPassed || !state.FinalRestorationRecorded ||
+            !state.ReceiptIndexRecorded || state.TrialIndex != TrialMatrix.All.Count ||
+            !state.InstallWindowStarted || !state.InstallWindowCompleted ||
+            state.RestorationRequired || records.Count == 0)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        VerifiedRecord finalRestoration = records.SingleOrDefault(
+            static record => record.Record.Kind == "final-restoration") ??
+            throw new ReceiptException(Reason.JournalInvalid);
+        VerifiedRecord receiptIndex = records.SingleOrDefault(
+            static record => record.Record.Kind == "receipt-index") ??
+            throw new ReceiptException(Reason.JournalInvalid);
+        VerifiedRecord seal = records.SingleOrDefault(
+            static record => record.Record.Kind == "seal") ??
+            throw new ReceiptException(Reason.JournalInvalid);
+        if (!ReferenceEquals(seal, records[^1]) ||
+            seal.Record.Sequence != records.Count - 1)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+
+        return FinalEvidenceCodec.Create(
+            proofComplete: true,
+            restorationVerified: true,
+            receiptIndexVerified: true,
+            sealedState: true,
+            sealPassed: true,
+            state.Manifest.ApprovedPinSetSha256,
+            state.Manifest.ProofPlanSha256,
+            state.ManifestSha256,
+            records[^1].FullSha256,
+            receiptIndex.FullSha256,
+            finalRestoration.FullSha256,
+            seal.FullSha256,
+            records.Count,
+            state.TrialIndex);
+    }
+
+    private CleanupIntent CreateCleanupIntent()
+    {
+        return WithVerifiedActiveRunAndRecords((runId, _, state, records) =>
+        {
+            PrivacySafeFinalEvidence evidence = BuildPrivacySafeFinalEvidence(state, records);
+            CleanupIntent intent = BuildCleanupIntent(runId, evidence);
+            byte[] bytes = StrictJson.Canonicalize(CleanupIntentElement(intent));
+            try
+            {
+                if (bytes.Length <= 0 || bytes.Length > CleanupIntentMaximumBytes)
+                {
+                    throw new ReceiptException(Reason.StorageFailure);
+                }
+                string path = Path.Combine(_root, CleanupIntentName);
+                if (File.Exists(path) || Directory.Exists(path))
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                WriteImmutable(path, bytes);
+                return intent;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        });
+    }
+
+    private CleanupIntent ReadCleanupIntent(string rootPath, bool verifyCompleteJournal)
+    {
+        string exactRoot = Path.GetFullPath(rootPath);
+        if (!StringComparer.OrdinalIgnoreCase.Equals(exactRoot, _root) &&
+            !StringComparer.OrdinalIgnoreCase.Equals(exactRoot, RootCleanupTombstonePath()))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        PathGuard.RequireNoReparseComponents(exactRoot);
+        ProtectedAcl.VerifyDirectory(exactRoot);
+        string rootLockPath = Path.Combine(exactRoot, RootLockName);
+        if (!File.Exists(rootLockPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        PathGuard.RequireNoReparse(rootLockPath);
+        ProtectedAcl.VerifyFile(rootLockPath);
+        using FileStream rootLock = AcquireLock(rootLockPath, create: false);
+        CleanupIntent intent = ReadCleanupIntentFile(Path.Combine(exactRoot, CleanupIntentName));
+        ValidateCleanupRootEntries(exactRoot, intent.RunId, allowMissingRun: !verifyCompleteJournal);
+        string runPath = Path.Combine(exactRoot, intent.RunId);
+        bool completeRun = Directory.Exists(runPath) && RunLayoutNamesAreComplete(runPath);
+        if (verifyCompleteJournal && !completeRun)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+        if (completeRun)
+        {
+            ValidateRunLockPreOpen(runPath);
+            using FileStream runLock = AcquireRunLock(runPath);
+            (JournalState state, List<VerifiedRecord> records, byte[] key) =
+                LoadLockedWithKey(runPath);
+            try
+            {
+                PrivacySafeFinalEvidence journalEvidence =
+                    BuildPrivacySafeFinalEvidence(state, records);
+                RequireSameFinalEvidence(intent.FinalEvidence, journalEvidence);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
+        }
+        return intent;
+    }
+
+    private static CleanupIntent ReadCleanupIntentFile(string path)
+    {
+        if (!File.Exists(path) || Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        PathGuard.RequireNoReparse(path);
+        ProtectedAcl.VerifyFile(path);
+        byte[] bytes = ReadBounded(path, CleanupIntentMaximumBytes);
+        try
+        {
+            using JsonDocument document = StrictJson.Parse(bytes);
+            byte[] canonical = StrictJson.Canonicalize(document.RootElement);
+            try
+            {
+                if (!bytes.AsSpan().SequenceEqual(canonical))
+                {
+                    throw new ReceiptException(Reason.JournalInvalid);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(canonical);
+            }
+
+            Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+                document.RootElement,
+                "schema",
+                "runId",
+                "rootBindingSha256",
+                "finalEvidence");
+            if (StrictJson.RequireString(value["schema"], 64) != CleanupIntentSchema)
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+            string runId = StrictJson.RequireString(value["runId"], 36);
+            if (!ContractPatterns.IsUuidV4(runId))
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+            PrivacySafeFinalEvidence evidence = FinalEvidenceCodec.Parse(value["finalEvidence"]);
+            CleanupIntent intent = BuildCleanupIntent(runId, evidence);
+            if (ManifestInput.RequireSha256(value["rootBindingSha256"]) !=
+                intent.RootBindingSha256)
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+            return intent;
+        }
+        catch (ReceiptException exception) when (exception.Reason == Reason.InvalidRequest)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    private static CleanupIntent BuildCleanupIntent(
+        string runId,
+        PrivacySafeFinalEvidence evidence)
+    {
+        JsonElement binding = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["ownerSidSha256"] = ProtectedAcl.CurrentOwnerSidSha256(),
+            ["manifestSha256"] = evidence.ManifestSha256,
+            ["finalEvidenceSha256"] = evidence.FinalEvidenceSha256,
+        });
+        return new CleanupIntent(
+            runId,
+            ManifestV2.DomainSha256("WVAC_PROTECTED_SEALED_CLEANUP_ROOT_BINDING_V2", binding),
+            evidence);
+    }
+
+    private static JsonElement CleanupIntentElement(CleanupIntent intent) =>
+        StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = CleanupIntentSchema,
+            ["runId"] = intent.RunId,
+            ["rootBindingSha256"] = intent.RootBindingSha256,
+            ["finalEvidence"] = FinalEvidenceCodec.ToJsonElement(intent.FinalEvidence),
+        });
+
+    private void WriteOrVerifyFinalEvidenceMarker(PrivacySafeFinalEvidence evidence)
+    {
+        string path = FinalEvidenceMarkerPath();
+        string tempPath = path + ".tmp";
+        string? parent = Path.GetDirectoryName(path);
+        if (parent is null || !Directory.Exists(parent))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        PathGuard.RequireNoReparseComponents(parent);
+        ProtectedAcl.VerifyDirectory(parent);
+        if (File.Exists(path))
+        {
+            if (Directory.Exists(path))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            RequireSameFinalEvidence(evidence, ReadFinalEvidenceMarker(path));
+            if (File.Exists(tempPath) || Directory.Exists(tempPath))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            return;
+        }
+        if (Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        byte[] expected = StrictJson.Canonicalize(FinalEvidenceCodec.ToJsonElement(evidence));
+        try
+        {
+            if (File.Exists(tempPath))
+            {
+                PathGuard.RequireNoReparse(tempPath);
+                ProtectedAcl.VerifyFile(tempPath);
+                byte[] existing = ReadBounded(tempPath, CleanupIntentMaximumBytes);
+                try
+                {
+                    if (!existing.AsSpan().SequenceEqual(expected))
+                    {
+                        throw new ReceiptException(Reason.UnsafeStorage);
+                    }
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(existing);
+                }
+            }
+            else
+            {
+                if (Directory.Exists(tempPath))
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                WriteTemp(tempPath, expected);
+            }
+            AtomicFile.MoveNoReplaceWriteThrough(tempPath, path);
+            PathGuard.RequireNoReparse(path);
+            ProtectedAcl.VerifyFile(path);
+            RequireSameFinalEvidence(evidence, ReadFinalEvidenceMarker(path));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(expected);
+        }
+    }
+
+    private static PrivacySafeFinalEvidence ReadFinalEvidenceMarker(string path)
+    {
+        if (!File.Exists(path) || Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        PathGuard.RequireNoReparse(path);
+        ProtectedAcl.VerifyFile(path);
+        byte[] bytes = ReadBounded(path, CleanupIntentMaximumBytes);
+        try
+        {
+            using JsonDocument document = StrictJson.Parse(bytes);
+            byte[] canonical = StrictJson.Canonicalize(document.RootElement);
+            try
+            {
+                if (!bytes.AsSpan().SequenceEqual(canonical))
+                {
+                    throw new ReceiptException(Reason.JournalInvalid);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(canonical);
+            }
+            return FinalEvidenceCodec.Parse(document.RootElement);
+        }
+        catch (ReceiptException exception) when (exception.Reason == Reason.InvalidRequest)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    private void DeleteCleanupTombstone(string tombstonePath, CleanupIntent intent)
+    {
+        ValidateCleanupRootEntries(tombstonePath, intent.RunId, allowMissingRun: true);
+        string runPath = Path.Combine(tombstonePath, intent.RunId);
+        if (Directory.Exists(runPath))
+        {
+            DeleteCleanupRun(runPath);
+        }
+        else if (File.Exists(runPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (CleanupCrashPoint == SealedCleanupCrashPoint.AfterJournalDeletion)
+        {
+            CleanupCrashPoint = SealedCleanupCrashPoint.None;
+            throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+        }
+
+        DeleteFixedProtectedFile(Path.Combine(tombstonePath, RootLockName));
+        DeleteFixedProtectedFile(Path.Combine(tombstonePath, CleanupIntentName));
+        if (Directory.GetFileSystemEntries(tombstonePath).Length != 0)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        Directory.Delete(tombstonePath, recursive: false);
+        if (Directory.Exists(tombstonePath) || File.Exists(tombstonePath))
+        {
+            throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+        }
+    }
+
+    private static void DeleteIncompleteInitializationTombstone(string tombstonePath)
+    {
+        PathGuard.RequireNoReparseComponents(tombstonePath);
+        ProtectedAcl.VerifyDirectory(tombstonePath);
+        string[] rootEntries = Directory.GetFileSystemEntries(tombstonePath);
+        string[] runPaths = rootEntries
+            .Where(Directory.Exists)
+            .Where(entry => ContractPatterns.IsUuidV4(Path.GetFileName(entry)))
+            .ToArray();
+        if (runPaths.Length > 1)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        string? runPath = runPaths.SingleOrDefault();
+        if (rootEntries.Any(entry =>
+                !(File.Exists(entry) && Path.GetFileName(entry) == RootLockName) &&
+                !StringComparer.OrdinalIgnoreCase.Equals(entry, runPath)))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (runPath is not null)
+        {
+            ValidateIncompleteInitializationLayout(
+                runPath,
+                expectedManifestBytes: null,
+                requireRecoverableDigestKey: false,
+                rejectAuthenticatedRecord: true,
+                allowCleanupProgress: true);
+            DeleteIncompleteInitializationRun(runPath);
+        }
+
+        string rootLock = Path.Combine(tombstonePath, RootLockName);
+        if (File.Exists(rootLock))
+        {
+            DeleteFixedProtectedFile(rootLock);
+        }
+        else if (Directory.Exists(rootLock))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (Directory.GetFileSystemEntries(tombstonePath).Length != 0)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        Directory.Delete(tombstonePath, recursive: false);
+    }
+
+    private static void DeleteIncompleteInitializationRun(string runPath)
+    {
+        string assetsPath = Path.Combine(runPath, AssetsName);
+        if (Directory.Exists(assetsPath))
+        {
+            foreach (string entry in Directory.GetFileSystemEntries(assetsPath))
+            {
+                DeleteFixedProtectedFile(entry);
+            }
+            Directory.Delete(assetsPath, recursive: false);
+        }
+        else if (File.Exists(assetsPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        string recordsPath = Path.Combine(runPath, RecordsName);
+        if (Directory.Exists(recordsPath))
+        {
+            foreach (string entry in Directory.GetFileSystemEntries(recordsPath))
+            {
+                DeleteFixedProtectedFile(entry);
+            }
+            Directory.Delete(recordsPath, recursive: false);
+        }
+        else if (File.Exists(recordsPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        foreach (string name in new[] { RunMarkerName, KeyName, ManifestName, RunLockName })
+        {
+            string path = Path.Combine(runPath, name);
+            if (File.Exists(path))
+            {
+                DeleteFixedProtectedFile(path);
+            }
+            else if (Directory.Exists(path))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+        }
+
+        if (Directory.GetFileSystemEntries(runPath).Length != 0)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        Directory.Delete(runPath, recursive: false);
+    }
+
+    private static void DeleteCleanupRun(string runPath)
+    {
+        PathGuard.RequireNoReparseComponents(runPath);
+        ProtectedAcl.VerifyDirectory(runPath);
+        string[] allowed = [RunLockName, RunMarkerName, ManifestName, KeyName, RecordsName, AssetsName];
+        string[] entries = Directory.GetFileSystemEntries(runPath);
+        if (entries.Any(entry => !allowed.Contains(Path.GetFileName(entry), StringComparer.Ordinal)))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        string assetsPath = Path.Combine(runPath, AssetsName);
+        if (Directory.Exists(assetsPath))
+        {
+            DeleteCleanupAssets(assetsPath);
+        }
+        else if (File.Exists(assetsPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        string recordsPath = Path.Combine(runPath, RecordsName);
+        if (Directory.Exists(recordsPath))
+        {
+            DeleteCleanupRecords(recordsPath);
+        }
+        else if (File.Exists(recordsPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        foreach (string name in new[] { KeyName, RunMarkerName, ManifestName, RunLockName })
+        {
+            string path = Path.Combine(runPath, name);
+            if (File.Exists(path))
+            {
+                DeleteFixedProtectedFile(path);
+            }
+            else if (Directory.Exists(path))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+        }
+        if (Directory.GetFileSystemEntries(runPath).Length != 0)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        Directory.Delete(runPath, recursive: false);
+    }
+
+    private static void DeleteCleanupAssets(string assetsPath)
+    {
+        PathGuard.RequireNoReparse(assetsPath);
+        ProtectedAcl.VerifyDirectory(assetsPath);
+        foreach (string entry in Directory.GetFileSystemEntries(assetsPath))
+        {
+            string name = Path.GetFileName(entry);
+            if ((name is DigestKeyAssetName or DigestKeyStagingName or SelectorAssetName) &&
+                File.Exists(entry))
+            {
+                DeleteFixedProtectedFile(entry);
+                continue;
+            }
+            if ((name is PackageAssetName or PackageStagingName or PackageDeleteTombstoneName) &&
+                Directory.Exists(entry))
+            {
+                DeletePackageDirectoryAllowPartial(entry);
+                continue;
+            }
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        Directory.Delete(assetsPath, recursive: false);
+    }
+
+    private static void DeletePackageDirectoryAllowPartial(string path)
+    {
+        ValidatePackageDirectoryEntries(
+            path,
+            allowPartial: true,
+            allowEmptyFiles: true);
+        foreach (string entry in Directory.GetFileSystemEntries(path))
+        {
+            DeleteFixedProtectedFile(entry);
+        }
+        Directory.Delete(path, recursive: false);
+    }
+
+    private static void DeleteCleanupRecords(string recordsPath)
+    {
+        PathGuard.RequireNoReparse(recordsPath);
+        ProtectedAcl.VerifyDirectory(recordsPath);
+        foreach (string entry in Directory.GetFileSystemEntries(recordsPath))
+        {
+            string name = Path.GetFileName(entry);
+            if (!File.Exists(entry) || name.Length != 15 ||
+                !name.EndsWith(".json", StringComparison.Ordinal) ||
+                !name[..10].All(char.IsAsciiDigit))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            DeleteFixedProtectedFile(entry);
+        }
+        Directory.Delete(recordsPath, recursive: false);
+    }
+
+    private static void DeleteFixedProtectedFile(string path)
+    {
+        if (!File.Exists(path) || Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        PathGuard.RequireNoReparse(path);
+        ProtectedAcl.VerifyFile(path);
+        File.Delete(path);
+        if (File.Exists(path) || Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+    }
+
+    private static void ValidateCleanupRootEntries(
+        string rootPath,
+        string runId,
+        bool allowMissingRun)
+    {
+        string[] entries = Directory.GetFileSystemEntries(rootPath);
+        foreach (string entry in entries)
+        {
+            string name = Path.GetFileName(entry);
+            PathGuard.RequireNoReparse(entry);
+            if ((name is RootLockName or CleanupIntentName) && File.Exists(entry))
+            {
+                ProtectedAcl.VerifyFile(entry);
+                long maximumBytes = name == CleanupIntentName
+                    ? CleanupIntentMaximumBytes
+                    : EndpointSelectorMaximumBytes;
+                FileInfo info = new(entry);
+                if ((name == CleanupIntentName && info.Length <= 0) ||
+                    info.Length > maximumBytes)
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                continue;
+            }
+            if (name == runId && Directory.Exists(entry))
+            {
+                ProtectedAcl.VerifyDirectory(entry);
+                continue;
+            }
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        if (!File.Exists(Path.Combine(rootPath, RootLockName)) ||
+            !File.Exists(Path.Combine(rootPath, CleanupIntentName)) ||
+            (!allowMissingRun && !Directory.Exists(Path.Combine(rootPath, runId))))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+    }
+
+    private static bool RunLayoutNamesAreComplete(string runPath)
+    {
+        string[] expected = [RunLockName, RunMarkerName, ManifestName, KeyName, RecordsName, AssetsName];
+        try
+        {
+            return Directory.GetFileSystemEntries(runPath)
+                .Select(Path.GetFileName)
+                .Order(StringComparer.Ordinal)
+                .SequenceEqual(expected.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+    }
+
+    private static void RequireSameFinalEvidence(
+        PrivacySafeFinalEvidence? first,
+        PrivacySafeFinalEvidence second)
+    {
+        if (first is not null && first != second)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+    }
+
+    private string RootCleanupTombstonePath() =>
+        Path.GetFullPath(_root + RootCleanupTombstoneSuffix);
+
+    private string FinalEvidenceMarkerPath() =>
+        Path.GetFullPath(_root + FinalEvidenceMarkerSuffix);
+
+    private string IncompleteInitializationTombstonePath() =>
+        Path.GetFullPath(_root + IncompleteInitializationTombstoneSuffix);
+
+    private string DiscoverActiveRunIdLocked()
+    {
+        string[] entries;
+        try
+        {
+            entries = Directory.GetFileSystemEntries(_root);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (entries.Length == 1 &&
+            Path.GetFileName(entries[0]) == RootLockName &&
+            File.Exists(entries[0]))
+        {
+            throw new ReceiptException(Reason.RunNotFound);
+        }
+
+        if (entries.Length != 2)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        string? runId = null;
+        foreach (string entry in entries)
+        {
+            PathGuard.RequireNoReparse(entry);
+            string name = Path.GetFileName(entry);
+            if (name == RootLockName && File.Exists(entry))
+            {
+                continue;
+            }
+
+            if (runId is not null || !Directory.Exists(entry) || !ContractPatterns.IsUuidV4(name))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            runId = name;
+        }
+
+        return runId ?? throw new ReceiptException(Reason.RunNotFound);
+    }
+
+    private void WriteAtomicAsset(string runPath, string assetName, byte[] bytes)
+    {
+        string assetsPath = Path.Combine(runPath, AssetsName);
+        PathGuard.RequireNoReparse(assetsPath);
+        ProtectedAcl.VerifyDirectory(assetsPath);
+        string finalPath = Path.Combine(assetsPath, assetName);
+        string tempPath = finalPath + ".tmp";
+        if (File.Exists(finalPath) || Directory.Exists(finalPath) ||
+            File.Exists(tempPath) || Directory.Exists(tempPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (AssetCrashPoint == AtomicAssetCrashPoint.BeforeTempCreate)
+        {
+            AssetCrashPoint = AtomicAssetCrashPoint.None;
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+
+        try
+        {
+            WriteTemp(tempPath, bytes);
+            if (AssetCrashPoint == AtomicAssetCrashPoint.AfterTempFlush)
+            {
+                AssetCrashPoint = AtomicAssetCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure);
+            }
+
+            AtomicFile.MoveNoReplaceWriteThrough(tempPath, finalPath);
+            PathGuard.RequireNoReparse(finalPath);
+            ProtectedAcl.VerifyFile(finalPath);
+            if (AssetCrashPoint == AtomicAssetCrashPoint.AfterAtomicRename)
+            {
+                AssetCrashPoint = AtomicAssetCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure);
+            }
+        }
+        catch (ReceiptException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+    }
+
+    private void CreateDigestKeyAssetLocked(string runPath, ReadOnlySpan<byte> plaintextKey)
+    {
+        byte[] copy = plaintextKey.ToArray();
+        byte[]? protectedValue = null;
+        try
+        {
+            if (copy.Length != DigestKeyPlaintextBytes)
+            {
+                throw new ReceiptException(Reason.InvalidRequest);
+            }
+
+            protectedValue = CurrentUserDpapi.Protect(copy);
+            WriteAtomicAsset(runPath, DigestKeyAssetName, protectedValue);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(copy);
+            if (protectedValue is not null)
+            {
+                CryptographicOperations.ZeroMemory(protectedValue);
+            }
+        }
+    }
+
+    private byte[] RecoverDigestKeyAssetLocked(string runPath)
+    {
+        string assetsPath = Path.Combine(runPath, AssetsName);
+        string finalPath = Path.Combine(assetsPath, DigestKeyAssetName);
+        string stagingPath = Path.Combine(assetsPath, DigestKeyStagingName);
+        bool finalPresent = File.Exists(finalPath) && !Directory.Exists(finalPath);
+        bool stagingPresent = File.Exists(stagingPath) && !Directory.Exists(stagingPath);
+        if (finalPresent == stagingPresent)
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+
+        string source = stagingPresent ? stagingPath : finalPath;
+        PathGuard.RequireNoReparse(source);
+        ProtectedAcl.VerifyFile(source);
+        byte[] protectedValue = ReadBounded(source, ProtectedAssetMaximumBytes);
+        byte[]? plaintext = null;
+        try
+        {
+            plaintext = CurrentUserDpapi.Unprotect(protectedValue);
+            if (plaintext.Length != DigestKeyPlaintextBytes)
+            {
+                throw new ReceiptException(Reason.DpapiFailure);
+            }
+
+            if (stagingPresent)
+            {
+                AtomicFile.MoveNoReplaceWriteThrough(stagingPath, finalPath);
+                PathGuard.RequireNoReparse(finalPath);
+                ProtectedAcl.VerifyFile(finalPath);
+                if (AssetCrashPoint == AtomicAssetCrashPoint.AfterAtomicRename)
+                {
+                    AssetCrashPoint = AtomicAssetCrashPoint.None;
+                    throw new ReceiptException(
+                        Reason.StorageFailure,
+                        receiptStoreMutated: true);
+                }
+            }
+
+            return plaintext.ToArray();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(protectedValue);
+            if (plaintext is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+        }
+    }
+
+    private void CompleteJournalInitializationLocked(
+        string runPath,
+        StoredManifest manifest,
+        byte[] manifestBytes)
+    {
+        string keyPath = Path.Combine(runPath, KeyName);
+        byte[]? key = null;
+        byte[]? protectedKey = null;
+        try
+        {
+            if (File.Exists(keyPath) && !Directory.Exists(keyPath))
+            {
+                PathGuard.RequireNoReparse(keyPath);
+                ProtectedAcl.VerifyFile(keyPath);
+                protectedKey = ReadBounded(keyPath, ProtectedAssetMaximumBytes);
+                key = CurrentUserDpapi.Unprotect(protectedKey);
+                if (key.Length != 32)
+                {
+                    throw new ReceiptException(Reason.DpapiFailure);
+                }
+            }
+            else
+            {
+                if (Directory.Exists(keyPath))
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+
+                key = RandomNumberGenerator.GetBytes(32);
+                protectedKey = CurrentUserDpapi.Protect(key);
+                WriteImmutable(keyPath, protectedKey);
+            }
+
+            string markerPath = Path.Combine(runPath, RunMarkerName);
+            JsonElement marker = StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                ["schema"] = ContractConstants.RunMarkerSchema,
+                ["runId"] = manifest.RunId,
+            });
+            byte[] markerBytes = StrictJson.Canonicalize(marker);
+            try
+            {
+                WriteOrVerifyImmutable(markerPath, markerBytes, 512);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(markerBytes);
+            }
+
+            string manifestSha256 = StrictJson.Sha256Hex(manifestBytes);
+            string recordsPath = Path.Combine(runPath, RecordsName);
+            string[] records = Directory.GetFileSystemEntries(recordsPath);
+            if (records.Length == 0)
+            {
+                JsonElement initialPayload = StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["manifestSha256"] = manifestSha256,
+                    ["approvedPinSetSha256"] = manifest.ApprovedPinSetSha256,
+                    ["proofPlanSha256"] = manifest.ProofPlanSha256,
+                    ["preflightEvidenceSha256"] = manifest.PreflightEvidenceSha256,
+                    ["preflightEvidence"] = manifest.PreflightEvidence,
+                    ["baselineSha256"] = manifest.BaselineSha256,
+                    ["initialResidueSha256"] = manifest.InitialResidueSha256,
+                });
+                WriteRecord(
+                    runPath,
+                    key,
+                    manifestSha256,
+                    sequence: 0,
+                    previousSha256: null,
+                    "run-manifest",
+                    initialPayload);
+            }
+            else if (records.Length != 1 ||
+                     Path.GetFileName(records[0]) != RecordFileName(0) ||
+                     !File.Exists(records[0]))
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+        }
+        finally
+        {
+            if (key is not null)
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
+
+            if (protectedKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(protectedKey);
+            }
+        }
+    }
+
+    private static void WriteOrVerifyImmutable(string path, byte[] expected, int maximumBytes)
+    {
+        if (!File.Exists(path))
+        {
+            if (Directory.Exists(path))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            WriteImmutable(path, expected);
+            return;
+        }
+
+        if (Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        PathGuard.RequireNoReparse(path);
+        ProtectedAcl.VerifyFile(path);
+        byte[] existing = ReadBounded(path, maximumBytes);
+        try
+        {
+            if (!existing.AsSpan().SequenceEqual(expected))
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(existing);
+        }
+    }
+
+    private static byte[] ReadAsset(string runPath, string assetName, int maximumBytes)
+    {
+        string assetsPath = Path.Combine(runPath, AssetsName);
+        PathGuard.RequireNoReparse(assetsPath);
+        ProtectedAcl.VerifyDirectory(assetsPath);
+        string path = Path.Combine(assetsPath, assetName);
+        if (!File.Exists(path) || Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+
+        PathGuard.RequireNoReparse(path);
+        ProtectedAcl.VerifyFile(path);
+        return ReadBounded(path, maximumBytes);
+    }
+
+    private void DeleteAsset(string runPath, string assetName)
+    {
+        string assetsPath = Path.Combine(runPath, AssetsName);
+        PathGuard.RequireNoReparse(assetsPath);
+        ProtectedAcl.VerifyDirectory(assetsPath);
+        string path = Path.Combine(assetsPath, assetName);
+        if (!File.Exists(path) || Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+
+        PathGuard.RequireNoReparse(path);
+        ProtectedAcl.VerifyFile(path);
+        if (AssetCrashPoint == AtomicAssetCrashPoint.BeforeDelete)
+        {
+            AssetCrashPoint = AtomicAssetCrashPoint.None;
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+
+        if (File.Exists(path) || Directory.Exists(path))
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+
+        if (AssetCrashPoint == AtomicAssetCrashPoint.AfterDelete)
+        {
+            AssetCrashPoint = AtomicAssetCrashPoint.None;
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+    }
+
+    private static EndpointSelectorAsset ParseEndpointSelector(byte[] bytes, string expectedRunId)
+    {
+        try
+        {
+            using JsonDocument document = StrictJson.Parse(bytes);
+            byte[] canonical = StrictJson.Canonicalize(document.RootElement);
+            try
+            {
+                if (!bytes.AsSpan().SequenceEqual(canonical))
+                {
+                    throw new ReceiptException(Reason.JournalInvalid);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(canonical);
+            }
+
+            Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+                document.RootElement,
+                "schema",
+                "runId",
+                "deviceInstanceId",
+                "publishedInf");
+            if (StrictJson.RequireString(value["schema"], 64) != ContractConstants.EndpointSelectorSchema)
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+
+            EndpointSelectorAsset selector = new(
+                StrictJson.RequireString(value["runId"], 36),
+                StrictJson.RequireString(value["deviceInstanceId"], 256),
+                StrictJson.RequireString(value["publishedInf"], 32));
+            return ValidateEndpointSelector(selector, expectedRunId, Reason.JournalInvalid);
+        }
+        catch (ReceiptException exception) when (exception.Reason == Reason.InvalidRequest)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+    }
+
+    private static EndpointSelectorAsset ValidateEndpointSelector(
+        EndpointSelectorAsset selector,
+        string expectedRunId,
+        Reason invalidReason = Reason.InvalidRequest)
+    {
+        string expectedDevice = "ROOT\\FUKAMINVIRTUALAUDIOCABLE\\WVAC_" +
+            expectedRunId.Replace("-", string.Empty, StringComparison.Ordinal).ToUpperInvariant();
+        if (!ContractPatterns.IsUuidV4(selector.RunId) ||
+            selector.RunId != expectedRunId ||
+            selector.DeviceInstanceId != expectedDevice ||
+            !ContractPatterns.IsPublishedInf(selector.PublishedInf))
+        {
+            throw new ReceiptException(invalidReason);
+        }
+
+        return selector;
+    }
+
+    private sealed class PackageFileCustody : IDisposable
+    {
+        private readonly string _infPath;
+        private readonly string _sysPath;
+        private readonly string _catPath;
+        private FileStream? _inf;
+        private FileStream? _sys;
+        private FileStream? _cat;
+
+        internal PackageFileCustody(string infPath, string sysPath, string catPath)
+        {
+            _infPath = infPath;
+            _sysPath = sysPath;
+            _catPath = catPath;
+            try
+            {
+                _inf = OpenFixed(infPath);
+                _sys = OpenFixed(sysPath);
+                _cat = OpenFixed(catPath);
+                InfSha256 = HashHeld(_inf);
+                SysSha256 = HashHeld(_sys);
+                CatSha256 = HashHeld(_cat);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        internal string InfSha256 { get; } = string.Empty;
+
+        internal string SysSha256 { get; } = string.Empty;
+
+        internal string CatSha256 { get; } = string.Empty;
+
+        internal bool ConfirmCurrent()
+        {
+            try
+            {
+                return _inf is not null && _sys is not null && _cat is not null &&
+                    string.Equals(HashHeld(_inf), InfSha256, StringComparison.Ordinal) &&
+                    string.Equals(HashHeld(_sys), SysSha256, StringComparison.Ordinal) &&
+                    string.Equals(HashHeld(_cat), CatSha256, StringComparison.Ordinal);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal ProtectedSignedPackageLease Transfer(
+            FileStream rootLock,
+            FileStream runLock,
+            object authority,
+            string runPath)
+        {
+            FileStream inf = _inf ?? throw new ObjectDisposedException(nameof(PackageFileCustody));
+            FileStream sys = _sys ?? throw new ObjectDisposedException(nameof(PackageFileCustody));
+            FileStream cat = _cat ?? throw new ObjectDisposedException(nameof(PackageFileCustody));
+            ProtectedSignedPackageLease result = new(
+                _infPath,
+                _sysPath,
+                _catPath,
+                inf,
+                sys,
+                cat,
+                rootLock,
+                runLock,
+                authority,
+                runPath,
+                InfSha256,
+                SysSha256,
+                CatSha256);
+            _inf = null;
+            _sys = null;
+            _cat = null;
+            return result;
+        }
+
+        public void Dispose()
+        {
+            _inf?.Dispose();
+            _sys?.Dispose();
+            _cat?.Dispose();
+            _inf = null;
+            _sys = null;
+            _cat = null;
+        }
+
+        private static FileStream OpenFixed(string path)
+        {
+            PathGuard.RequireNoReparse(path);
+            ProtectedAcl.VerifyFile(path);
+            return new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 4096,
+                FileOptions.RandomAccess);
+        }
+
+        private static string HashHeld(FileStream stream)
+        {
+            long length = stream.Length;
+            if (length <= 0 || length > SignedPackageFileMaximumBytes)
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            stream.Position = 0;
+            byte[] digest = SHA256.HashData(stream);
+            try
+            {
+                if (stream.Position != length || stream.Length != length)
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                return Convert.ToHexString(digest).ToLowerInvariant();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(digest);
+                stream.Position = 0;
+            }
+        }
+    }
+
+    private static void ValidateSignedPackageLengths(
+        int infLength,
+        int sysLength,
+        int catLength)
+    {
+        if (new[] { infLength, sysLength, catLength }
+            .Any(length => length <= 0 || length > SignedPackageFileMaximumBytes))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+    }
+
+    private static void ValidatePinnedPackageHashes(
+        StoredManifest manifest,
+        byte[] inf,
+        byte[] sys,
+        byte[] cat)
+    {
+        if (StrictJson.Sha256Hex(inf) != manifest.PackageSha256["inf"] ||
+            StrictJson.Sha256Hex(sys) != manifest.PackageSha256["sys"] ||
+            StrictJson.Sha256Hex(cat) != manifest.PackageSha256["cat"])
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+    }
+
+    private static SignedPackageAsset InspectProtectedPackageCandidate(
+        string stagingPath,
+        byte[] canonicalInf)
+    {
+        byte[]? inf = null;
+        byte[]? sys = null;
+        byte[]? cat = null;
+        try
+        {
+            ValidatePackageDirectoryEntries(stagingPath, allowPartial: false);
+            inf = ReadBounded(
+                Path.Combine(stagingPath, PackageAssetFileNames[0]),
+                SignedPackageFileMaximumBytes);
+            sys = ReadBounded(
+                Path.Combine(stagingPath, PackageAssetFileNames[1]),
+                SignedPackageFileMaximumBytes);
+            cat = ReadBounded(
+                Path.Combine(stagingPath, PackageAssetFileNames[2]),
+                SignedPackageFileMaximumBytes);
+            ValidatePackageDirectoryEntries(stagingPath, allowPartial: false);
+            if (!inf.AsSpan().SequenceEqual(canonicalInf))
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            SignedPackageAsset result = new(inf, sys, cat);
+            inf = null;
+            sys = null;
+            cat = null;
+            return result;
+        }
+        catch (ReceiptException exception) when (exception.Reason != Reason.TransitionRejected)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        finally
+        {
+            if (inf is not null)
+            {
+                CryptographicOperations.ZeroMemory(inf);
+            }
+            if (sys is not null)
+            {
+                CryptographicOperations.ZeroMemory(sys);
+            }
+            if (cat is not null)
+            {
+                CryptographicOperations.ZeroMemory(cat);
+            }
+        }
+    }
+
+    private static PartialSignedPackageRealizationV2 ReadPartialPackageRealization(
+        string packagePath,
+        PartialSignedPackageStateV2 state)
+    {
+        string?[] hashes = new string?[PackageAssetFileNames.Length];
+        bool[] present = PackageAssetFileNames
+            .Select(name => File.Exists(Path.Combine(packagePath, name)))
+            .ToArray();
+
+        for (int index = 0; index < PackageAssetFileNames.Length; index++)
+        {
+            if (!present[index])
+            {
+                continue;
+            }
+            byte[] bytes = ReadBoundedAllowEmpty(
+                Path.Combine(packagePath, PackageAssetFileNames[index]),
+                SignedPackageFileMaximumBytes);
+            try
+            {
+                hashes[index] = StrictJson.Sha256Hex(bytes);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        }
+        ValidatePackageDirectoryEntries(
+            packagePath,
+            allowPartial: state != PartialSignedPackageStateV2.Present,
+            allowEmptyFiles: true);
+
+        return new PartialSignedPackageRealizationV2(
+            state,
+            hashes[0],
+            hashes[1],
+            hashes[2]);
+    }
+
+    private static void ValidateSignedPackageHashes(
+        JournalState state,
+        byte[] inf,
+        byte[] sys,
+        byte[] cat)
+    {
+        MutationSelectorFacts facts = state.ReadMutationSelectorFacts(
+            "create-signed-assets");
+        if (facts.PartialRealization ||
+            facts.SignedInfSha256 is null ||
+            facts.SignedSysSha256 is null ||
+            facts.SignedCatSha256 is null)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        if (StrictJson.Sha256Hex(inf) != facts.SignedInfSha256 ||
+            StrictJson.Sha256Hex(sys) != facts.SignedSysSha256 ||
+            StrictJson.Sha256Hex(cat) != facts.SignedCatSha256)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+    }
+
+    private static SignedPackageAsset ReadSignedPackageDirectory(
+        string packagePath,
+        JournalState state,
+        Reason invalidReason)
+    {
+        byte[]? inf = null;
+        byte[]? sys = null;
+        byte[]? cat = null;
+        try
+        {
+            ValidatePackageDirectoryEntries(packagePath, allowPartial: false);
+            inf = ReadBounded(
+                Path.Combine(packagePath, PackageAssetFileNames[0]),
+                SignedPackageFileMaximumBytes);
+            sys = ReadBounded(
+                Path.Combine(packagePath, PackageAssetFileNames[1]),
+                SignedPackageFileMaximumBytes);
+            cat = ReadBounded(
+                Path.Combine(packagePath, PackageAssetFileNames[2]),
+                SignedPackageFileMaximumBytes);
+            ValidateSignedPackageHashes(state, inf, sys, cat);
+            SignedPackageAsset result = new(inf, sys, cat);
+            inf = null;
+            sys = null;
+            cat = null;
+            return result;
+        }
+        catch (ReceiptException)
+        {
+            throw new ReceiptException(invalidReason);
+        }
+        finally
+        {
+            if (inf is not null)
+            {
+                CryptographicOperations.ZeroMemory(inf);
+            }
+            if (sys is not null)
+            {
+                CryptographicOperations.ZeroMemory(sys);
+            }
+            if (cat is not null)
+            {
+                CryptographicOperations.ZeroMemory(cat);
+            }
+        }
+    }
+
+    private static void ValidatePartialSignedPackageDirectory(
+        string packagePath,
+        MutationSelectorFacts facts,
+        bool allowDeletedSubset,
+        bool allowFullSelectorStagingSubset)
+    {
+        ValidatePackageDirectoryEntries(
+            packagePath,
+            allowPartial: true,
+            allowEmptyFiles: facts.PartialRealization);
+        string?[] expectedHashes =
+        [
+            facts.SignedInfSha256,
+            facts.SignedSysSha256,
+            facts.SignedCatSha256,
+        ];
+        HashSet<string> expectedNames = PackageAssetFileNames
+            .Where((_, index) => expectedHashes[index] is not null)
+            .ToHashSet(StringComparer.Ordinal);
+        HashSet<string> actualNames = Directory.GetFileSystemEntries(packagePath)
+            .Select(static entry => Path.GetFileName(entry)!)
+            .ToHashSet(StringComparer.Ordinal);
+        bool exactSet = actualNames.SetEquals(expectedNames);
+        bool subset = actualNames.IsSubsetOf(expectedNames);
+        if ((!allowDeletedSubset && !allowFullSelectorStagingSubset && !exactSet) ||
+            ((allowDeletedSubset || allowFullSelectorStagingSubset) && !subset) ||
+            (!facts.PartialRealization && expectedNames.Count != PackageAssetFileNames.Length) ||
+            (facts.PartialRealization && facts.SignedAssetState == "absent" &&
+             expectedNames.Count != 0))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        for (int index = 0; index < PackageAssetFileNames.Length; index++)
+        {
+            string path = Path.Combine(packagePath, PackageAssetFileNames[index]);
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+            byte[] bytes = facts.PartialRealization
+                ? ReadBoundedAllowEmpty(path, SignedPackageFileMaximumBytes)
+                : ReadBounded(path, SignedPackageFileMaximumBytes);
+            try
+            {
+                if (expectedHashes[index] is null ||
+                    StrictJson.Sha256Hex(bytes) != expectedHashes[index])
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        }
+    }
+
+    private static void ValidatePackageDirectoryEntries(
+        string path,
+        bool allowPartial,
+        bool allowEmptyFiles = false)
+    {
+        if (!Directory.Exists(path) || File.Exists(path))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        PathGuard.RequireNoReparse(path);
+        ProtectedAcl.VerifyDirectory(path);
+        string[] entries = Directory.GetFileSystemEntries(path);
+        if ((!allowPartial && entries.Length != PackageAssetFileNames.Length) ||
+            (allowPartial && entries.Length > PackageAssetFileNames.Length) ||
+            entries.Any(entry =>
+                !File.Exists(entry) ||
+                !PackageAssetFileNames.Contains(Path.GetFileName(entry), StringComparer.Ordinal)))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        foreach (string entry in entries)
+        {
+            PathGuard.RequireNoReparse(entry);
+            ProtectedAcl.VerifyFile(entry);
+            FileInfo info = new(entry);
+            if ((!allowEmptyFiles && info.Length <= 0) ||
+                info.Length > SignedPackageFileMaximumBytes)
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+        }
+    }
+
+    private static void ValidateOwnedPackageDirectoryForRollback(string path) =>
+        ValidatePackageDirectoryEntries(
+            path,
+            allowPartial: true,
+            allowEmptyFiles: true);
+
+    private void DeleteResumablePackageDirectory(string path)
+    {
+        ValidateOwnedPackageDirectoryForRollback(path);
+        bool deletedOne = false;
+        foreach (string name in PackageAssetFileNames)
+        {
+            string file = Path.Combine(path, name);
+            if (!File.Exists(file))
+            {
+                if (Directory.Exists(file))
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                continue;
+            }
+            File.Delete(file);
+            if (File.Exists(file) || Directory.Exists(file))
+            {
+                throw new ReceiptException(Reason.StorageFailure);
+            }
+            if (!deletedOne && PackageCrashPoint == AtomicPackageCrashPoint.AfterFirstDelete)
+            {
+                PackageCrashPoint = AtomicPackageCrashPoint.None;
+                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            }
+            deletedOne = true;
+        }
+        Directory.Delete(path, recursive: false);
+        if (Directory.Exists(path) || File.Exists(path))
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+    }
+
+    private static void MatchEndpointSelectorToJournalWhenPresent(
+        JournalState state,
+        EndpointSelectorAsset selector)
+    {
+        if (!state.TryReadExactMutationSelector("install-driver-package", out JsonElement exact))
+        {
+            return;
+        }
+
+        Dictionary<string, JsonElement> outer = StrictJson.RequireObject(
+            exact,
+            "schema",
+            "runId",
+            "manifestSha256",
+            "forwardId",
+            "inverseId",
+            "targetScopeSha256",
+            "sourceAndPackageBindingSha256",
+            "selectorType",
+            "selectorData");
+        Dictionary<string, JsonElement> data = StrictJson.RequireObject(
+            outer["selectorData"],
+            "deviceInstanceId",
+            "publishedInf",
+            "provider",
+            "originalInf",
+            "installedInfSha256");
+        if (StrictJson.RequireString(data["deviceInstanceId"], 256) != selector.DeviceInstanceId ||
+            StrictJson.RequireString(data["publishedInf"], 32) != selector.PublishedInf)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
         }
     }
 
@@ -363,7 +3455,9 @@ internal sealed class ReceiptStore
     {
         ValidateRunLayout(runPath);
         byte[] markerBytes = ReadBounded(Path.Combine(runPath, RunMarkerName), 512);
-        byte[] manifestBytes = ReadBounded(Path.Combine(runPath, ManifestName), 32 * 1024);
+        byte[] manifestBytes = ReadBounded(
+            Path.Combine(runPath, ManifestName),
+            ContractConstants.InitializeMaximumBytes);
         byte[] protectedKey = ReadBounded(Path.Combine(runPath, KeyName), 16 * 1024);
         byte[]? key = null;
         try
@@ -860,12 +3954,35 @@ internal sealed class ReceiptStore
             ProtectedAcl.CurrentOwnerSidSha256(),
             input.PackageSha256,
             input.ToolPins,
+            input.ApprovedPinSetSha256,
             input.TargetScopeSha256,
+            input.ProofPlanSha256,
+            input.PreflightEvidenceSha256,
+            input.PreflightEvidence.Clone(),
+            input.SecurityBaseline.Clone(),
+            input.AudioBaseline.Clone(),
+            input.InitialResidue.Clone(),
             input.BaselineSha256,
             input.InitialResidueSha256,
             input.TrialMatrixSha256,
             ContractConstants.MutationPairs.Select(static pair =>
                 new RollbackPair(pair.Forward, pair.Inverse)).ToArray());
+    }
+
+    private void ValidateManifestSizeBeforeRunCreation(ManifestInput input)
+    {
+        byte[] bytes = StrictJson.Canonicalize(StrictJson.ToElement(BuildManifest(input)));
+        try
+        {
+            if (bytes.Length <= 0 || bytes.Length > ContractConstants.InitializeMaximumBytes)
+            {
+                throw new ReceiptException(Reason.InvalidRequest);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 
     private void EnsureRootForInitialize()
@@ -875,6 +3992,22 @@ internal sealed class ReceiptStore
         if (manualParent is null)
         {
             throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        string cleanupTombstone = RootCleanupTombstonePath();
+        string incompleteInitializationTombstone = IncompleteInitializationTombstonePath();
+        string finalEvidenceMarker = FinalEvidenceMarkerPath();
+        if (File.Exists(cleanupTombstone) || Directory.Exists(cleanupTombstone) ||
+            File.Exists(incompleteInitializationTombstone) ||
+            Directory.Exists(incompleteInitializationTombstone) ||
+            File.Exists(finalEvidenceMarker) || Directory.Exists(finalEvidenceMarker))
+        {
+            throw new ReceiptException(Reason.RunAlreadyExists);
+        }
+        string finalEvidenceTemp = finalEvidenceMarker + ".tmp";
+        if (File.Exists(finalEvidenceTemp) || Directory.Exists(finalEvidenceTemp))
+        {
+            throw new ReceiptException(Reason.RunAlreadyExists);
         }
 
         PathGuard.RequireNoReparseComponents(manualParent);
@@ -1018,6 +4151,152 @@ internal sealed class ReceiptStore
         ValidateAssetsLayout(Path.Combine(runPath, AssetsName));
     }
 
+    private static void ValidateIncompleteInitializationLayout(
+        string runPath,
+        byte[]? expectedManifestBytes,
+        bool requireRecoverableDigestKey,
+        bool rejectAuthenticatedRecord,
+        bool allowCleanupProgress)
+    {
+        PathGuard.RequireNoReparseComponents(runPath);
+        ProtectedAcl.VerifyDirectory(runPath);
+        string[] allowed =
+            [RunLockName, RunMarkerName, ManifestName, KeyName, RecordsName, AssetsName];
+        string[] entries = Directory.GetFileSystemEntries(runPath);
+        if (entries.Any(entry =>
+                !allowed.Contains(Path.GetFileName(entry), StringComparer.Ordinal)))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        string runLock = Path.Combine(runPath, RunLockName);
+        string manifestPath = Path.Combine(runPath, ManifestName);
+        string keyPath = Path.Combine(runPath, KeyName);
+        string markerPath = Path.Combine(runPath, RunMarkerName);
+        string recordsPath = Path.Combine(runPath, RecordsName);
+        string assetsPath = Path.Combine(runPath, AssetsName);
+        if (!allowCleanupProgress &&
+            (!File.Exists(runLock) || !Directory.Exists(recordsPath) ||
+             !Directory.Exists(assetsPath)))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        foreach (string file in new[] { runLock, manifestPath, keyPath, markerPath })
+        {
+            if (Directory.Exists(file))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            if (File.Exists(file))
+            {
+                PathGuard.RequireNoReparse(file);
+                ProtectedAcl.VerifyFile(file);
+            }
+        }
+
+        if (expectedManifestBytes is not null)
+        {
+            if (!File.Exists(manifestPath))
+            {
+                throw new ReceiptException(Reason.JournalInvalid);
+            }
+            byte[] actualManifest = ReadBounded(
+                manifestPath,
+                ContractConstants.InitializeMaximumBytes);
+            try
+            {
+                if (!actualManifest.AsSpan().SequenceEqual(expectedManifestBytes))
+                {
+                    throw new ReceiptException(Reason.JournalInvalid);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(actualManifest);
+            }
+        }
+
+        bool keyPresent = File.Exists(keyPath);
+        bool markerPresent = File.Exists(markerPath);
+        if (markerPresent && !keyPresent)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+
+        int recordCount = 0;
+        if (Directory.Exists(recordsPath))
+        {
+            PathGuard.RequireNoReparse(recordsPath);
+            ProtectedAcl.VerifyDirectory(recordsPath);
+            string[] records = Directory.GetFileSystemEntries(recordsPath);
+            if (records.Length > 1 || records.Any(Directory.Exists))
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            if (records.Length == 1)
+            {
+                string record = records[0];
+                string name = Path.GetFileName(record);
+                if (name != RecordFileName(0) || rejectAuthenticatedRecord)
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                PathGuard.RequireNoReparse(record);
+                ProtectedAcl.VerifyFile(record);
+                byte[] recordBytes = ReadBounded(record, ContractConstants.RecordMaximumBytes);
+                CryptographicOperations.ZeroMemory(recordBytes);
+                recordCount = 1;
+            }
+        }
+        else if (File.Exists(recordsPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        if (recordCount != 0 && (!markerPresent || !keyPresent || !File.Exists(manifestPath)))
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+
+        int digestCount = 0;
+        if (Directory.Exists(assetsPath))
+        {
+            PathGuard.RequireNoReparse(assetsPath);
+            ProtectedAcl.VerifyDirectory(assetsPath);
+            string[] assets = Directory.GetFileSystemEntries(assetsPath);
+            if (assets.Length > 1)
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+            foreach (string asset in assets)
+            {
+                string name = Path.GetFileName(asset);
+                if (name is not (DigestKeyAssetName or DigestKeyStagingName) ||
+                    !File.Exists(asset) || Directory.Exists(asset))
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                PathGuard.RequireNoReparse(asset);
+                ProtectedAcl.VerifyFile(asset);
+                FileInfo info = new(asset);
+                if (info.Length <= 0 || info.Length > ProtectedAssetMaximumBytes)
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                digestCount++;
+            }
+        }
+        else if (File.Exists(assetsPath))
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        if (requireRecoverableDigestKey && digestCount != 1)
+        {
+            throw new ReceiptException(Reason.StorageFailure);
+        }
+    }
+
     private static void ValidateAssetsLayout(string assetsPath)
     {
         if (!Directory.Exists(assetsPath))
@@ -1028,16 +4307,17 @@ internal sealed class ReceiptStore
         PathGuard.RequireNoReparse(assetsPath);
         ProtectedAcl.VerifyDirectory(assetsPath);
         string[] entries = Directory.GetFileSystemEntries(assetsPath);
-        if (entries.Length > 3)
+        if (entries.Length > 5)
         {
             throw new ReceiptException(Reason.UnsafeStorage);
         }
 
+        int packageDirectoryCount = 0;
         foreach (string entry in entries)
         {
             string name = Path.GetFileName(entry);
             PathGuard.RequireNoReparse(entry);
-            if (name is DigestKeyAssetName or SelectorAssetName)
+            if (name is DigestKeyAssetName or DigestKeyStagingName or SelectorAssetName)
             {
                 if (!File.Exists(entry))
                 {
@@ -1048,32 +4328,26 @@ internal sealed class ReceiptStore
                 continue;
             }
 
-            if (name == PackageAssetName && Directory.Exists(entry))
+            if ((name is PackageAssetName or PackageStagingName or PackageDeleteTombstoneName) &&
+                Directory.Exists(entry))
             {
-                ProtectedAcl.VerifyDirectory(entry);
-                string[] packageEntries = Directory.GetFileSystemEntries(entry);
-                if (packageEntries.Length != PackageAssetFileNames.Length ||
-                    !packageEntries.Select(Path.GetFileName).Order(StringComparer.Ordinal).SequenceEqual(
-                        PackageAssetFileNames.Order(StringComparer.Ordinal),
-                        StringComparer.Ordinal))
-                {
-                    throw new ReceiptException(Reason.UnsafeStorage);
-                }
-
-                foreach (string packageFile in packageEntries)
-                {
-                    if (!File.Exists(packageFile))
-                    {
-                        throw new ReceiptException(Reason.UnsafeStorage);
-                    }
-
-                    PathGuard.RequireNoReparse(packageFile);
-                    ProtectedAcl.VerifyFile(packageFile);
-                }
-
+                packageDirectoryCount++;
+                ValidatePackageDirectoryEntries(
+                    entry,
+                    allowPartial: true,
+                    allowEmptyFiles: true);
                 continue;
             }
 
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        if (packageDirectoryCount > 1)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+        if (File.Exists(Path.Combine(assetsPath, DigestKeyAssetName)) &&
+            File.Exists(Path.Combine(assetsPath, DigestKeyStagingName)))
+        {
             throw new ReceiptException(Reason.UnsafeStorage);
         }
     }
@@ -1214,6 +4488,31 @@ internal sealed class ReceiptStore
         return bytes;
     }
 
+    private static byte[] ReadBoundedAllowEmpty(string path, int maximumBytes)
+    {
+        FileInfo info = new(path);
+        if (!info.Exists || info.Length > maximumBytes)
+        {
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+
+        using FileStream stream = new(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 4096,
+            FileOptions.SequentialScan);
+        byte[] bytes = new byte[checked((int)info.Length)];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1)
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            throw new ReceiptException(Reason.JournalInvalid);
+        }
+        return bytes;
+    }
+
     private static string ParseMarker(byte[] bytes)
     {
         try
@@ -1290,7 +4589,14 @@ internal static class StoredCodecs
             "ownerSidSha256",
             "packageSha256",
             "toolPins",
+            "approvedPinSetSha256",
             "targetScopeSha256",
+            "proofPlanSha256",
+            "preflightEvidenceSha256",
+            "preflightEvidence",
+            "securityBaseline",
+            "audioBaseline",
+            "initialResidue",
             "baselineSha256",
             "initialResidueSha256",
             "trialMatrixSha256",
@@ -1299,19 +4605,25 @@ internal static class StoredCodecs
         {
             ["schema"] = StrictJson.RequireString(root["schema"], 64),
             ["runId"] = StrictJson.RequireString(root["runId"], 36),
-            ["sourceCommit"] = StrictJson.RequireString(root["sourceCommit"], 40),
-            ["sourceTree"] = StrictJson.RequireString(root["sourceTree"], 40),
-            ["sourceClean"] = StrictJson.RequireBoolean(root["sourceClean"]),
-            ["packageSha256"] = root["packageSha256"],
-            ["toolPins"] = root["toolPins"],
-            ["targetScopeSha256"] = StrictJson.RequireString(root["targetScopeSha256"], 64),
-            ["baselineSha256"] = StrictJson.RequireString(root["baselineSha256"], 64),
-            ["initialResidueSha256"] = StrictJson.RequireString(root["initialResidueSha256"], 64),
-            ["trialMatrixSha256"] = StrictJson.RequireString(root["trialMatrixSha256"], 64),
+            ["approvedPinSetSha256"] = StrictJson.RequireString(root["approvedPinSetSha256"], 64),
+            ["proofPlanSha256"] = StrictJson.RequireString(root["proofPlanSha256"], 64),
+            ["preflightEvidence"] = root["preflightEvidence"],
         }));
         string ownerSid = ManifestInput.RequireSha256(root["ownerSidSha256"]);
         string matrix = ManifestInput.RequireSha256(root["trialMatrixSha256"]);
-        if (matrix != TrialMatrix.CanonicalSha256 || root["rollbackPlan"].ValueKind != JsonValueKind.Array ||
+        if (!StrictJson.RequireBoolean(root["sourceClean"]) ||
+            StrictJson.RequireString(root["sourceCommit"], 40) != input.SourceCommit ||
+            StrictJson.RequireString(root["sourceTree"], 40) != input.SourceTree ||
+            ManifestInput.RequireSha256(root["approvedPinSetSha256"]) != input.ApprovedPinSetSha256 ||
+            ManifestInput.RequireSha256(root["targetScopeSha256"]) != input.TargetScopeSha256 ||
+            ManifestInput.RequireSha256(root["proofPlanSha256"]) != input.ProofPlanSha256 ||
+            ManifestInput.RequireSha256(root["preflightEvidenceSha256"]) != input.PreflightEvidenceSha256 ||
+            ManifestInput.RequireSha256(root["baselineSha256"]) != input.BaselineSha256 ||
+            ManifestInput.RequireSha256(root["initialResidueSha256"]) != input.InitialResidueSha256 ||
+            !CanonicalEquals(root["securityBaseline"], input.SecurityBaseline) ||
+            !CanonicalEquals(root["audioBaseline"], input.AudioBaseline) ||
+            !CanonicalEquals(root["initialResidue"], input.InitialResidue) ||
+            matrix != TrialMatrix.CanonicalSha256 || root["rollbackPlan"].ValueKind != JsonValueKind.Array ||
             root["rollbackPlan"].GetArrayLength() != ContractConstants.MutationPairs.Length)
         {
             throw new ReceiptException(Reason.JournalInvalid);
@@ -1342,11 +4654,34 @@ internal static class StoredCodecs
             ownerSid,
             input.PackageSha256,
             input.ToolPins,
+            input.ApprovedPinSetSha256,
             input.TargetScopeSha256,
+            input.ProofPlanSha256,
+            input.PreflightEvidenceSha256,
+            input.PreflightEvidence.Clone(),
+            input.SecurityBaseline.Clone(),
+            input.AudioBaseline.Clone(),
+            input.InitialResidue.Clone(),
             input.BaselineSha256,
             input.InitialResidueSha256,
             matrix,
             rollback);
+    }
+
+    private static bool CanonicalEquals(JsonElement first, JsonElement second)
+    {
+        byte[] firstBytes = StrictJson.Canonicalize(first);
+        byte[] secondBytes = StrictJson.Canonicalize(second);
+        try
+        {
+            return firstBytes.Length == secondBytes.Length &&
+                   CryptographicOperations.FixedTimeEquals(firstBytes, secondBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(firstBytes);
+            CryptographicOperations.ZeroMemory(secondBytes);
+        }
     }
 
     internal static StoredRecord ParseRecord(byte[] bytes)

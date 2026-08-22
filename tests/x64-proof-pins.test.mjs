@@ -13,6 +13,7 @@ import {
   X64_PROOF_FIXED_PACKAGE_SHA256,
   X64_PROOF_PIN_CAPTURE_SCHEMA,
   X64_PROOF_PIN_COMPONENT_IDS,
+  X64_PROOF_TOOL_PIN_NAMES,
   X64_VERIFIED_PIN_SET_SCHEMA,
 } from "../src/reference/x64-proof-pins.mjs";
 
@@ -37,6 +38,42 @@ function components(ids, character = "a") {
     id,
     sha256: digest(((Number.parseInt(character, 16) + index) % 16).toString(16)),
   }));
+}
+
+function loaderSearchComponents() {
+  const roots = [
+    "output/live-audio",
+    "output/protected-receipts",
+    "output/proof-operator",
+    "dotnet/runtime-parent",
+    "dotnet/hostfxr-parent",
+    "dotnet/runtime",
+    "dotnet/hostfxr",
+    "app/node",
+    "app/windows-powershell",
+    "app/csc",
+    "app/devgen",
+    "app/inf2cat",
+    "app/signtool",
+    "app/git",
+    "app/git-remote-https",
+    "app/gh",
+    "cwd/wvac",
+    "cwd/observer",
+  ];
+  const ids = roots.map((root) => `loader/${root}/membership`);
+  ids.push(...roots.filter((root) => root.startsWith("app/"))
+    .map((root) => `loader/${root}/file/0000`));
+  return components(ids, "d");
+}
+
+function powershellStringArray(variableName) {
+  const assignment = collectorSource.match(new RegExp(
+    `\\$${variableName}\\s*=\\s*@\\(([\\s\\S]*?)\\r?\\n\\s*\\)`,
+    "u",
+  ));
+  assert.ok(assignment, `PowerShell array ${variableName} must exist`);
+  return [...assignment[1].matchAll(/'([^']+)'/gu)].map((match) => match[1]);
 }
 
 function repository(head, tree) {
@@ -70,6 +107,7 @@ function rawCapture() {
         X64_PROOF_PIN_COMPONENT_IDS.protectedReceipts,
         "4",
       ),
+      loaderSearch: loaderSearchComponents(),
     },
     runtimes: {
       node: {
@@ -150,6 +188,111 @@ test("fixed closure policy rejects missing, extra, and duplicate components", ()
   assert.throws(
     () => createVerifiedX64ProofPinSet(duplicate),
     /duplicate component id/u,
+  );
+});
+
+test("the exact eight logical pins retain names while protectedReceipts binds two roots", () => {
+  assert.deepEqual(X64_PROOF_TOOL_PIN_NAMES, [
+    "readiness",
+    "observer",
+    "liveHarness",
+    "protectedReceipts",
+    "devgen",
+    "inf2cat",
+    "signtool",
+    "pnputil",
+  ]);
+
+  const helperId = "output/protected-receipts/Wvac.ProtectedReceipts.dll";
+  const operatorId = "output/proof-operator/Wvac.ProofOperator.dll";
+  const baseline = createVerifiedX64ProofPinSet(rawCapture());
+
+  for (const id of [helperId, operatorId]) {
+    const missing = rawCapture();
+    missing.closures.protectedReceipts = missing.closures.protectedReceipts.filter(
+      (component) => component.id !== id,
+    );
+    assert.throws(
+      () => createVerifiedX64ProofPinSet(missing),
+      /fixed component policy/u,
+    );
+  }
+
+  const extra = rawCapture();
+  extra.closures.protectedReceipts.push({
+    id: "output/proof-operator/unreviewed.dll",
+    sha256: digest("d"),
+  });
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(extra),
+    /fixed component policy/u,
+  );
+
+  const duplicate = rawCapture();
+  duplicate.closures.protectedReceipts.push({
+    id: operatorId.toUpperCase(),
+    sha256: digest("e"),
+  });
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(duplicate),
+    /duplicate component id/u,
+  );
+
+  for (const id of [helperId, operatorId]) {
+    const drift = rawCapture();
+    drift.closures.protectedReceipts.find((component) => component.id === id).sha256 =
+      digest("f");
+    const repinned = createVerifiedX64ProofPinSet(drift);
+    assert.notEqual(repinned.toolPins.protectedReceipts, baseline.toolPins.protectedReceipts);
+    assert.notEqual(repinned.pinSetSha256, baseline.pinSetSha256);
+    assert.equal(repinned.toolPins.liveHarness, baseline.toolPins.liveHarness);
+  }
+});
+
+test("the loader namespace closure is exact and transitively bound by readiness", () => {
+  const baseline = createVerifiedX64ProofPinSet(rawCapture());
+
+  const missingRoot = rawCapture();
+  missingRoot.closures.loaderSearch = missingRoot.closures.loaderSearch.filter(
+    (component) => component.id !== "loader/cwd/wvac/membership",
+  );
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(missingRoot),
+    /incomplete root membership/u,
+  );
+
+  const missingApplicationFile = rawCapture();
+  missingApplicationFile.closures.loaderSearch =
+    missingApplicationFile.closures.loaderSearch.filter(
+      (component) => component.id !== "loader/app/signtool/file/0000",
+    );
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(missingApplicationFile),
+    /omits an application executable/u,
+  );
+
+  const unknownRoot = rawCapture();
+  unknownRoot.closures.loaderSearch.push({
+    id: "loader/app/unreviewed/file/0000",
+    sha256: digest("e"),
+  });
+  assert.throws(
+    () => createVerifiedX64ProofPinSet(unknownRoot),
+    /unknown component/u,
+  );
+
+  const membershipDrift = rawCapture();
+  membershipDrift.closures.loaderSearch.find(
+    (component) => component.id === "loader/output/proof-operator/membership",
+  ).sha256 = digest("f");
+  const repinned = createVerifiedX64ProofPinSet(membershipDrift);
+  assert.notEqual(repinned.toolPins.readiness, baseline.toolPins.readiness);
+  assert.notEqual(repinned.pinSetSha256, baseline.pinSetSha256);
+  assert.equal(repinned.toolPins.observer, baseline.toolPins.observer);
+  assert.equal(repinned.toolPins.liveHarness, baseline.toolPins.liveHarness);
+  assert.equal(
+    repinned.toolPins.protectedReceipts,
+    baseline.toolPins.protectedReceipts,
   );
 });
 
@@ -268,6 +411,13 @@ test("collector and verifier source fix the reviewed closures and expose no muta
   assert.ok(verifierInputWriteIndex > bomlessInputIndex);
   assert.ok(inputEncodingRestoreIndex > verifierInputWriteIndex);
   assert.match(collectorSource, /Invoke-VerifiedPinCanonicalizer/u);
+  assert.match(collectorSource, /WVAC_LOADER_DIRECTORY_MEMBERSHIP_V1/u);
+  assert.match(collectorSource, /Get-LoaderRootClosure/u);
+  assert.match(collectorSource, /loaderSearch = @\(\$loaderSearchComponents\)/u);
+  assert.doesNotMatch(
+    collectorSource,
+    /Get-LoaderRootClosure[^\r\n]*\[Environment\]::SystemDirectory/u,
+  );
   assert.match(collectorSource, /ExpectedPinSetSha256/u);
   assert.match(collectorSource, /Repository state changed during pin capture\./u);
   assert.equal(
@@ -276,11 +426,18 @@ test("collector and verifier source fix the reviewed closures and expose no muta
   );
   assert.match(collectorSource, /Wvac\.LiveAudio\.pdb/u);
   assert.match(collectorSource, /Wvac\.ProtectedReceipts\.pdb/u);
+  assert.match(collectorSource, /Wvac\.ProofOperator\.pdb/u);
   assert.match(collectorSource, /-cne 'Wvac\.LiveAudio\.pdb'/u);
   assert.match(collectorSource, /-cne 'Wvac\.ProtectedReceipts\.pdb'/u);
+  assert.match(collectorSource, /-cne 'Wvac\.ProofOperator\.pdb'/u);
+  assert.match(collectorSource, /tests\\live\\Wvac\.ProofOperator\\bin\\Release/u);
+  assert.match(
+    collectorSource,
+    /\$ComponentIdPrefix \+ '\/' \+ \$name/u,
+  );
   for (const ids of Object.values(X64_PROOF_PIN_COMPONENT_IDS)) {
     for (const id of ids) {
-      const collectorLiteral = id.startsWith("output/") ? id.slice("output/".length) : id;
+      const collectorLiteral = id.startsWith("output/") ? id.split("/").at(-1) : id;
       assert.ok(collectorSource.includes(`'${collectorLiteral}'`));
     }
   }
@@ -303,6 +460,77 @@ test("collector and verifier source fix the reviewed closures and expose no muta
   assert.match(verifierSource, /process\.execPath/u);
   assert.match(verifierSource, /--expected-pin-set-sha256/u);
   assert.doesNotMatch(verifierSource, /node:child_process|spawn|execFile|writeFile/iu);
+});
+
+test("collector and verifier have the same exact two-root protected output policy", () => {
+  const protectedReceiptsAllowedNames = [
+    "Microsoft.Windows.SDK.NET.dll",
+    "WinRT.Runtime.dll",
+    "Wvac.ProtectedReceipts.deps.json",
+    "Wvac.ProtectedReceipts.dll",
+    "Wvac.ProtectedReceipts.exe",
+    "Wvac.ProtectedReceipts.pdb",
+    "Wvac.ProtectedReceipts.runtimeconfig.json",
+  ];
+  const proofOperatorAllowedNames = [
+    "Microsoft.Windows.SDK.NET.dll",
+    "WinRT.Runtime.dll",
+    "Wvac.ProofOperator.deps.json",
+    "Wvac.ProofOperator.dll",
+    "Wvac.ProofOperator.exe",
+    "Wvac.ProofOperator.pdb",
+    "Wvac.ProofOperator.runtimeconfig.json",
+    "Wvac.ProtectedReceipts.deps.json",
+    "Wvac.ProtectedReceipts.dll",
+    "Wvac.ProtectedReceipts.exe",
+    "Wvac.ProtectedReceipts.pdb",
+    "Wvac.ProtectedReceipts.runtimeconfig.json",
+  ];
+  assert.deepEqual(
+    powershellStringArray("protectedReceiptsAllowedNames"),
+    protectedReceiptsAllowedNames,
+  );
+  assert.deepEqual(
+    powershellStringArray("proofOperatorAllowedNames"),
+    proofOperatorAllowedNames,
+  );
+  assert.match(
+    collectorSource,
+    /Get-FixedOutputClosure -Root \$receiptsOutputRoot -AllowedNames \$protectedReceiptsAllowedNames -RuntimeNames \$protectedReceiptsRuntimeNames -ComponentIdPrefix 'output\/protected-receipts'/u,
+  );
+  assert.match(
+    collectorSource,
+    /Get-FixedOutputClosure -Root \$operatorOutputRoot -AllowedNames \$proofOperatorAllowedNames -RuntimeNames \$proofOperatorRuntimeNames -ComponentIdPrefix 'output\/proof-operator'/u,
+  );
+  assert.match(
+    collectorSource,
+    /\$protectedReceiptsRuntimeNames = @\(\$protectedReceiptsAllowedNames \| Where-Object \{ \$_ -cne 'Wvac\.ProtectedReceipts\.pdb' \}\)/u,
+  );
+  assert.match(
+    collectorSource,
+    /\$proofOperatorRuntimeNames = @\(\$proofOperatorAllowedNames \| Where-Object \{\s*\$_ -cne 'Wvac\.ProofOperator\.pdb' -and \$_ -cne 'Wvac\.ProtectedReceipts\.pdb'\s*\}\)/u,
+  );
+
+  const collectorDigestIds = [
+    ...protectedReceiptsAllowedNames
+      .filter((name) => !name.endsWith(".pdb"))
+      .map((name) => `output/protected-receipts/${name}`),
+    ...proofOperatorAllowedNames
+      .filter((name) => !name.endsWith(".pdb"))
+      .map((name) => `output/proof-operator/${name}`),
+  ].sort();
+  assert.deepEqual(
+    collectorDigestIds,
+    [...X64_PROOF_PIN_COMPONENT_IDS.protectedReceipts].sort(),
+  );
+  assert.equal(
+    collectorDigestIds.filter((id) => id.startsWith("output/proof-operator/")).length,
+    proofOperatorAllowedNames.filter((name) => !name.endsWith(".pdb")).length,
+  );
+  assert.ok(proofOperatorAllowedNames.includes("Wvac.ProtectedReceipts.dll"));
+  assert.ok(proofOperatorAllowedNames.includes("Wvac.ProtectedReceipts.deps.json"));
+  assert.ok(proofOperatorAllowedNames.includes("Wvac.ProtectedReceipts.exe"));
+  assert.ok(proofOperatorAllowedNames.includes("Wvac.ProtectedReceipts.runtimeconfig.json"));
 });
 
 test("Windows PowerShell sends verifier JSON without a BOM and restores its input encoding", {

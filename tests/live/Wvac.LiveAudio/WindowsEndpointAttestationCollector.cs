@@ -213,6 +213,7 @@ internal sealed class AttestedEndpointLease : IDisposable
 internal static class WindowsEndpointAttestationCollector
 {
     private const uint CrSuccess = 0;
+    private const uint CrNoSuchDeviceNode = 0x0000000d;
     private const uint CrBufferSmall = 0x0000001a;
     private const int MaximumPropertyBytes = 64 * 1024;
     private const uint DevPropTypeGuid = 0x0000000d;
@@ -446,9 +447,9 @@ internal static class WindowsEndpointAttestationCollector
     {
         root = default!;
         var locateResult = CM_Locate_DevNodeW(out var devInst, selector.DeviceInstanceId, 0);
-        if (locateResult != CrSuccess)
+        failure = ClassifyLocateResult(locateResult);
+        if (failure != AttestationFailureReason.None)
         {
-            failure = AttestationFailureReason.RootNotFound;
             return false;
         }
         if (CM_Get_Device_ID_Size(out var idLength, devInst, 0) != CrSuccess ||
@@ -480,6 +481,14 @@ internal static class WindowsEndpointAttestationCollector
         failure = AttestationFailureReason.None;
         return true;
     }
+
+    internal static AttestationFailureReason ClassifyLocateResult(uint configRet) =>
+        configRet switch
+        {
+            CrSuccess => AttestationFailureReason.None,
+            CrNoSuchDeviceNode => AttestationFailureReason.RootNotFound,
+            _ => AttestationFailureReason.RootQueryFailure
+        };
 
     internal static bool RootSnapshotsEqual(RootAttestationSnapshot left,
         RootAttestationSnapshot right) =>

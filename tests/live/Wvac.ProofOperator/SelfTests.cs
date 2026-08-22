@@ -1,0 +1,4366 @@
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using Wvac.ProtectedReceipts;
+
+namespace Wvac.ProofOperator;
+
+internal static class SelfTests
+{
+    private const string TestRunId = "e5075e8b-e606-4f56-9c92-1d879cf36910";
+
+    internal static bool Run()
+    {
+        try
+        {
+            StrictCliTests();
+            ProcessShapeTests();
+            FixedBindingAndNativeSmokePureTests();
+            DotnetMembershipBindingPureTests();
+            OutputMembershipBindingPureTests();
+            ProductionPreflightAdapterPureTests();
+            ProcessLifetimeTests();
+            ProductionPreflightCollectorPureTests();
+            Require(ProductionProofWorkflowDriverSelfTests.Run());
+            ReceiptAuthorityTests();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void StrictCliTests()
+    {
+        string expectedPin = Digest('a');
+        Require(OperatorContract.PublicCode == "WVAC_PROOF_OPERATOR_V2");
+        Require(PreflightRequest.Parse(ExactRequestBytes(
+            OperatorContract.PreflightRequestSchema,
+            expectedPin)).ExpectedPinSetSha256 == expectedPin);
+        Require(AdvanceRequest.Parse(ExactRequestBytes(
+            OperatorContract.AdvanceRequestSchema,
+            expectedPin)).ExpectedPinSetSha256 == expectedPin);
+        Require(StatusRequest.Parse(ExactRequestBytes(
+            OperatorContract.StatusRequestSchema,
+            expectedPin)).ExpectedPinSetSha256 == expectedPin);
+
+        (string Name, object? Value)[] forbiddenCallerClaims =
+        [
+            ("ownerApprovalConfirmed", true),
+            ("recoveryMaterialAccessConfirmed", true),
+            ("action", "install"),
+            ("path", @"C:\private\operator-state.json"),
+            ("selector", new Dictionary<string, object?> { ["device"] = "raw-device" }),
+            ("runId", TestRunId),
+            ("proofPlanSha256", Digest('b')),
+            ("preflightEvidenceSha256", Digest('c')),
+            ("preflightBindingSha256", Digest('d')),
+            ("preflightEvidence", new Dictionary<string, object?> { ["raw"] = "evidence" }),
+            ("safety", new Dictionary<string, object?> { ["safe"] = true }),
+            ("trials", 18),
+        ];
+        foreach ((string name, object? value) in forbiddenCallerClaims)
+        {
+            ExpectExtraRejected(
+                OperatorContract.PreflightRequestSchema,
+                name,
+                value,
+                PreflightRequest.Parse);
+            ExpectExtraRejected(
+                OperatorContract.AdvanceRequestSchema,
+                name,
+                value,
+                AdvanceRequest.Parse);
+            ExpectExtraRejected(
+                OperatorContract.StatusRequestSchema,
+                name,
+                value,
+                StatusRequest.Parse);
+        }
+
+        byte[] duplicate = Encoding.UTF8.GetBytes(
+            $"{{\"schema\":\"{OperatorContract.StatusRequestSchema}\",\"expectedPinSetSha256\":\"{Digest('a')}\",\"expectedPinSetSha256\":\"{Digest('a')}\"}}");
+        ExpectReason(() => StatusRequest.Parse(duplicate), OperatorReason.InvalidRequest);
+
+        byte[] oversized = new byte[OperatorContract.RunRequestMaximumBytes + 1];
+        Array.Fill(oversized, (byte)'a');
+        using MemoryStream oversizedInput = new(oversized, writable: false);
+        ExpectReason(
+            () => StrictJson.ReadBounded(oversizedInput, OperatorContract.RunRequestMaximumBytes),
+            OperatorReason.InvalidRequest);
+        CryptographicOperations.ZeroMemory(oversized);
+
+        const string secret = @"C:\private\raw-device-id\SUPER-SECRET";
+        byte[] validAdvance = JsonBytes(new Dictionary<string, object?>
+        {
+            ["schema"] = OperatorContract.AdvanceRequestSchema,
+            ["expectedPinSetSha256"] = Digest('a'),
+        });
+        using MemoryStream input = new(validAdvance, writable: false);
+        using MemoryStream output = new();
+        int exit = CommandLineHost.RunAsync(
+            ["advance", "--request-stdin"],
+            input,
+            output,
+            new ThrowingProofOperator(secret),
+            static () => false,
+            requireWindows: false,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(exit == 4);
+        string publicLine = Encoding.UTF8.GetString(output.ToArray());
+        Require(!publicLine.Contains(secret, StringComparison.Ordinal));
+        Require(!publicLine.Contains("private", StringComparison.OrdinalIgnoreCase));
+        Require(publicLine.Count(static character => character == '\n') == 1);
+        using JsonDocument publicDocument = JsonDocument.Parse(publicLine);
+        string[] properties = publicDocument.RootElement
+            .EnumerateObject()
+            .Select(static property => property.Name)
+            .ToArray();
+        Require(properties.SequenceEqual(OperatorContract.PublicResultProperties, StringComparer.Ordinal));
+        Require(publicDocument.RootElement.GetProperty("systemMutated").ValueKind == JsonValueKind.False);
+        Require(publicDocument.RootElement.GetProperty("restorationRequired").GetBoolean());
+        Require(publicDocument.RootElement.GetProperty("reason").GetString() == "internal_failure");
+
+        using MemoryStream unsupportedOutput = new();
+        int unsupportedExit = CommandLineHost.RunAsync(
+            ["install", secret],
+            Stream.Null,
+            unsupportedOutput,
+            new ThrowingProofOperator(secret),
+            static () => false,
+            requireWindows: false,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(unsupportedExit == 2);
+        Require(!Encoding.UTF8.GetString(unsupportedOutput.ToArray()).Contains(secret, StringComparison.Ordinal));
+
+        using MemoryStream bootstrapFailureInput = new(validAdvance, writable: false);
+        using MemoryStream bootstrapFailureOutput = new();
+        int bootstrapFailureExit = CommandLineHost.RunAsync(
+            ["advance", "--request-stdin"],
+            bootstrapFailureInput,
+            bootstrapFailureOutput,
+            new BootstrapFailureProofOperator(),
+            static () => false,
+            requireWindows: false,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(bootstrapFailureExit == 4);
+        string bootstrapFailurePublic = Encoding.UTF8.GetString(bootstrapFailureOutput.ToArray());
+        Require(!bootstrapFailurePublic.Contains(secret, StringComparison.Ordinal));
+        using JsonDocument bootstrapFailureDocument = JsonDocument.Parse(bootstrapFailurePublic);
+        Require(bootstrapFailureDocument.RootElement.GetProperty("reason").GetString() ==
+            "internal_failure");
+        Require(bootstrapFailureDocument.RootElement.GetProperty("restorationRequired").GetBoolean());
+        Require(bootstrapFailureDocument.RootElement.GetProperty("systemMutated").GetBoolean());
+    }
+
+    private static void ProcessShapeTests()
+    {
+        FixedProcessRequest readiness = FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness);
+        Require(readiness.Executable == FixedExecutable.WindowsPowerShell);
+        Require(readiness.Arguments.SequenceEqual(
+            [
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                @".\tools\Get-WvacV1Readiness.ps1",
+            ],
+            StringComparer.Ordinal));
+        Require(readiness.Stdin.Length == 0);
+        Require(FixedProcessCatalog.Validate(readiness));
+
+        FixedProcessRequest tampered = new(
+            FixedProcessOperation.CollectReadiness,
+            FixedExecutable.WindowsPowerShell,
+            [.. readiness.Arguments, "-Unexpected"],
+            [],
+            readiness.MaximumStdinBytes,
+            readiness.MaximumStdoutBytes,
+            readiness.MaximumStderrBytes,
+            readiness.Timeout);
+        Require(!FixedProcessCatalog.Validate(tampered));
+
+        byte[] invalidStdin = Encoding.UTF8.GetBytes("validation-secret");
+        FixedProcessRequest invalidRequest = new(
+            FixedProcessOperation.CollectReadiness,
+            FixedExecutable.WindowsPowerShell,
+            [.. readiness.Arguments, "--unexpected"],
+            invalidStdin,
+            maximumStdinBytes: 1024,
+            maximumStdoutBytes: 16 * 1024,
+            maximumStderrBytes: 4096,
+            timeout: TimeSpan.FromSeconds(30));
+        FakeChildProcess invalidChild = new([], [], exitInitially: false);
+        FakeProcessFactory invalidProcesses = new(invalidChild);
+        FixedProcessRunner invalidRunner = CreateRunner(
+            invalidChild,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            invalidProcesses);
+        using ProcessExecutionResult invalidResult = invalidRunner.RunAsync(
+            invalidRequest,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(invalidResult.Status == ProcessExecutionStatus.Rejected);
+        Require(invalidRequest.Stdin.All(static value => value == 0));
+        Require(invalidProcesses.CreateCount == 0);
+        CryptographicOperations.ZeroMemory(invalidStdin);
+
+        FixedProcessRunner runner = new(new DisallowedEnvironmentResolver());
+        using ProcessExecutionResult rejected = runner.RunAsync(
+            readiness,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(rejected.Status == ProcessExecutionStatus.Rejected);
+        Require(rejected.Stdout.Length == 0);
+        string[] propertyNames = typeof(ProcessExecutionResult)
+            .GetProperties(System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Public)
+            .Select(static property => property.Name)
+            .ToArray();
+        Require(!propertyNames.Contains("Error", StringComparer.Ordinal));
+        Require(!propertyNames.Contains("ErrorText", StringComparer.Ordinal));
+        Require(!propertyNames.Contains("Stderr", StringComparer.Ordinal));
+
+        ExpectReason(
+            () => FixedProcessCatalog.Create(FixedProcessOperation.LiveAudioSnapshotDigest),
+            OperatorReason.ProcessRejected);
+        byte[] shortSecret = Enumerable.Range(0, 31).Select(static value => (byte)value).ToArray();
+        ExpectReason(
+            () => FixedProcessCatalog.Create(
+                FixedProcessOperation.LiveAudioSnapshotDigest,
+                secret: shortSecret),
+            OperatorReason.ProcessRejected);
+        CryptographicOperations.ZeroMemory(shortSecret);
+
+        byte[] secret = Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray();
+        FixedProcessRequest liveAudio = FixedProcessCatalog.Create(
+            FixedProcessOperation.LiveAudioSnapshotDigest,
+            secret: secret);
+        Require(liveAudio.Arguments.SequenceEqual(["snapshot-digest"], StringComparer.Ordinal));
+        Require(liveAudio.Stdin.Length == 0);
+        Require(liveAudio.Secret.AsSpan().SequenceEqual(secret));
+        Require(liveAudio.RequiresAuditedSecretChannel);
+        FakeChildProcess secretChild = new([], [], exitInitially: false);
+        FakeProcessFactory secretProcesses = new(secretChild)
+        {
+            SupportsAuditedSecretChannel = false,
+        };
+        FixedProcessRunner secretRunner = CreateRunner(
+            secretChild,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            secretProcesses);
+        using ProcessExecutionResult disabledSecret = secretRunner.RunAsync(
+            liveAudio,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(disabledSecret.Status == ProcessExecutionStatus.SecretChannelUnavailable);
+        Require(secretProcesses.CreateCount == 0);
+        Require(liveAudio.Secret.All(static value => value == 0));
+        CryptographicOperations.ZeroMemory(secret);
+    }
+
+    private static void ProcessLifetimeTests()
+    {
+        PreCancelledRequestNeverCreatesChild();
+        CancellationAfterAssignmentNeverResumesChild();
+        MembershipDriftAfterContainmentNeverResumesChild();
+        OutputMembershipDriftAfterContainmentNeverResumesChild();
+        CancellationImmediatelyBeforeNativeResumeNeverRuns();
+        CancellationImmediatelyAfterNativeResumeTerminates();
+        BindingBreakAfterAssignmentNeverResumesChild();
+        BindingBreakImmediatelyBeforeNativeResumeNeverRuns();
+        BindingBreakDuringSecretWriteRejectsEvidence();
+        BindingBreakDuringStdinWriteRejectsEvidence();
+        BindingBreakWhileAwaitingExitRejectsEvidence();
+        UntrustedBindingNeverCreatesChild();
+        NotCreatedIsDistinguishedFromCleanupUncertain();
+        CreatedCleanupUncertainIsReported();
+        ThrowingFactoryIsCleanupUncertain();
+        CreatedWithNullProcessIsCleanupUncertain();
+        AssignmentFailureNeverResumesChild();
+        OverflowTerminatesPromptly();
+        TimeoutTerminatesPromptly();
+        BlockedStdinWriteCancellationIsBounded();
+        NeverCompletingStdinWriteRetainsLeaseUntilCompletion();
+        BlockedStdinCloseTimeoutIsBounded();
+        SecretProducerHandlePolicyIsExact();
+        ExactSecretIsWrittenAndClosedWithoutLeakage();
+        SecretWriteTimeoutIsBounded();
+        SecretWriteCancellationIsBounded();
+        NeverCompletingSecretWriteRetainsLeaseUntilCompletion();
+        DelayedDescendantMustReachZero();
+        ActiveProcessReadbackFailureIsUncertain();
+        TerminationFailureIsUncertain();
+        StderrIsNeverRetained();
+    }
+
+    private static void FixedBindingAndNativeSmokePureTests()
+    {
+        string expectedPin = BuildVerifiedPinSample(out byte[] pinSample);
+        try
+        {
+            FixedProcessRequest collect = FixedProcessCatalog.CreateCollectPins(expectedPin);
+            Require(collect.Arguments.SequenceEqual(
+            [
+                "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", @".\tools\Get-WvacX64ProofPins.ps1", "-ExpectedPinSetSha256",
+                expectedPin,
+            ], StringComparer.Ordinal));
+            Require(FixedProcessCatalog.Validate(collect));
+            ExpectReason(
+                () => FixedProcessCatalog.CreateCollectPins(expectedPin.ToUpperInvariant()),
+                OperatorReason.ProcessRejected);
+
+            foreach (FixedProcessOperation operation in Enum.GetValues<FixedProcessOperation>())
+            {
+                if (operation == FixedProcessOperation.CollectPins)
+                {
+                    continue;
+                }
+                byte[]? secret = operation is FixedProcessOperation.LiveAudioSnapshotDigest or
+                    FixedProcessOperation.NativeSmokeRoundTrip or
+                    FixedProcessOperation.NativeSmokeTimeout or
+                    FixedProcessOperation.NativeSmokeCancellation
+                        ? Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray()
+                        : null;
+                try
+                {
+                    FixedProcessRequest request = FixedProcessCatalog.Create(
+                        operation,
+                        secret ?? []);
+                    Require(FixedProcessCatalog.Validate(request));
+                    Require(request.Arguments.All(static value =>
+                        !value.Contains("private", StringComparison.OrdinalIgnoreCase)));
+                    Require(FixedProcessCatalog.AllowedEnvironmentNames(operation).All(name =>
+                        !FixedProcessCatalog.IsForbiddenEnvironmentName(name)));
+                }
+                finally
+                {
+                    if (secret is not null)
+                    {
+                        CryptographicOperations.ZeroMemory(secret);
+                    }
+                }
+            }
+
+            FixedProcessRequest smoke = FixedProcessCatalog.Create(
+                FixedProcessOperation.NativeSmokeRoundTrip,
+                Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray());
+            Require(NativeProcessSmoke.IsExactRoundTripArguments(smoke.Arguments));
+            System.Diagnostics.ProcessStartInfo start = new() { FileName = @"C:\fixed\proof.exe" };
+            foreach (string argument in smoke.Arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
+            string commandLine = WindowsFixedChildProcessFactory.BuildCommandLine(start).ToString();
+            Require(commandLine.Contains("\"\"", StringComparison.Ordinal));
+            Require(commandLine.Contains("quote\\\"value", StringComparison.Ordinal));
+            Require(commandLine.Contains("trailing\\\\\"", StringComparison.Ordinal));
+            Require(NativeProcessSmoke.IsOptInCommand(
+                [NativeProcessSmoke.PublicCommand, NativeProcessSmoke.PublicOptIn]));
+            Require(!NativeProcessSmoke.IsOptInCommand(
+                [NativeProcessSmoke.PublicCommand, NativeProcessSmoke.PublicOptIn, "extra"]));
+            Require(!ProductionFixedProcessBindingCatalog.IsProductionSessionOperation(
+                FixedProcessOperation.WvacCoreTests));
+            Require(!ProductionFixedProcessBindingCatalog.IsProductionSessionOperation(
+                FixedProcessOperation.WvacNativeTests));
+            Require(!ProductionFixedProcessBindingCatalog.IsProductionSessionOperation(
+                FixedProcessOperation.ChappyTests));
+            Require(ProductionFixedProcessBindingCatalog.IsProductionSessionOperation(
+                FixedProcessOperation.CollectReadiness));
+
+            IReadOnlyList<FixedBindingPath> smokePaths =
+            [
+                new FixedBindingPath(
+                    "smoke/executable",
+                    @"C:\fixed\proof.exe",
+                    FixedBindingPathKind.File),
+                new FixedBindingPath(
+                    "smoke/dependency",
+                    @"C:\fixed\proof.dll",
+                    FixedBindingPathKind.File),
+            ];
+            PureIdentityReader smokeIdentities = new();
+            NativeProcessSmoke.NativeSmokeBindingVerifier smokeBindings = new(
+                smokePaths,
+                smokeIdentities,
+                @"C:\fixed\proof.exe");
+            FixedProcessLocation smokeLocation = new(
+                @"C:\fixed\proof.exe",
+                @"C:\fixed",
+                new Dictionary<string, string>(StringComparer.Ordinal));
+            using (IFixedProcessBindingLease lease = smokeBindings.TryAcquire(
+                smoke,
+                smokeLocation) ?? throw new InvalidOperationException())
+            {
+                Require(lease.ConfirmBeforeExecution());
+                Require(lease.ConfirmAfterExecution());
+            }
+            smokeIdentities.DriftLogicalId = "smoke/dependency";
+            Require(smokeBindings.TryAcquire(smoke, smokeLocation) is null);
+
+            PureIdentityReader smokeBreakIdentities = new();
+            NativeProcessSmoke.NativeSmokeBindingVerifier smokeBreakBindings = new(
+                smokePaths,
+                smokeBreakIdentities,
+                @"C:\fixed\proof.exe");
+            using (IFixedProcessBindingLease lease = smokeBreakBindings.TryAcquire(
+                smoke,
+                smokeLocation) ?? throw new InvalidOperationException())
+            {
+                Require(lease.ConfirmBeforeExecution());
+                Require(smokeBreakIdentities.RequestBreak("smoke/dependency") == 1);
+                Require(lease.BreakRequested.Wait(TimeSpan.FromSeconds(2)));
+                Require(!lease.ConfirmAfterExecution());
+                lease.ReportBreakContainment(processTreeStopped: true);
+            }
+            Require(smokeBreakIdentities.ActiveLeaseCount == 0);
+            Require(smokeBreakBindings.TryAcquire(smoke, smokeLocation) is null);
+
+            PureIdentityReader smokePostIdentities = new();
+            NativeProcessSmoke.NativeSmokeBindingVerifier smokePostBindings = new(
+                smokePaths,
+                smokePostIdentities,
+                @"C:\fixed\proof.exe");
+            using (IFixedProcessBindingLease lease = smokePostBindings.TryAcquire(
+                smoke,
+                smokeLocation) ?? throw new InvalidOperationException())
+            {
+                Require(lease.ConfirmBeforeExecution());
+                smokePostIdentities.DriftLogicalId = "smoke/dependency";
+                Require(!lease.ConfirmAfterExecution());
+            }
+            Require(smokePostBindings.TryAcquire(smoke, smokeLocation) is null);
+
+            NativeProcessSmoke.NativeSmokeBindingVerifier smokeSkippedPreBindings = new(
+                smokePaths,
+                new PureIdentityReader(),
+                @"C:\fixed\proof.exe");
+            using (IFixedProcessBindingLease lease = smokeSkippedPreBindings.TryAcquire(
+                smoke,
+                smokeLocation) ?? throw new InvalidOperationException())
+            {
+                Require(!lease.ConfirmAfterExecution());
+            }
+            Require(smokeSkippedPreBindings.TryAcquire(smoke, smokeLocation) is null);
+
+            PureIdentityReader smokePreIdentities = new();
+            NativeProcessSmoke.NativeSmokeBindingVerifier smokePreBindings = new(
+                smokePaths,
+                smokePreIdentities,
+                @"C:\fixed\proof.exe");
+            using (IFixedProcessBindingLease lease = smokePreBindings.TryAcquire(
+                smoke,
+                smokeLocation) ?? throw new InvalidOperationException())
+            {
+                smokePreIdentities.DriftLogicalId = "smoke/dependency";
+                Require(!lease.ConfirmBeforeExecution());
+                Require(!lease.ConfirmAfterExecution());
+            }
+            Require(smokePreBindings.TryAcquire(smoke, smokeLocation) is null);
+
+            IReadOnlyList<FixedBindingPath> rollForwardPaths =
+            [
+                smokePaths[0],
+                new FixedBindingPath(
+                    "smoke/dependency",
+                    @"C:\fixed\runtime\10.0.2\proof.dll",
+                    FixedBindingPathKind.File),
+            ];
+            IReadOnlyList<FixedBindingPath> currentSmokePaths = smokePaths;
+            int baselineProviderReads = 0;
+            ExpectReason(
+                () => _ = new NativeProcessSmoke.NativeSmokeBindingVerifier(
+                    () => ++baselineProviderReads == 1 ? smokePaths : rollForwardPaths,
+                    new PureIdentityReader(),
+                    @"C:\fixed\proof.exe"),
+                OperatorReason.ProcessRejected);
+            Require(baselineProviderReads == 2);
+
+            int acquireProviderReads = 0;
+            NativeProcessSmoke.NativeSmokeBindingVerifier rollForwardDuringAcquire = new(
+                () => ++acquireProviderReads <= 3 ? smokePaths : rollForwardPaths,
+                new PureIdentityReader(),
+                @"C:\fixed\proof.exe");
+            Require(acquireProviderReads == 2);
+            Require(rollForwardDuringAcquire.TryAcquire(smoke, smokeLocation) is null);
+            Require(acquireProviderReads == 4);
+            Require(rollForwardDuringAcquire.TryAcquire(smoke, smokeLocation) is null);
+
+            NativeProcessSmoke.NativeSmokeBindingVerifier rollForwardBeforeAcquire = new(
+                () => currentSmokePaths,
+                new PureIdentityReader(),
+                @"C:\fixed\proof.exe");
+            currentSmokePaths = rollForwardPaths;
+            Require(rollForwardBeforeAcquire.TryAcquire(smoke, smokeLocation) is null);
+
+            currentSmokePaths = smokePaths;
+            NativeProcessSmoke.NativeSmokeBindingVerifier rollForwardAfterExecution = new(
+                () => currentSmokePaths,
+                new PureIdentityReader(),
+                @"C:\fixed\proof.exe");
+            using (IFixedProcessBindingLease lease = rollForwardAfterExecution.TryAcquire(
+                smoke,
+                smokeLocation) ?? throw new InvalidOperationException())
+            {
+                Require(lease.ConfirmBeforeExecution());
+                currentSmokePaths = rollForwardPaths;
+                Require(!lease.ConfirmAfterExecution());
+            }
+            Require(rollForwardAfterExecution.TryAcquire(smoke, smokeLocation) is null);
+
+            byte[] smokeSecret = Enumerable.Range(1, 32)
+                .Select(static value => (byte)value).ToArray();
+            byte[] challenge = FixedProcessCatalog.CloneNativeSmokeChallenge();
+            byte[]? validChildResult = null;
+            byte[]? tamperedChildResult = null;
+            try
+            {
+                string hmac = Convert.ToHexString(HMACSHA256.HashData(smokeSecret, challenge))
+                    .ToLowerInvariant();
+                Dictionary<string, object?> childResult = new()
+                {
+                    ["schema"] = NativeProcessSmoke.ChildResultSchema,
+                    ["argvExact"] = true,
+                    ["environmentExact"] = true,
+                    ["inJob"] = true,
+                    ["secretExact32AndEof"] = true,
+                    ["sentinelExcluded"] = true,
+                    ["stdinExact"] = true,
+                    ["challengeHmacSha256"] = hmac,
+                    ["evidenceSha256"] = NativeProcessSmoke.ExpectedEvidenceSha256(),
+                };
+                validChildResult = StrictJson.Canonicalize(StrictJson.ToElement(childResult));
+                Require(NativeProcessSmoke.TryVerifyRoundTripChildResult(
+                    validChildResult,
+                    smokeSecret,
+                    out string verifiedEvidence));
+                Require(verifiedEvidence == NativeProcessSmoke.ExpectedEvidenceSha256());
+                childResult["evidenceSha256"] = DifferentDigest(verifiedEvidence);
+                tamperedChildResult = StrictJson.Canonicalize(StrictJson.ToElement(childResult));
+                Require(!NativeProcessSmoke.TryVerifyRoundTripChildResult(
+                    tamperedChildResult,
+                    smokeSecret,
+                    out _));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(smokeSecret);
+                CryptographicOperations.ZeroMemory(challenge);
+                if (validChildResult is not null)
+                {
+                    CryptographicOperations.ZeroMemory(validChildResult);
+                }
+                if (tamperedChildResult is not null)
+                {
+                    CryptographicOperations.ZeroMemory(tamperedChildResult);
+                }
+            }
+
+            VerifiedPinSet parsed = VerifiedPinSetParser.Parse(pinSample, expectedPin);
+            try
+            {
+                Require(parsed.PinSetSha256 == expectedPin);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(parsed.Canonical);
+            }
+
+            PureBindingCatalog catalog = new();
+            string[] expectedOutputMembershipIds =
+            [
+                "output/live-audio/membership",
+                "output/proof-operator/membership",
+                "output/protected-receipts/membership",
+            ];
+            foreach (FixedProcessOperation operation in catalog.SessionOperations)
+            {
+                string[] actualOutputMembershipIds = catalog.GetBindingPaths(operation)
+                    .Where(static path =>
+                        path.Kind == FixedBindingPathKind.OutputDirectoryMembership)
+                    .Select(static path => path.LogicalId)
+                    .OrderBy(static value => value, StringComparer.Ordinal)
+                    .ToArray();
+                Require(actualOutputMembershipIds.SequenceEqual(
+                    expectedOutputMembershipIds,
+                    StringComparer.Ordinal));
+            }
+            PureIdentityReader identities = new();
+            PinBoundProcessBindingController controller = new(catalog, identities);
+            FixedProcessLocation location = catalog.Resolve(
+                FixedProcessOperation.CollectPins,
+                FixedExecutable.WindowsPowerShell);
+            using (IFixedProcessBindingLease first = controller.TryAcquire(collect, location) ??
+                throw new InvalidOperationException())
+            {
+                Require(first.ConfirmBeforeExecution());
+                Require(first.ConfirmAfterExecution());
+            }
+            using (IFixedProcessBindingLease second = controller.TryAcquire(collect, location) ??
+                throw new InvalidOperationException())
+            {
+                Require(second.ConfirmBeforeExecution());
+                Require(second.ConfirmAfterExecution());
+            }
+            Require(controller.Activate(expectedPin, pinSample, pinSample));
+            Require(controller.IsActive);
+            FixedProcessRequest readiness = FixedProcessCatalog.Create(
+                FixedProcessOperation.CollectReadiness);
+            FixedProcessLocation readinessLocation = catalog.Resolve(
+                readiness.Operation,
+                readiness.Executable);
+            string[] readinessLogicalIds = catalog.GetBindingPaths(
+                    FixedProcessOperation.CollectReadiness)
+                .Select(static value => value.LogicalId)
+                .OrderBy(static value => value, StringComparer.Ordinal)
+                .ToArray();
+            Require(readinessLogicalIds.SequenceEqual(
+                ProductionFixedProcessBindingCatalog.RequiredReadinessLogicalIdsForSelfTest
+                    .Concat(
+                    [
+                        "loader/app/windows-powershell/file/0000",
+                        "loader/app/windows-powershell/membership",
+                        "loader/cwd/wvac/membership",
+                        "output/live-audio/membership",
+                        "output/proof-operator/membership",
+                        "output/protected-receipts/membership",
+                    ])
+                    .OrderBy(static value => value, StringComparer.Ordinal),
+                StringComparer.Ordinal));
+            FixedProcessLocation spoofedLocation = readinessLocation with
+            {
+                Environment = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["SystemRoot"] = @"C:\spoof",
+                },
+            };
+            Require(controller.TryAcquire(readiness, spoofedLocation) is null);
+            Require(controller.IsActive);
+            using (IFixedProcessBindingLease sessionLease = controller.TryAcquire(
+                readiness,
+                readinessLocation) ?? throw new InvalidOperationException())
+            {
+                Require(sessionLease.ConfirmBeforeExecution());
+                Require(sessionLease.ConfirmAfterExecution());
+            }
+            Require(controller.IsActive);
+            identities.DriftLogicalId = "readiness/package-inf";
+            Require(controller.TryAcquire(
+                readiness,
+                readinessLocation) is null);
+            Require(controller.IsPoisoned);
+
+            PureIdentityReader readinessPostIdentities = new();
+            PinBoundProcessBindingController readinessPost = new(
+                catalog,
+                readinessPostIdentities);
+            using (IFixedProcessBindingLease first = readinessPost.TryAcquire(
+                collect,
+                location) ?? throw new InvalidOperationException())
+            {
+                Require(first.ConfirmBeforeExecution());
+                Require(first.ConfirmAfterExecution());
+            }
+            using (IFixedProcessBindingLease second = readinessPost.TryAcquire(
+                collect,
+                location) ?? throw new InvalidOperationException())
+            {
+                Require(second.ConfirmBeforeExecution());
+                Require(second.ConfirmAfterExecution());
+            }
+            Require(readinessPost.Activate(expectedPin, pinSample, pinSample));
+            using (IFixedProcessBindingLease readinessLease = readinessPost.TryAcquire(
+                readiness,
+                readinessLocation) ?? throw new InvalidOperationException())
+            {
+                Require(readinessLease.ConfirmBeforeExecution());
+                readinessPostIdentities.DriftLogicalId = "readiness/devgen";
+                Require(!readinessLease.ConfirmAfterExecution());
+            }
+            Require(readinessPost.IsPoisoned);
+
+            PureIdentityReader activationDriftIdentities = new();
+            PinBoundProcessBindingController activationDrift = new(
+                catalog,
+                activationDriftIdentities);
+            using (IFixedProcessBindingLease first = activationDrift.TryAcquire(
+                collect,
+                location) ?? throw new InvalidOperationException())
+            {
+                Require(first.ConfirmBeforeExecution());
+                Require(first.ConfirmAfterExecution());
+            }
+            using (IFixedProcessBindingLease second = activationDrift.TryAcquire(
+                collect,
+                location) ?? throw new InvalidOperationException())
+            {
+                Require(second.ConfirmBeforeExecution());
+                Require(second.ConfirmAfterExecution());
+            }
+            activationDriftIdentities.DriftLogicalId = "readiness/signtool";
+            Require(!activationDrift.Activate(expectedPin, pinSample, pinSample));
+            Require(activationDrift.IsPoisoned);
+
+            PureIdentityReader namespaceBreakIdentities = new();
+            PinBoundProcessBindingController namespaceBreakController = new(
+                catalog,
+                namespaceBreakIdentities);
+            ActivatePureController(
+                namespaceBreakController,
+                catalog,
+                expectedPin,
+                pinSample);
+            using (IFixedProcessBindingLease namespaceBreakLease =
+                namespaceBreakController.TryAcquire(readiness, readinessLocation) ??
+                    throw new InvalidOperationException())
+            {
+                Require(namespaceBreakLease.ConfirmBeforeExecution());
+                Require(namespaceBreakIdentities.RequestBreak(
+                    "loader/cwd/wvac/membership") == 1);
+                Require(namespaceBreakLease.BreakRequested.Wait(TimeSpan.FromSeconds(2)));
+                Require(namespaceBreakController.IsPoisoned);
+                Require(!namespaceBreakLease.ConfirmAfterExecution());
+                namespaceBreakLease.ReportBreakContainment(processTreeStopped: true);
+            }
+            Require(namespaceBreakIdentities.ActiveLeaseCount == 0);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinSample);
+        }
+    }
+
+    private static void DotnetMembershipBindingPureTests()
+    {
+        string[] baselineNames = ["6.0.35", "8.0.11", "10.0.11"];
+        string baseline = WindowsFixedFileIdentityReader
+            .ComputeVersionDirectoryMembershipSha256(baselineNames);
+        string inserted = WindowsFixedFileIdentityReader
+            .ComputeVersionDirectoryMembershipSha256(
+                [.. baselineNames, "10.0.12"]);
+        string removed = WindowsFixedFileIdentityReader
+            .ComputeVersionDirectoryMembershipSha256(["6.0.35", "10.0.11"]);
+        string renamed = WindowsFixedFileIdentityReader
+            .ComputeVersionDirectoryMembershipSha256(["6.0.35", "8.0.11", "10.0.12"]);
+        Require(new[] { baseline, inserted, removed, renamed }
+            .Distinct(StringComparer.Ordinal).Count() == 4);
+        Require(baseline == WindowsFixedFileIdentityReader
+            .ComputeVersionDirectoryMembershipSha256(baselineNames.Reverse()));
+        ExpectReason(
+            () => WindowsFixedFileIdentityReader.ComputeVersionDirectoryMembershipSha256(
+                ["10.0.11", "10.0.11"]),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => WindowsFixedFileIdentityReader.ComputeVersionDirectoryMembershipSha256(
+                ["10.0.11", "not-a-version"]),
+            OperatorReason.ProcessRejected);
+
+        string expectedPin = BuildVerifiedPinSample(out byte[] pinSample);
+        try
+        {
+            foreach (string membershipLogicalId in new[]
+            {
+                "dotnet/runtime-parent-membership",
+                "dotnet/hostfxr-parent-membership",
+            })
+            {
+                PureBindingCatalog catalog = new();
+                FixedProcessRequest collect = FixedProcessCatalog.CreateCollectPins(expectedPin);
+                FixedProcessLocation collectLocation = catalog.Resolve(
+                    collect.Operation,
+                    collect.Executable);
+
+                PureIdentityReader catalogDriftIdentities = new()
+                {
+                    DriftLogicalId = membershipLogicalId,
+                };
+                PinBoundProcessBindingController catalogDrift = new(
+                    catalog,
+                    catalogDriftIdentities);
+                Require(catalogDrift.TryAcquire(collect, collectLocation) is null);
+                Require(catalogDrift.IsPoisoned);
+
+                PureIdentityReader catalogSecondReadIdentities = new()
+                {
+                    DriftAfterOpenLogicalId = membershipLogicalId,
+                };
+                PinBoundProcessBindingController catalogSecondRead = new(
+                    catalog,
+                    catalogSecondReadIdentities);
+                Require(catalogSecondRead.TryAcquire(collect, collectLocation) is null);
+                Require(catalogSecondRead.IsPoisoned);
+
+                PureIdentityReader activationDriftIdentities = new();
+                PinBoundProcessBindingController activationDrift = new(
+                    catalog,
+                    activationDriftIdentities);
+                ConfirmPureBootstrap(activationDrift, collect, collectLocation);
+                activationDriftIdentities.DriftLogicalId = membershipLogicalId;
+                Require(!activationDrift.Activate(expectedPin, pinSample, pinSample));
+                Require(activationDrift.IsPoisoned);
+
+                PureIdentityReader activationSecondReadIdentities = new();
+                PinBoundProcessBindingController activationSecondRead = new(
+                    catalog,
+                    activationSecondReadIdentities);
+                ConfirmPureBootstrap(activationSecondRead, collect, collectLocation);
+                activationSecondReadIdentities.DriftAfterOpenLogicalId = membershipLogicalId;
+                Require(!activationSecondRead.Activate(expectedPin, pinSample, pinSample));
+                Require(activationSecondRead.IsPoisoned);
+
+                PureIdentityReader acquireDriftIdentities = new();
+                PinBoundProcessBindingController acquireDrift = new(
+                    catalog,
+                    acquireDriftIdentities);
+                ActivatePureController(acquireDrift, catalog, expectedPin, pinSample);
+                FixedProcessRequest managed = FixedProcessCatalog.Create(
+                    FixedProcessOperation.ProtectedReceiptsSelftest);
+                try
+                {
+                    FixedProcessLocation managedLocation = catalog.Resolve(
+                        managed.Operation,
+                        managed.Executable);
+                    acquireDriftIdentities.DriftLogicalId = membershipLogicalId;
+                    Require(acquireDrift.TryAcquire(managed, managedLocation) is null);
+                    Require(acquireDrift.IsPoisoned);
+
+                    PureIdentityReader acquireSecondReadIdentities = new();
+                    PinBoundProcessBindingController acquireSecondRead = new(
+                        catalog,
+                        acquireSecondReadIdentities);
+                    ActivatePureController(
+                        acquireSecondRead,
+                        catalog,
+                        expectedPin,
+                        pinSample);
+                    acquireSecondReadIdentities.DriftAfterOpenLogicalId = membershipLogicalId;
+                    Require(acquireSecondRead.TryAcquire(managed, managedLocation) is null);
+                    Require(acquireSecondRead.IsPoisoned);
+
+                    PureIdentityReader heldLeaseDriftIdentities = new();
+                    PinBoundProcessBindingController heldLeaseDrift = new(
+                        catalog,
+                        heldLeaseDriftIdentities);
+                    ActivatePureController(
+                        heldLeaseDrift,
+                        catalog,
+                        expectedPin,
+                        pinSample);
+                    using IFixedProcessBindingLease held = heldLeaseDrift.TryAcquire(
+                        managed,
+                        managedLocation) ?? throw new InvalidOperationException();
+                    Require(held.ConfirmBeforeExecution());
+                    heldLeaseDriftIdentities.DriftLogicalId = membershipLogicalId;
+                    Require(!held.ConfirmAfterExecution());
+                    Require(heldLeaseDrift.IsPoisoned);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(managed.Stdin);
+                    CryptographicOperations.ZeroMemory(managed.Secret);
+                    CryptographicOperations.ZeroMemory(collect.Stdin);
+                    CryptographicOperations.ZeroMemory(collect.Secret);
+                }
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinSample);
+        }
+    }
+
+    private static void OutputMembershipBindingPureTests()
+    {
+        string[] baselineNames =
+        [
+            "Microsoft.Windows.SDK.NET.dll",
+            "Wvac.Component.dll",
+            "Wvac.Component.exe",
+            "Wvac.Component.pdb",
+            "Wvac.Component.runtimeconfig.json",
+        ];
+        string baseline = WindowsFixedFileIdentityReader
+            .ComputeOutputDirectoryMembershipSha256(baselineNames);
+        string added = WindowsFixedFileIdentityReader
+            .ComputeOutputDirectoryMembershipSha256([.. baselineNames, "CfgMgr32.dll"]);
+        string deleted = WindowsFixedFileIdentityReader
+            .ComputeOutputDirectoryMembershipSha256(baselineNames.Where(static name =>
+                name != "Wvac.Component.pdb"));
+        string renamed = WindowsFixedFileIdentityReader
+            .ComputeOutputDirectoryMembershipSha256(baselineNames.Select(static name =>
+                name == "Wvac.Component.pdb" ? "Wvac.Component.old.pdb" : name));
+        Require(new[] { baseline, added, deleted, renamed }
+            .Distinct(StringComparer.Ordinal).Count() == 4);
+        Require(baseline == WindowsFixedFileIdentityReader
+            .ComputeOutputDirectoryMembershipSha256(baselineNames.Reverse()));
+        Require(WindowsFixedFileIdentityReader.ComputeOutputDirectoryMembershipSha256(
+                ["10.0.11", "10.0.12"]) !=
+            WindowsFixedFileIdentityReader.ComputeVersionDirectoryMembershipSha256(
+                ["10.0.11", "10.0.12"]));
+        ExpectReason(
+            () => WindowsFixedFileIdentityReader.ComputeOutputDirectoryMembershipSha256([]),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => WindowsFixedFileIdentityReader.ComputeOutputDirectoryMembershipSha256(
+                ["component.dll", "COMPONENT.DLL"]),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => WindowsFixedFileIdentityReader.ComputeOutputDirectoryMembershipSha256(
+                [@"nested\component.dll"]),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => WindowsFixedFileIdentityReader.ComputeOutputDirectoryMembershipSha256(
+                ["component.dll:stream"]),
+            OperatorReason.ProcessRejected);
+
+        string expectedPin = BuildVerifiedPinSample(out byte[] pinSample);
+        try
+        {
+            foreach ((string logicalId, FixedProcessOperation operation) in
+            new (string, FixedProcessOperation)[]
+            {
+                ("output/proof-operator/membership", FixedProcessOperation.CollectReadiness),
+                ("output/protected-receipts/membership",
+                    FixedProcessOperation.ProtectedReceiptsSelftest),
+                ("output/live-audio/membership", FixedProcessOperation.LiveAudioSelftest),
+            })
+            {
+                PureBindingCatalog catalog = new();
+                PureIdentityReader identities = new();
+                PinBoundProcessBindingController controller = new(catalog, identities);
+                ActivatePureController(controller, catalog, expectedPin, pinSample);
+                FixedProcessRequest request = FixedProcessCatalog.Create(operation);
+                try
+                {
+                    FixedProcessLocation location = catalog.Resolve(
+                        request.Operation,
+                        request.Executable);
+                    using IFixedProcessBindingLease lease = controller.TryAcquire(
+                        request,
+                        location) ?? throw new InvalidOperationException();
+                    Require(lease.ConfirmBeforeExecution());
+                    identities.DriftLogicalId = logicalId;
+                    Require(!lease.ConfirmAfterExecution());
+                    identities.DriftLogicalId = null;
+                    Require(controller.IsPoisoned);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(request.Stdin);
+                    CryptographicOperations.ZeroMemory(request.Secret);
+                }
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinSample);
+        }
+    }
+
+    private static void ProductionPreflightAdapterPureTests()
+    {
+        Dictionary<PreflightProcessStep, FixedProcessOperation> expectedOperations = new()
+        {
+            [PreflightProcessStep.RootAbsentStart] =
+                FixedProcessOperation.ProtectedReceiptsRootAbsent,
+            [PreflightProcessStep.ReadinessFirst] = FixedProcessOperation.CollectReadiness,
+            [PreflightProcessStep.ReadinessSecond] = FixedProcessOperation.CollectReadiness,
+            [PreflightProcessStep.BaselineSnapshotFirst] =
+                FixedProcessOperation.LiveAudioSnapshotDigest,
+            [PreflightProcessStep.BaselineSnapshotSecond] =
+                FixedProcessOperation.LiveAudioSnapshotDigest,
+            [PreflightProcessStep.DiagnosticProbeFirst] = FixedProcessOperation.LiveAudioProbe,
+            [PreflightProcessStep.DiagnosticProbeSecond] = FixedProcessOperation.LiveAudioProbe,
+            [PreflightProcessStep.TargetAbsentAttestor] =
+                FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke,
+            [PreflightProcessStep.ObserverPreflight] =
+                FixedProcessOperation.ChappyObserverPreflight,
+            [PreflightProcessStep.OrdinarySnapshotBefore] =
+                FixedProcessOperation.LiveAudioSnapshotDigest,
+            [PreflightProcessStep.OrdinaryAudioSmoke] =
+                FixedProcessOperation.LiveAudioOrdinaryAudioSmoke,
+            [PreflightProcessStep.OrdinarySnapshotAfter] =
+                FixedProcessOperation.LiveAudioSnapshotDigest,
+            [PreflightProcessStep.OrdinaryObserver] =
+                FixedProcessOperation.ChappyObserverPreflight,
+            [PreflightProcessStep.LiveAudioSelftest] = FixedProcessOperation.LiveAudioSelftest,
+            [PreflightProcessStep.ProtectedReceiptsSelftest] =
+                FixedProcessOperation.ProtectedReceiptsSelftest,
+            [PreflightProcessStep.RootAbsentEnd] =
+                FixedProcessOperation.ProtectedReceiptsRootAbsent,
+        };
+        HashSet<PreflightProcessStep> keyedSteps =
+        [
+            PreflightProcessStep.BaselineSnapshotFirst,
+            PreflightProcessStep.BaselineSnapshotSecond,
+            PreflightProcessStep.OrdinarySnapshotBefore,
+            PreflightProcessStep.OrdinarySnapshotAfter,
+        ];
+        Require(expectedOperations.Count == Enum.GetValues<PreflightProcessStep>().Length);
+        byte[] privacyKey = Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray();
+        try
+        {
+            foreach (PreflightProcessStep step in Enum.GetValues<PreflightProcessStep>())
+            {
+                FixedProcessRequest request = ProductionPreflightPinBoundProcessSession.CreateRequest(
+                    step,
+                    keyedSteps.Contains(step) ? privacyKey : []);
+                try
+                {
+                    Require(request.Operation == expectedOperations[step]);
+                    Require(FixedProcessCatalog.Validate(request));
+                    Require(keyedSteps.Contains(step)
+                        ? request.RequiresAuditedSecretChannel &&
+                            request.Secret.AsSpan().SequenceEqual(privacyKey)
+                        : !request.RequiresAuditedSecretChannel && request.Secret.Length == 0);
+                    Require(request.Operation is not FixedProcessOperation.WvacCoreTests and
+                        not FixedProcessOperation.WvacNativeTests and
+                        not FixedProcessOperation.ChappyTests);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(request.Stdin);
+                    CryptographicOperations.ZeroMemory(request.Secret);
+                }
+            }
+
+            ExpectReason(
+                () => ProductionPreflightPinBoundProcessSession.CreateRequest(
+                    PreflightProcessStep.BaselineSnapshotFirst,
+                    []),
+                OperatorReason.ProcessRejected);
+            byte[] shortKey = privacyKey[..31];
+            try
+            {
+                ExpectReason(
+                    () => ProductionPreflightPinBoundProcessSession.CreateRequest(
+                        PreflightProcessStep.OrdinarySnapshotAfter,
+                        shortKey),
+                    OperatorReason.ProcessRejected);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(shortKey);
+            }
+            ExpectReason(
+                () => ProductionPreflightPinBoundProcessSession.CreateRequest(
+                    PreflightProcessStep.ReadinessFirst,
+                    privacyKey),
+                OperatorReason.ProcessRejected);
+
+            FixedProcessRequest ordinary = FixedProcessCatalog.Create(
+                FixedProcessOperation.LiveAudioOrdinaryAudioSmoke);
+            try
+            {
+                Require(ordinary.Executable == FixedExecutable.LiveAudio);
+                Require(ordinary.Arguments.SequenceEqual(
+                    ["ordinary-audio-smoke"],
+                    StringComparer.Ordinal));
+                Require(ordinary.MaximumStdinBytes == 0 && ordinary.Stdin.Length == 0);
+                Require(ordinary.MaximumStdoutBytes == 64 * 1024);
+                Require(ordinary.MaximumStderrBytes == 4096);
+                Require(ordinary.Timeout == TimeSpan.FromMinutes(2));
+                Require(FixedProcessCatalog.AllowedEnvironmentNames(ordinary.Operation)
+                    .SequenceEqual(["DOTNET_ROOT_X64", "SystemRoot", "WINDIR"],
+                        StringComparer.Ordinal));
+                Require(ProductionFixedProcessBindingCatalog.IsProductionSessionOperation(
+                    ordinary.Operation));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(ordinary.Stdin);
+                CryptographicOperations.ZeroMemory(ordinary.Secret);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privacyKey);
+        }
+
+        string expectedPin = BuildVerifiedPinSample(out byte[] pinSample);
+        try
+        {
+            PureBindingCatalog catalog = new();
+            PureIdentityReader identities = new();
+            PinBoundProcessBindingController controller = new(catalog, identities);
+            PurePinBoundRunner runner = new(catalog, controller, pinSample);
+            var factory = new ProductionPreflightPinBoundProcessSessionFactory(controller, runner);
+            IPreflightPinBoundProcessSession opened = factory.OpenAsync(
+                    expectedPin,
+                    CancellationToken.None).GetAwaiter().GetResult() ??
+                throw new InvalidOperationException();
+            using (opened)
+            {
+                Require(runner.CallCount == 2);
+                Require(runner.ReturnedPinBuffers.Count == 2);
+                Require(runner.ReturnedPinBuffers.All(static value =>
+                    value.All(static item => item == 0)));
+                ExpectReason(
+                    () => opened.RunAsync(
+                            PreflightProcessStep.ReadinessFirst,
+                            ReadOnlyMemory<byte>.Empty,
+                            CancellationToken.None)
+                        .GetAwaiter().GetResult(),
+                    OperatorReason.PinGateFailed);
+
+                byte[] retainedFirst;
+                byte[] retainedSecond;
+                using (RetainedPreflightPinSamples retained = opened.RetainPinSamples())
+                {
+                    retainedFirst = retained.First;
+                    retainedSecond = retained.Second;
+                    Require(retainedFirst.AsSpan().SequenceEqual(pinSample));
+                    Require(retainedSecond.AsSpan().SequenceEqual(pinSample));
+                    ExpectReason(() => opened.RetainPinSamples(), OperatorReason.PinGateFailed);
+                }
+                Require(retainedFirst.All(static value => value == 0));
+                Require(retainedSecond.All(static value => value == 0));
+
+                identities.DriftLogicalId = "readiness/package-inf";
+                using ProcessExecutionResult drift = opened.RunAsync(
+                        PreflightProcessStep.ReadinessFirst,
+                        ReadOnlyMemory<byte>.Empty,
+                        CancellationToken.None).GetAwaiter().GetResult();
+                Require(drift.Status == ProcessExecutionStatus.Rejected);
+                Require(controller.IsPoisoned);
+                Require(runner.CallCount == 3);
+                Require(factory.OpenAsync(expectedPin, CancellationToken.None)
+                    .GetAwaiter().GetResult() is null);
+                Require(runner.CallCount == 3);
+            }
+
+            PinBoundProcessBindingController disposalController = new(
+                catalog,
+                new PureIdentityReader());
+            ActivatePureController(disposalController, catalog, expectedPin, pinSample);
+            byte[] ownedFirst = pinSample.ToArray();
+            byte[] ownedSecond = pinSample.ToArray();
+            using (var untransferred = new PinBoundProcessSession(
+                disposalController,
+                runner,
+                ownedFirst,
+                ownedSecond))
+            {
+            }
+            Require(ownedFirst.All(static value => value == 0));
+            Require(ownedSecond.All(static value => value == 0));
+            Require(disposalController.IsPoisoned);
+
+            PinBoundProcessBindingController inactive = new(catalog, new PureIdentityReader());
+            byte[] failedFirst = pinSample.ToArray();
+            byte[] failedSecond = pinSample.ToArray();
+            ExpectReason(
+                () => _ = new PinBoundProcessSession(
+                    inactive,
+                    runner,
+                    failedFirst,
+                    failedSecond),
+                OperatorReason.PinGateFailed);
+            Require(failedFirst.All(static value => value == 0));
+            Require(failedSecond.All(static value => value == 0));
+            Require(inactive.IsPoisoned);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinSample);
+        }
+    }
+
+    private static void ActivatePureController(
+        PinBoundProcessBindingController controller,
+        PureBindingCatalog catalog,
+        string expectedPin,
+        byte[] pinSample)
+    {
+        FixedProcessRequest collect = FixedProcessCatalog.CreateCollectPins(expectedPin);
+        FixedProcessLocation location = catalog.Resolve(collect.Operation, collect.Executable);
+        ConfirmPureBootstrap(controller, collect, location);
+        Require(controller.Activate(expectedPin, pinSample, pinSample));
+    }
+
+    private static void ConfirmPureBootstrap(
+        PinBoundProcessBindingController controller,
+        FixedProcessRequest collect,
+        FixedProcessLocation location)
+    {
+        for (int index = 0; index < 2; index++)
+        {
+            using IFixedProcessBindingLease lease = controller.TryAcquire(collect, location) ??
+                throw new InvalidOperationException();
+            Require(lease.ConfirmBeforeExecution());
+            Require(lease.ConfirmAfterExecution());
+        }
+    }
+
+    private static string BuildVerifiedPinSample(out byte[] sample)
+    {
+        Dictionary<string, string> package = new(StringComparer.Ordinal)
+        {
+            ["inf"] = "731f25e1e30ee649307cb47bb9d0f2051c2cb8a14a35f62bbdbdf377c65d954f",
+            ["sys"] = "ee8cea668f2b76ce5417739c1eb664f6ecfa26a926aa161e946306be71c22b2f",
+            ["cat"] = "eaf3cd955b8275f79967e05d7704a876877c7b50edda8849f4fc1b3d2825aa5c",
+        };
+        Dictionary<string, string> tools = new(StringComparer.Ordinal)
+        {
+            ["readiness"] = PinBoundProcessBindingController.ComputeReadinessToolPin(
+                new Dictionary<string, FixedFileIdentity>(StringComparer.Ordinal)
+                {
+                    ["readiness/script"] = PureIdentity(
+                        "readiness/script",
+                        FixedBindingPathKind.File,
+                        Digest('a')),
+                    ["readiness/bcdedit"] = PureIdentity(
+                        "readiness/bcdedit",
+                        FixedBindingPathKind.File,
+                        Digest('a')),
+                    ["loader/app/windows-powershell/file/0000"] = PureIdentity(
+                        "loader/app/windows-powershell/file/0000",
+                        FixedBindingPathKind.File,
+                        Digest('a')),
+                    ["loader/app/windows-powershell/membership"] = PureIdentity(
+                        "loader/app/windows-powershell/membership",
+                        FixedBindingPathKind.ExactDirectoryMembership,
+                        Digest('7')),
+                    ["loader/cwd/wvac/membership"] = PureIdentity(
+                        "loader/cwd/wvac/membership",
+                        FixedBindingPathKind.ExactDirectoryMembership,
+                        Digest('6')),
+                }),
+            ["observer"] = Digest('2'),
+            ["liveHarness"] = Digest('3'),
+            ["protectedReceipts"] = Digest('4'),
+            ["devgen"] = "ad37b38853566b750bf4b6cb21eefe771e567e6cdb9c7a79c716a0e64bd23170",
+            ["inf2cat"] = "b594728d38b271979367abc8060a971b8e42422738009be126710b1f5dd0fcbc",
+            ["signtool"] = "010b6a17fd7803e3fc74af1f2e89bbd2bd225aab5f3368f4ed7d7ea4a09eb287",
+            ["pnputil"] = Digest('5'),
+        };
+        Dictionary<string, object?> unsigned = new()
+        {
+            ["schema"] = "WVAC_X64_VERIFIED_PIN_SET_V1",
+            ["mutatesSystem"] = false,
+            ["sourceCommit"] = new string('a', 40),
+            ["sourceTree"] = new string('b', 40),
+            ["observerSourceCommit"] = new string('c', 40),
+            ["observerSourceTree"] = new string('d', 40),
+            ["packageSha256"] = package,
+            ["toolPins"] = tools,
+        };
+        byte[] canonical = StrictJson.Canonicalize(StrictJson.ToElement(unsigned));
+        byte[] prefix = Encoding.UTF8.GetBytes("WVAC_X64_PIN_SET_V1\0pin-set\0");
+        string digest;
+        try
+        {
+            digest = Convert.ToHexString(SHA256.HashData([.. prefix, .. canonical]))
+                .ToLowerInvariant();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(prefix);
+            CryptographicOperations.ZeroMemory(canonical);
+        }
+        unsigned["pinSetSha256"] = digest;
+        byte[] body = StrictJson.Canonicalize(StrictJson.ToElement(unsigned));
+        sample = [.. body, (byte)'\n'];
+        CryptographicOperations.ZeroMemory(body);
+        return digest;
+    }
+
+    private static FixedFileIdentity PureIdentity(
+        string logicalId,
+        FixedBindingPathKind kind,
+        string sha256) => new(
+            logicalId,
+            kind,
+            volumeSerialNumber: 1,
+            fileIndex: 2,
+            length: 3,
+            lastWriteFileTime: 4,
+            attributes: 0,
+            sha256);
+
+    private static void PreCancelledRequestNeverCreatesChild()
+    {
+        FixedProcessRequest request = CreateStdinTestRequest();
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeProcessFactory processes = new(child);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            processes);
+        using CancellationTokenSource cancellation = new();
+        cancellation.Cancel();
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            cancellation.Token).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Cancelled);
+        Require(processes.CreateCount == 0);
+        Require(child.ResumeCallCount == 0);
+        Require(!child.CodeStarted);
+        Require(request.Stdin.All(static value => value == 0));
+    }
+
+    private static void UntrustedBindingNeverCreatesChild()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeProcessFactory processes = new(child);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            processes,
+            bindingTrusted: false);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Rejected);
+        Require(processes.CreateCount == 0);
+        Require(child.ResumeCallCount == 0);
+
+        FixedProcessRunner defaultRunner = new(new SafeLocationResolver());
+        using ProcessExecutionResult defaultResult = defaultRunner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(defaultResult.Status == ProcessExecutionStatus.Rejected);
+    }
+
+    private static void CancellationAfterAssignmentNeverResumesChild()
+    {
+        using CancellationTokenSource cancellation = new();
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeProcessFactory processes = new(child);
+        FakeKillOnCloseJob job = new(
+            assignSucceeded: true,
+            onAssigned: cancellation.Cancel);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            new FakeProcessRunnerClock(),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            cancellation.Token).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Cancelled);
+        Require(processes.CreateCount == 1);
+        Require(child.ResumeCallCount == 0);
+        Require(!child.CodeStarted);
+        Require(!result.ProcessMayBeAlive);
+        Require(!result.ProcessMayHaveRun);
+    }
+
+    private static void BindingBreakAfterAssignmentNeverResumesChild()
+    {
+        FakeBindingLease binding = new();
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeProcessFactory processes = new(child);
+        FakeKillOnCloseJob job = new(
+            assignSucceeded: true,
+            onAssigned: binding.RequestBreak);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            new FakeProcessRunnerClock(),
+            processes,
+            bindingLease: binding);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Rejected);
+        Require(processes.CreateCount == 1);
+        Require(child.ResumeCallCount == 0);
+        Require(!child.CodeStarted);
+        Require(!result.ProcessMayBeAlive);
+        Require(!result.ProcessMayHaveRun);
+        Require(binding.ReportedProcessTreeStopped == true);
+    }
+
+    private static void BindingBreakImmediatelyBeforeNativeResumeNeverRuns()
+    {
+        FakeBindingLease binding = new();
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeKillOnCloseJob job = new(assignSucceeded: true);
+        FakeResumeCancellationSeam seam = new(before: binding.RequestBreak);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            new FakeProcessRunnerClock(),
+            resumeSeam: seam,
+            bindingLease: binding);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Rejected);
+        Require(seam.BeforeCallCount == 1);
+        Require(child.ResumeCallCount == 0);
+        Require(!child.CodeStarted);
+        Require(!result.ProcessMayBeAlive);
+        Require(!result.ProcessMayHaveRun);
+        Require(binding.ReportedProcessTreeStopped == true);
+    }
+
+    private static void BindingBreakDuringSecretWriteRejectsEvidence()
+    {
+        byte[] secret = Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray();
+        FixedProcessRequest request = FixedProcessCatalog.Create(
+            FixedProcessOperation.LiveAudioSnapshotDigest,
+            secret: secret);
+        FakeBindingLease binding = new();
+        FakeChildProcess child = new(
+            Encoding.UTF8.GetBytes("must-not-be-evidence"),
+            [],
+            exitInitially: false)
+        {
+            SecretChannelAvailable = true,
+            BlockSecretWrite = true,
+            OnSecretWriteStarted = binding.RequestBreak,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            new FakeProcessFactory(child) { SupportsAuditedSecretChannel = true },
+            bindingLease: binding);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Rejected);
+        Require(result.Stdout.Length == 0);
+        Require(result.ProcessMayHaveRun);
+        Require(!result.ProcessMayBeAlive);
+        Require(child.ResumeCallCount == 1);
+        Require(binding.ReportedProcessTreeStopped == true);
+        Require(request.Secret.All(static value => value == 0));
+        CryptographicOperations.ZeroMemory(secret);
+    }
+
+    private static void BindingBreakDuringStdinWriteRejectsEvidence()
+    {
+        FixedProcessRequest request = CreateStdinTestRequest();
+        FakeBindingLease binding = new();
+        FakeChildProcess child = new(
+            Encoding.UTF8.GetBytes("must-not-be-evidence"),
+            [],
+            exitInitially: false)
+        {
+            SecretChannelAvailable = true,
+            BlockStdinWrite = true,
+            OnStdinWriteStarted = binding.RequestBreak,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            new FakeProcessFactory(child) { SupportsAuditedSecretChannel = true },
+            bindingLease: binding);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Rejected);
+        Require(result.Stdout.Length == 0);
+        Require(result.ProcessMayHaveRun);
+        Require(!result.ProcessMayBeAlive);
+        Require(child.ResumeCallCount == 1);
+        Require(binding.ReportedProcessTreeStopped == true);
+        Require(request.Stdin.All(static value => value == 0));
+        Require(request.Secret.All(static value => value == 0));
+    }
+
+    private static void BindingBreakWhileAwaitingExitRejectsEvidence()
+    {
+        FakeBindingLease binding = new();
+        FakeChildProcess child = new(
+            Encoding.UTF8.GetBytes("must-not-be-evidence"),
+            [],
+            exitInitially: false);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            bindingLease: binding);
+        Task<ProcessExecutionResult> pending = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).AsTask();
+        Require(SpinWait.SpinUntil(
+            () => child.ResumeCallCount == 1 && !pending.IsCompleted,
+            TimeSpan.FromSeconds(2)));
+        binding.RequestBreak();
+
+        using ProcessExecutionResult result = pending.GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Rejected);
+        Require(result.Stdout.Length == 0);
+        Require(result.ProcessMayHaveRun);
+        Require(!result.ProcessMayBeAlive);
+        Require(child.ResumeCallCount == 1);
+        Require(binding.ReportedProcessTreeStopped == true);
+    }
+
+    private static void MembershipDriftAfterContainmentNeverResumesChild()
+    {
+        string expectedPin = BuildVerifiedPinSample(out byte[] pinSample);
+        try
+        {
+            foreach (string membershipLogicalId in new[]
+            {
+                "dotnet/runtime-parent-membership",
+                "dotnet/hostfxr-parent-membership",
+            })
+            {
+                AssertMembershipDriftAfterContainmentNeverResumesChild(
+                    expectedPin,
+                    pinSample,
+                    FixedProcessOperation.ProtectedReceiptsSelftest,
+                    membershipLogicalId,
+                    driftRevision: 1);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinSample);
+        }
+    }
+
+    private static void OutputMembershipDriftAfterContainmentNeverResumesChild()
+    {
+        string expectedPin = BuildVerifiedPinSample(out byte[] pinSample);
+        try
+        {
+            foreach ((string membershipLogicalId, FixedProcessOperation operation) in
+            new (string, FixedProcessOperation)[]
+            {
+                ("output/proof-operator/membership", FixedProcessOperation.CollectReadiness),
+                ("output/protected-receipts/membership",
+                    FixedProcessOperation.ProtectedReceiptsSelftest),
+                ("output/live-audio/membership", FixedProcessOperation.LiveAudioSelftest),
+            })
+            {
+                foreach ((string _, int revision) in new (string, int)[]
+                {
+                    ("sibling-add", 1),
+                    ("sibling-delete", 2),
+                    ("sibling-rename", 3),
+                })
+                {
+                    AssertMembershipDriftAfterContainmentNeverResumesChild(
+                        expectedPin,
+                        pinSample,
+                        operation,
+                        membershipLogicalId,
+                        revision);
+                }
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinSample);
+        }
+    }
+
+    private static void AssertMembershipDriftAfterContainmentNeverResumesChild(
+        string expectedPin,
+        byte[] pinSample,
+        FixedProcessOperation operation,
+        string membershipLogicalId,
+        int driftRevision)
+    {
+        PureBindingCatalog catalog = new();
+        PureIdentityReader identities = new()
+        {
+            DriftRevision = driftRevision,
+        };
+        PinBoundProcessBindingController controller = new(catalog, identities);
+        ActivatePureController(controller, catalog, expectedPin, pinSample);
+
+        byte[] forgedStdout = Encoding.UTF8.GetBytes("{\"forged\":true}\n");
+        try
+        {
+            FakeChildProcess child = new(forgedStdout, [], exitInitially: false);
+            FakeProcessFactory processes = new(child);
+            FakeKillOnCloseJob job = new(
+                assignSucceeded: true,
+                onAssigned: () => identities.DriftLogicalId = membershipLogicalId);
+            FixedProcessRunner runner = new(
+                catalog,
+                controller,
+                processes,
+                new FakeKillOnCloseJobFactory(job),
+                new FakeProcessRunnerClock());
+            FixedProcessRequest request = FixedProcessCatalog.Create(operation);
+
+            using ProcessExecutionResult result = runner.RunAsync(
+                request,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(result.Status == ProcessExecutionStatus.Rejected);
+            Require(result.ExitCode is null);
+            Require(result.Stdout.Length == 0 && result.StdoutBytes == 0);
+            Require(result.StdoutSha256 == StrictJson.Sha256Hex([]));
+            Require(result.StderrBytes == 0);
+            Require(!result.ProcessMayHaveRun);
+            Require(!result.ProcessMayBeAlive);
+            Require(processes.CreateCount == 1);
+            Require(child.ResumeCallCount == 0);
+            Require(!child.CodeStarted);
+            Require(job.TerminateCallCount >= 1);
+            Require(controller.IsPoisoned);
+            Require(request.Stdin.All(static value => value == 0));
+            Require(request.Secret.All(static value => value == 0));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(forgedStdout);
+        }
+    }
+
+    private static void CancellationImmediatelyBeforeNativeResumeNeverRuns()
+    {
+        using CancellationTokenSource cancellation = new();
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeKillOnCloseJob job = new(assignSucceeded: true);
+        FakeResumeCancellationSeam seam = new(before: cancellation.Cancel);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            new FakeProcessRunnerClock(),
+            resumeSeam: seam);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            cancellation.Token).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Cancelled);
+        Require(seam.BeforeCallCount == 1);
+        Require(seam.AfterCallCount == 0);
+        Require(child.ResumeCallCount == 0);
+        Require(!child.CodeStarted);
+        Require(!result.ProcessMayHaveRun);
+        Require(!result.ProcessMayBeAlive);
+    }
+
+    private static void CancellationImmediatelyAfterNativeResumeTerminates()
+    {
+        using CancellationTokenSource cancellation = new();
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeKillOnCloseJob job = new(assignSucceeded: true);
+        FakeResumeCancellationSeam seam = new(after: cancellation.Cancel);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            new FakeProcessRunnerClock(),
+            resumeSeam: seam);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            cancellation.Token).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Cancelled);
+        Require(seam.BeforeCallCount == 1);
+        Require(seam.AfterCallCount == 1);
+        Require(child.ResumeCallCount == 1);
+        Require(child.CodeStarted);
+        Require(result.ProcessMayHaveRun);
+        Require(!result.ProcessMayBeAlive);
+        Require(job.TerminateCallCount >= 1);
+    }
+
+    private static void CreatedCleanupUncertainIsReported()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeProcessFactory processes = new(child)
+        {
+            CreateStatus = FixedChildCreateStatus.CreatedCleanupUncertain,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.StartFailed);
+        Require(result.ProcessMayBeAlive);
+        Require(result.ExitDrainUncertain);
+        Require(result.ProcessMayHaveRun);
+        Require(processes.CreateCount == 1);
+        Require(child.ResumeCallCount == 0);
+    }
+
+    private static void NotCreatedIsDistinguishedFromCleanupUncertain()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeProcessFactory processes = new(child)
+        {
+            CreateStatus = FixedChildCreateStatus.NotCreated,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.StartFailed);
+        Require(!result.ProcessMayBeAlive);
+        Require(!result.ExitDrainUncertain);
+        Require(!result.ProcessMayHaveRun);
+        Require(processes.CreateCount == 1);
+        Require(child.ResumeCallCount == 0);
+    }
+
+    private static void ThrowingFactoryIsCleanupUncertain()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeProcessFactory processes = new(child)
+        {
+            ThrowOnCreate = true,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.StartFailed);
+        Require(result.ProcessMayBeAlive);
+        Require(result.ExitDrainUncertain);
+        Require(result.ProcessMayHaveRun);
+        Require(processes.CreateCount == 1);
+        Require(child.ResumeCallCount == 0);
+        Require(!child.CodeStarted);
+    }
+
+    private static void CreatedWithNullProcessIsCleanupUncertain()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeProcessFactory processes = new(child)
+        {
+            CreateResultOverride = new FixedChildCreateResult(
+                FixedChildCreateStatus.Created,
+                Process: null),
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.StartFailed);
+        Require(result.ProcessMayBeAlive);
+        Require(result.ExitDrainUncertain);
+        Require(result.ProcessMayHaveRun);
+        Require(processes.CreateCount == 1);
+        Require(child.ResumeCallCount == 0);
+        Require(!child.CodeStarted);
+    }
+
+    private static void AssignmentFailureNeverResumesChild()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeKillOnCloseJob job = new(assignSucceeded: false);
+        FixedProcessRunner runner = CreateRunner(child, job, new FakeProcessRunnerClock());
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.ContainmentUnavailable);
+        Require(!result.ProcessMayBeAlive);
+        Require(child.ResumeCallCount == 0);
+        Require(!child.CodeStarted);
+        Require(child.TerminateDirectCallCount == 1);
+    }
+
+    private static void OverflowTerminatesPromptly()
+    {
+        FixedProcessRequest request = FixedProcessCatalog.Create(
+            FixedProcessOperation.CollectReadiness);
+        byte[] raw = new byte[request.MaximumStdoutBytes + 1];
+        Array.Fill(raw, (byte)'x');
+        FakeChildProcess child = new(raw, Encoding.UTF8.GetBytes("raw-stderr-secret"), exitInitially: false);
+        FakeKillOnCloseJob job = new(assignSucceeded: true);
+        FixedProcessRunner runner = CreateRunner(child, job, new FakeProcessRunnerClock());
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.OutputLimitExceeded);
+        Require(!result.ProcessMayBeAlive);
+        Require(!result.ExitDrainUncertain);
+        Require(result.Stdout.Length == 0);
+        Require(result.StdoutBytes == raw.Length);
+        Require(job.TerminateCallCount >= 1);
+        Require(child.TerminateDirectCallCount == 0);
+        CryptographicOperations.ZeroMemory(raw);
+    }
+
+    private static void TimeoutTerminatesPromptly()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeKillOnCloseJob job = new(assignSucceeded: true);
+        FakeProcessRunnerClock clock = new(operationTimeoutImmediately: true);
+        FixedProcessRunner runner = CreateRunner(child, job, clock);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.TimedOut);
+        Require(!result.ProcessMayBeAlive);
+        Require(job.TerminateCallCount >= 1);
+    }
+
+    private static void BlockedStdinWriteCancellationIsBounded()
+    {
+        FixedProcessRequest request = CreateStdinTestRequest();
+        byte[] stdin = request.Stdin.ToArray();
+        using CancellationTokenSource cancellation = new();
+        FakeChildProcess child = new([], [], exitInitially: false)
+        {
+            SecretChannelAvailable = true,
+            BlockStdinWrite = true,
+            OnStdinWriteStarted = cancellation.Cancel,
+            OnStdinWriteObserved = () => Require(request.Stdin.All(static value => value == 0)),
+        };
+        FakeKillOnCloseJob job = new(assignSucceeded: true);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            new FakeProcessRunnerClock(),
+            new FakeProcessFactory(child) { SupportsAuditedSecretChannel = true });
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            cancellation.Token).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Cancelled);
+        Require(!result.ProcessMayBeAlive);
+        Require(job.TerminateCallCount >= 1);
+        Require(child.AbortStdinCallCount >= 1);
+        Require(child.ResumeCallCount == 1);
+        Require(request.Stdin.All(static value => value == 0));
+        CryptographicOperations.ZeroMemory(stdin);
+    }
+
+    private static void NeverCompletingStdinWriteRetainsLeaseUntilCompletion()
+    {
+        FixedProcessRequest request = CreateStdinTestRequest();
+        byte[] stdin = request.Stdin.ToArray();
+        using CancellationTokenSource cancellation = new();
+        FakeChildProcess child = new([], [], exitInitially: false)
+        {
+            SecretChannelAvailable = true,
+            BlockStdinWrite = true,
+            AbortCompletesStdinOperations = false,
+            OnStdinWriteStarted = cancellation.Cancel,
+        };
+        FakeKillOnCloseJob job = new(assignSucceeded: true);
+        FakeProcessRunnerClock clock = new(cleanupDeadlineImmediately: true);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            clock,
+            new FakeProcessFactory(child) { SupportsAuditedSecretChannel = true });
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            cancellation.Token).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Cancelled);
+        Require(!result.ProcessMayBeAlive);
+        Require(result.ExitDrainUncertain);
+        Require(result.ProcessMayHaveRun);
+        Require(request.Stdin.All(static value => value == 0));
+        byte[] pendingLease = child.PendingStdinLease ?? throw new InvalidOperationException();
+        Require(pendingLease.AsSpan().SequenceEqual(stdin));
+
+        child.CompleteBlockedStdinWrite();
+        Require(SpinWait.SpinUntil(
+            () => pendingLease.All(static value => value == 0),
+            TimeSpan.FromSeconds(2)));
+        CryptographicOperations.ZeroMemory(stdin);
+    }
+
+    private static void BlockedStdinCloseTimeoutIsBounded()
+    {
+        FixedProcessRequest request = CreateStdinTestRequest();
+        byte[] stdin = request.Stdin.ToArray();
+        FakeChildProcess child = new([], [], exitInitially: false)
+        {
+            SecretChannelAvailable = true,
+            BlockStdinComplete = true,
+        };
+        FakeKillOnCloseJob job = new(assignSucceeded: true);
+        FakeProcessRunnerClock clock = new(operationTimeoutImmediately: true);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            clock,
+            new FakeProcessFactory(child) { SupportsAuditedSecretChannel = true });
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.TimedOut);
+        Require(!result.ProcessMayBeAlive);
+        Require(child.AbortStdinCallCount >= 1);
+        Require(request.Stdin.All(static value => value == 0));
+        CryptographicOperations.ZeroMemory(stdin);
+    }
+
+    private static void SecretProducerHandlePolicyIsExact()
+    {
+        IntPtr stdinRead = new(10);
+        IntPtr stdoutWrite = new(11);
+        IntPtr stderrWrite = new(12);
+        IntPtr secretRead = new(13);
+        IntPtr secretWrite = new(14);
+        FixedChildHandlePlan plan = WindowsFixedChildProcessFactory.BuildHandlePlan(
+            stdinRead,
+            stdoutWrite,
+            stderrWrite,
+            secretRead,
+            secretWrite);
+        Require(plan.InheritedHandles.SequenceEqual(
+            [stdinRead, stdoutWrite, stderrWrite, secretRead]));
+        Require(!plan.InheritedHandles.Contains(secretWrite));
+        Require(plan.SecretRead == secretRead);
+        Require(plan.SecretWrite == secretWrite);
+
+        Dictionary<string, string?> environment =
+            WindowsFixedChildProcessFactory.BuildChildEnvironment(
+                new Dictionary<string, string?>(),
+                secretRead);
+        Require(environment.Count == 1);
+        Require(environment.TryGetValue(
+            WindowsFixedChildProcessFactory.SecretPipeHandleEnvironmentVariable,
+            out string? handleText));
+        Require(handleText == "13");
+        Require(!environment.ContainsKey(
+            WindowsFixedChildProcessFactory.LegacySecretEnvironmentVariable));
+        Require(!handleText!.StartsWith('0'));
+
+        ExpectReason(
+            () => WindowsFixedChildProcessFactory.BuildChildEnvironment(
+                new Dictionary<string, string?>
+                {
+                    [WindowsFixedChildProcessFactory.LegacySecretEnvironmentVariable] =
+                        "legacy-secret",
+                },
+                secretRead),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => WindowsFixedChildProcessFactory.BuildChildEnvironment(
+                new Dictionary<string, string?>
+                {
+                    [WindowsFixedChildProcessFactory.SecretPipeHandleEnvironmentVariable] = "13",
+                },
+                secretRead),
+            OperatorReason.ProcessRejected);
+    }
+
+    private static void ExactSecretIsWrittenAndClosedWithoutLeakage()
+    {
+        byte[] secret = Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray();
+        string expectedDigest = Convert.ToHexString(SHA256.HashData(secret)).ToLowerInvariant();
+        string secretHex = Convert.ToHexString(secret);
+        FixedProcessRequest request = FixedProcessCatalog.Create(
+            FixedProcessOperation.LiveAudioSnapshotDigest,
+            secret: secret);
+        FakeChildProcess child = new(
+            Encoding.UTF8.GetBytes("{\"code\":\"privacy_safe\"}"),
+            [],
+            exitInitially: true)
+        {
+            SecretChannelAvailable = true,
+            OnSecretWriteObserved = () =>
+                Require(request.Secret.All(static value => value == 0)),
+        };
+        FakeProcessFactory processes = new(child)
+        {
+            SupportsAuditedSecretChannel = true,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Completed);
+        Require(result.ProcessMayHaveRun);
+        Require(!result.ProcessMayBeAlive);
+        Require(processes.CreateCount == 1);
+        Require(processes.LastCreateSecretChannel);
+        System.Diagnostics.ProcessStartInfo startInfo = processes.LastStartInfo ??
+            throw new InvalidOperationException();
+        Require(startInfo.ArgumentList.SequenceEqual(["snapshot-digest"]));
+        Require(startInfo.Environment.Count == 0);
+        Require(!startInfo.ArgumentList.Any(
+            value => value.Contains(secretHex, StringComparison.OrdinalIgnoreCase)));
+        Require(child.SecretPayloadLength == 32);
+        Require(child.SecretPayloadSha256 == expectedDigest);
+        Require(child.SecretCompleteCallCount == 1);
+        Require(request.Secret.All(static value => value == 0));
+        Require(!Encoding.UTF8.GetString(result.Stdout)
+            .Contains(secretHex, StringComparison.OrdinalIgnoreCase));
+        CryptographicOperations.ZeroMemory(secret);
+    }
+
+    private static void SecretWriteTimeoutIsBounded()
+    {
+        byte[] secret = RandomNumberGenerator.GetBytes(32);
+        FixedProcessRequest request = FixedProcessCatalog.Create(
+            FixedProcessOperation.LiveAudioSnapshotDigest,
+            secret: secret);
+        FakeChildProcess child = new([], [], exitInitially: false)
+        {
+            SecretChannelAvailable = true,
+            BlockSecretWrite = true,
+        };
+        FakeProcessFactory processes = new(child)
+        {
+            SupportsAuditedSecretChannel = true,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(operationTimeoutImmediately: true),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.TimedOut);
+        Require(result.ProcessMayHaveRun);
+        Require(!result.ProcessMayBeAlive);
+        Require(child.AbortSecretCallCount >= 1);
+        Require(request.Secret.All(static value => value == 0));
+        CryptographicOperations.ZeroMemory(secret);
+    }
+
+    private static void SecretWriteCancellationIsBounded()
+    {
+        byte[] secret = RandomNumberGenerator.GetBytes(32);
+        FixedProcessRequest request = FixedProcessCatalog.Create(
+            FixedProcessOperation.LiveAudioSnapshotDigest,
+            secret: secret);
+        using CancellationTokenSource cancellation = new();
+        FakeChildProcess child = new([], [], exitInitially: false)
+        {
+            SecretChannelAvailable = true,
+            BlockSecretWrite = true,
+            OnSecretWriteStarted = cancellation.Cancel,
+        };
+        FakeProcessFactory processes = new(child)
+        {
+            SupportsAuditedSecretChannel = true,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            cancellation.Token).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Cancelled);
+        Require(result.ProcessMayHaveRun);
+        Require(!result.ProcessMayBeAlive);
+        Require(child.AbortSecretCallCount >= 1);
+        Require(request.Secret.All(static value => value == 0));
+        CryptographicOperations.ZeroMemory(secret);
+    }
+
+    private static void NeverCompletingSecretWriteRetainsLeaseUntilCompletion()
+    {
+        byte[] secret = Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray();
+        FixedProcessRequest request = FixedProcessCatalog.Create(
+            FixedProcessOperation.LiveAudioSnapshotDigest,
+            secret: secret);
+        using CancellationTokenSource cancellation = new();
+        FakeChildProcess child = new([], [], exitInitially: false)
+        {
+            SecretChannelAvailable = true,
+            BlockSecretWrite = true,
+            AbortCompletesSecretOperations = false,
+            OnSecretWriteStarted = cancellation.Cancel,
+        };
+        FakeProcessFactory processes = new(child)
+        {
+            SupportsAuditedSecretChannel = true,
+        };
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock(cleanupDeadlineImmediately: true),
+            processes);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            request,
+            cancellation.Token).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Cancelled);
+        Require(!result.ProcessMayBeAlive);
+        Require(result.ExitDrainUncertain);
+        Require(result.ProcessMayHaveRun);
+        Require(request.Secret.All(static value => value == 0));
+        byte[] pendingLease = child.PendingSecretLease ?? throw new InvalidOperationException();
+        Require(pendingLease.AsSpan().SequenceEqual(secret));
+
+        child.CompleteBlockedSecretWrite();
+        Require(SpinWait.SpinUntil(
+            () => pendingLease.All(static value => value == 0),
+            TimeSpan.FromSeconds(2)));
+        CryptographicOperations.ZeroMemory(secret);
+    }
+
+    private static void DelayedDescendantMustReachZero()
+    {
+        FakeChildProcess child = new([], [], exitInitially: true);
+        FakeKillOnCloseJob job = new(
+            assignSucceeded: true,
+            accountingSequence: [2, 1, 0]);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            job,
+            new FakeProcessRunnerClock(accountingPollImmediately: true));
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Completed);
+        Require(!result.ProcessMayBeAlive);
+        Require(job.AccountingReadCount == 3);
+        Require(job.CloseObservedAfterZero);
+    }
+
+    private static void ActiveProcessReadbackFailureIsUncertain()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false);
+        FakeKillOnCloseJob job = new(
+            assignSucceeded: true,
+            terminateSucceeded: true,
+            closeSucceeded: true,
+            accountingSequence: [1],
+            repeatLastAccounting: true);
+        FakeProcessRunnerClock clock = new(
+            operationTimeoutImmediately: true,
+            cleanupDeadlineImmediately: true,
+            accountingPollImmediately: true);
+        FixedProcessRunner runner = CreateRunner(child, job, clock);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.TimedOut);
+        Require(result.ProcessMayBeAlive);
+        Require(job.TerminateCallCount >= 1);
+        Require(job.CloseCallCount >= 1);
+        Require(job.AccountingReadCount >= 1);
+        Require(!job.CloseObservedAfterZero);
+    }
+
+    private static void TerminationFailureIsUncertain()
+    {
+        FakeChildProcess child = new([], [], exitInitially: false)
+        {
+            TerminateDirectSucceeds = false,
+        };
+        FakeKillOnCloseJob job = new(
+            assignSucceeded: true,
+            terminateSucceeded: false,
+            signalExitOnTermination: false,
+            accountingSequence: [1],
+            repeatLastAccounting: true);
+        FakeProcessRunnerClock clock = new(
+            operationTimeoutImmediately: true,
+            cleanupDeadlineImmediately: true,
+            accountingPollImmediately: true);
+        FixedProcessRunner runner = CreateRunner(child, job, clock);
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.TimedOut);
+        Require(result.ProcessMayBeAlive);
+        Require(result.ExitDrainUncertain);
+        Require(result.ProcessMayHaveRun);
+        Require(job.TerminateCallCount >= 1);
+        Require(child.TerminateDirectCallCount >= 1);
+    }
+
+    private static void StderrIsNeverRetained()
+    {
+        const string secret = "raw-stderr-must-not-survive";
+        FakeChildProcess child = new(
+            Encoding.UTF8.GetBytes("{\"code\":\"safe\"}"),
+            Encoding.UTF8.GetBytes(secret),
+            exitInitially: true);
+        FixedProcessRunner runner = CreateRunner(
+            child,
+            new FakeKillOnCloseJob(assignSucceeded: true),
+            new FakeProcessRunnerClock());
+
+        using ProcessExecutionResult result = runner.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectReadiness),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Status == ProcessExecutionStatus.Completed);
+        Require(!Encoding.UTF8.GetString(result.Stdout).Contains(secret, StringComparison.Ordinal));
+        Require(!result.ToString()!.Contains(secret, StringComparison.Ordinal));
+        string[] propertyNames = typeof(ProcessExecutionResult)
+            .GetProperties(System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Public)
+            .Select(static property => property.Name)
+            .ToArray();
+        Require(!propertyNames.Contains("Stderr", StringComparer.Ordinal));
+    }
+
+    private static void ProductionPreflightCollectorPureTests()
+    {
+        ProductionPreflightCollectorBuildsExactSemanticEvidence();
+        ProductionPreflightCollectorStopsAtEveryFirstFailure();
+        ProductionPreflightCollectorRejectsGenericSourceEvidence();
+        ProductionPreflightCollectorRejectsUntrustedProcessEnvelopes();
+        ProductionPreflightCollectorRejectsPinDriftBeforeKeyCreation();
+        ProductionPreflightCollectorZeroizesOnCancellation();
+    }
+
+    private static void ProductionPreflightCollectorBuildsExactSemanticEvidence()
+    {
+        CollectorFixture fixture = new();
+        byte[] key = Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray();
+        FakePreflightSession session = fixture.CreateSession(key);
+        ProductionPreflightEvidenceCollector collector = new(
+            new FakePreflightSessionFactory(session),
+            () => key);
+
+        RawPreflightCollectionResult result = collector.CollectAsync(
+            fixture.ExpectedPinSetSha256,
+            CancellationToken.None).GetAwaiter().GetResult();
+        try
+        {
+            Require(result.Succeeded);
+            Require(result.Reason == OperatorReason.Ok);
+            Require(result.PrivacyDigestKey.SequenceEqual(key));
+            Require(key.Any(static value => value != 0));
+            Require(session.Disposed);
+            Require(session.Calls.SequenceEqual(Enum.GetValues<PreflightProcessStep>()));
+            Require(session.KeyChecks.All(static check => check.MatchedExpectedKey));
+
+            HashSet<PreflightProcessStep> keyedSteps =
+            [
+                PreflightProcessStep.BaselineSnapshotFirst,
+                PreflightProcessStep.BaselineSnapshotSecond,
+                PreflightProcessStep.OrdinarySnapshotBefore,
+                PreflightProcessStep.OrdinarySnapshotAfter,
+            ];
+            foreach (PreflightKeyCheck check in session.KeyChecks)
+            {
+                Require(check.KeyLength == (keyedSteps.Contains(check.Step) ? 32 : 0));
+            }
+
+            JsonElement request = result.CloneValidationRequest();
+            ManifestV2.ValidatedPreflightV2 validated =
+                ManifestV2.ValidatedPreflightV2.Parse(request);
+            Require(validated.ApprovedPinSetSha256 == fixture.ExpectedPinSetSha256);
+            JsonElement source = request.GetProperty("preflightEvidence")
+                .GetProperty("sourceVerification");
+            string[] sourceNames = source.EnumerateObject()
+                .Select(static property => property.Name)
+                .OrderBy(static name => name, StringComparer.Ordinal)
+                .ToArray();
+            Require(sourceNames.SequenceEqual(new[]
+            {
+                "liveHarnessSelftest",
+                "protectedReceiptsSelftest",
+                "schema",
+            }));
+            Require(!source.TryGetProperty("wvacCore", out _));
+            Require(!source.TryGetProperty("wvacNative", out _));
+            Require(!source.TryGetProperty("chappyObserver", out _));
+            Require(fixture.FirstPinReference.All(static value => value == 0));
+            Require(fixture.SecondPinReference.All(static value => value == 0));
+        }
+        finally
+        {
+            result.Dispose();
+        }
+
+        Require(key.All(static value => value == 0));
+    }
+
+    private static void ProductionPreflightCollectorStopsAtEveryFirstFailure()
+    {
+        PreflightProcessStep[] steps = Enum.GetValues<PreflightProcessStep>();
+        for (int failureIndex = 0; failureIndex < steps.Length; failureIndex++)
+        {
+            CollectorFixture fixture = new();
+            byte[] key = Enumerable.Range(33, 32).Select(static value => (byte)value).ToArray();
+            FakePreflightSession session = fixture.CreateSession(
+                key,
+                failureStep: steps[failureIndex]);
+            ProductionPreflightEvidenceCollector collector = new(
+                new FakePreflightSessionFactory(session),
+                () => key);
+
+            using RawPreflightCollectionResult result = collector.CollectAsync(
+                fixture.ExpectedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.ProcessRejected);
+            Require(session.Disposed);
+            Require(session.Calls.SequenceEqual(steps.Take(failureIndex + 1)));
+            Require(key.All(static value => value == 0));
+            Require(fixture.FirstPinReference.All(static value => value == 0));
+            Require(fixture.SecondPinReference.All(static value => value == 0));
+        }
+    }
+
+    private static void ProductionPreflightCollectorRejectsGenericSourceEvidence()
+    {
+        foreach (PreflightProcessStep genericStep in new[]
+        {
+            PreflightProcessStep.LiveAudioSelftest,
+            PreflightProcessStep.ProtectedReceiptsSelftest,
+        })
+        {
+            CollectorFixture fixture = new();
+            fixture.SetJsonLine(genericStep, 0, StrictJson.ToElement(
+                new Dictionary<string, object?>
+                {
+                    ["status"] = "test_summary",
+                    ["passed"] = true,
+                    ["stdoutSha256"] = Digest('a'),
+                }));
+            byte[] key = Enumerable.Repeat((byte)0x5a, 32).ToArray();
+            FakePreflightSession session = fixture.CreateSession(key);
+            ProductionPreflightEvidenceCollector collector = new(
+                new FakePreflightSessionFactory(session),
+                () => key);
+
+            using RawPreflightCollectionResult result = collector.CollectAsync(
+                fixture.ExpectedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            int failureIndex = Array.IndexOf(
+                Enum.GetValues<PreflightProcessStep>(),
+                genericStep);
+            Require(session.Calls.Count == failureIndex + 1);
+            Require(session.Calls[^1] == genericStep);
+            Require(!session.Calls.Contains(PreflightProcessStep.RootAbsentEnd));
+            Require(key.All(static value => value == 0));
+            Require(fixture.FirstPinReference.All(static value => value == 0));
+            Require(fixture.SecondPinReference.All(static value => value == 0));
+        }
+    }
+
+    private static void ProductionPreflightCollectorRejectsUntrustedProcessEnvelopes()
+    {
+        Func<FakeProcessDefinition, ProcessExecutionResult>[] corruptions =
+        [
+            definition => CompletedProcess(new FakeProcessDefinition(
+                definition.ExitCode + 1,
+                definition.Stdout)),
+            definition => CompletedProcess(
+                definition,
+                stdoutBytes: definition.Stdout.LongLength + 1),
+            definition => CompletedProcess(
+                definition,
+                stdoutSha256: Digest('f')),
+            definition => CompletedProcess(
+                definition,
+                stderrBytes: 1,
+                stderrSha256: Digest('e')),
+            definition => CompletedProcess(definition, processMayBeAlive: true),
+            definition => CompletedProcess(definition, exitDrainUncertain: true),
+            definition => CompletedProcess(definition, processMayHaveRun: false),
+        ];
+
+        foreach (Func<FakeProcessDefinition, ProcessExecutionResult> corruption in corruptions)
+        {
+            CollectorFixture fixture = new();
+            byte[] key = Enumerable.Repeat((byte)0x6b, 32).ToArray();
+            FakePreflightSession session = fixture.CreateSession(
+                key,
+                resultOverride: (step, definition) =>
+                    step == PreflightProcessStep.RootAbsentStart
+                        ? corruption(definition)
+                        : null);
+            ProductionPreflightEvidenceCollector collector = new(
+                new FakePreflightSessionFactory(session),
+                () => key);
+
+            using RawPreflightCollectionResult result = collector.CollectAsync(
+                fixture.ExpectedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            Require(session.Calls.SequenceEqual(
+                new[] { PreflightProcessStep.RootAbsentStart }));
+            Require(key.All(static value => value == 0));
+            Require(fixture.FirstPinReference.All(static value => value == 0));
+            Require(fixture.SecondPinReference.All(static value => value == 0));
+        }
+    }
+
+    private static void ProductionPreflightCollectorRejectsPinDriftBeforeKeyCreation()
+    {
+        CollectorFixture fixture = new(secondPinSourceCommit: new string('9', 40));
+        int keyCreationCount = 0;
+        FakePreflightSession session = fixture.CreateSession(expectedKey: []);
+        ProductionPreflightEvidenceCollector collector = new(
+            new FakePreflightSessionFactory(session),
+            () =>
+            {
+                keyCreationCount++;
+                return RandomNumberGenerator.GetBytes(32);
+            });
+
+        using RawPreflightCollectionResult result = collector.CollectAsync(
+            fixture.ExpectedPinSetSha256,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!result.Succeeded);
+        Require(result.Reason == OperatorReason.PinGateFailed);
+        Require(keyCreationCount == 0);
+        Require(session.Calls.Count == 0);
+        Require(session.Disposed);
+        Require(fixture.FirstPinReference.All(static value => value == 0));
+        Require(fixture.SecondPinReference.All(static value => value == 0));
+    }
+
+    private static void ProductionPreflightCollectorZeroizesOnCancellation()
+    {
+        CollectorFixture fixture = new();
+        byte[] key = Enumerable.Repeat((byte)0x7c, 32).ToArray();
+        using CancellationTokenSource cancellation = new();
+        FakePreflightSession session = fixture.CreateSession(
+            key,
+            cancelAtStep: PreflightProcessStep.DiagnosticProbeFirst,
+            cancellationSource: cancellation);
+        ProductionPreflightEvidenceCollector collector = new(
+            new FakePreflightSessionFactory(session),
+            () => key);
+
+        try
+        {
+            _ = collector.CollectAsync(
+                fixture.ExpectedPinSetSha256,
+                cancellation.Token).GetAwaiter().GetResult();
+            throw new InvalidOperationException();
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+
+        Require(session.Disposed);
+        Require(session.Calls[^1] == PreflightProcessStep.DiagnosticProbeFirst);
+        Require(!session.Calls.Contains(PreflightProcessStep.DiagnosticProbeSecond));
+        Require(key.All(static value => value == 0));
+        Require(fixture.FirstPinReference.All(static value => value == 0));
+        Require(fixture.SecondPinReference.All(static value => value == 0));
+    }
+
+    private static void ReceiptAuthorityTests()
+    {
+        PreflightPinMismatchDoesNotInitializeReceipt();
+        PreflightRecoversOrCleansIncompleteInitializationExactlyOnce();
+        PreflightNeverCleansAuthenticatedActiveRun();
+        SnapshotStatePrioritizesRequiredSecurityReadback();
+        AdvanceAndStatusReplayJournalAndPin();
+        SealedPassCleanupIsAdvanceOwnedAndCrashRecoverable();
+        ConservativeFailureSafetyCombinesReceiptAndEphemeralState();
+        ServiceFailuresDoNotExposeRawPrivateValues();
+    }
+
+    private static void PreflightPinMismatchDoesNotInitializeReceipt()
+    {
+        using TempReceiptScope scope = new();
+        JsonElement validationRequest = ValidPreflightValidationRequest(out string approvedPin);
+        string wrongPin = DifferentDigest(approvedPin);
+        byte[] key = Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray();
+        FakeRawPreflightCollector collector = new(validationRequest, key);
+        ProofOperatorService service = new(
+            scope.Facade,
+            collector,
+            new RecordingWorkflowDriver(),
+            SafeEphemeralReader());
+
+        OperatorPublicResult result = service.PreflightAsync(
+            new PreflightRequest(wrongPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!result.Ok);
+        Require(!result.GatePassed);
+        Require(!result.ForwardAllowed);
+        Require(result.Reason == "pin_gate_failed");
+        Require(result.State == "pin_gate_failed");
+        Require(!result.SystemMutated);
+        Require(!Directory.Exists(scope.RootPath));
+        Require(collector.CallCount == 1);
+        Require(collector.KeyReference.All(static value => value == 0));
+    }
+
+    private static void PreflightRecoversOrCleansIncompleteInitializationExactlyOnce()
+    {
+        JsonElement validationRequest = ValidPreflightValidationRequest(out string approvedPin);
+
+        using (TempReceiptScope recoverable = new())
+        {
+            ManifestV2.ValidatedPreflightV2 validated =
+                recoverable.Facade.ValidatePreflightV2(validationRequest);
+            byte[] persistedKey = Enumerable.Range(1, 32)
+                .Select(static value => (byte)value)
+                .ToArray();
+            byte[] expectedPersistedKey = persistedKey.ToArray();
+            byte[] collectorKey = Enumerable.Range(65, 32)
+                .Select(static value => (byte)value)
+                .ToArray();
+            try
+            {
+                recoverable.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterAtomicRename;
+                ExpectReceiptReason(
+                    () => recoverable.Facade.InitializeV2(validated, persistedKey),
+                    Wvac.ProtectedReceipts.Reason.StorageFailure);
+                string runPath = Directory.GetDirectories(recoverable.RootPath).Single();
+                string incompleteRunId = Path.GetFileName(runPath);
+                Require(persistedKey.AsSpan().SequenceEqual(expectedPersistedKey));
+
+                FakeRawPreflightCollector collector = new(validationRequest, collectorKey);
+                ProofOperatorService service = new(
+                    recoverable.Facade,
+                    collector,
+                    new RecordingWorkflowDriver(),
+                    SafeEphemeralReader());
+                OperatorPublicResult result = service.PreflightAsync(
+                    new PreflightRequest(approvedPin),
+                    CancellationToken.None).GetAwaiter().GetResult();
+
+                Require(result.Ok && result.GatePassed && result.ForwardAllowed);
+                Require(collector.CallCount == 1);
+                Require(collector.KeyReference.All(static value => value == 0));
+                RecoverySnapshot recovered = recoverable.Facade.Verify();
+                Require(recovered.RunId == incompleteRunId);
+                Require(Directory.GetDirectories(recoverable.RootPath).Single() == runPath);
+                byte[] readback = recoverable.Facade.ReadDigestKey();
+                try
+                {
+                    Require(readback.AsSpan().SequenceEqual(expectedPersistedKey));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(readback);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(persistedKey);
+                CryptographicOperations.ZeroMemory(expectedPersistedKey);
+                CryptographicOperations.ZeroMemory(collectorKey);
+            }
+        }
+
+        using (TempReceiptScope unrecoverable = new())
+        {
+            ManifestV2.ValidatedPreflightV2 validated =
+                unrecoverable.Facade.ValidatePreflightV2(validationRequest);
+            byte[] persistedKey = Enumerable.Repeat((byte)0x44, 32).ToArray();
+            byte[] collectorKey = Enumerable.Repeat((byte)0x55, 32).ToArray();
+            try
+            {
+                unrecoverable.Store.AssetCrashPoint = AtomicAssetCrashPoint.BeforeTempCreate;
+                ExpectReceiptReason(
+                    () => unrecoverable.Facade.InitializeV2(validated, persistedKey),
+                    Wvac.ProtectedReceipts.Reason.StorageFailure);
+                FakeRawPreflightCollector collector = new(validationRequest, collectorKey);
+                ProofOperatorService service = new(
+                    unrecoverable.Facade,
+                    collector,
+                    new RecordingWorkflowDriver(),
+                    SafeEphemeralReader());
+                OperatorPublicResult result = service.PreflightAsync(
+                    new PreflightRequest(approvedPin),
+                    CancellationToken.None).GetAwaiter().GetResult();
+
+                Require(!result.Ok && !result.GatePassed && !result.ForwardAllowed);
+                Require(result.State == "state_unavailable");
+                Require(collector.CallCount == 1);
+                Require(collector.KeyReference.All(static value => value == 0));
+                Require(!Directory.Exists(unrecoverable.RootPath));
+                Require(!Directory.Exists(unrecoverable.RootPath + ".init-cleanup-v2"));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(persistedKey);
+                CryptographicOperations.ZeroMemory(collectorKey);
+            }
+        }
+
+        using (TempReceiptScope cleanupPending = new())
+        {
+            ManifestV2.ValidatedPreflightV2 validated =
+                cleanupPending.Facade.ValidatePreflightV2(validationRequest);
+            byte[] persistedKey = Enumerable.Repeat((byte)0x66, 32).ToArray();
+            byte[] collectorKey = Enumerable.Repeat((byte)0x77, 32).ToArray();
+            try
+            {
+                cleanupPending.Store.AssetCrashPoint = AtomicAssetCrashPoint.BeforeTempCreate;
+                ExpectReceiptReason(
+                    () => cleanupPending.Facade.InitializeV2(validated, persistedKey),
+                    Wvac.ProtectedReceipts.Reason.StorageFailure);
+                cleanupPending.Store.IncompleteInitializationCleanupCrashPoint =
+                    IncompleteInitializationCleanupCrashPoint.AfterRootTombstoneRename;
+                ExpectReceiptReason(
+                    () => cleanupPending.Facade.CleanupIncompleteInitialization(),
+                    Wvac.ProtectedReceipts.Reason.StorageFailure);
+                Require(!Directory.Exists(cleanupPending.RootPath));
+                Require(Directory.Exists(cleanupPending.RootPath + ".init-cleanup-v2"));
+
+                FakeRawPreflightCollector collector = new(validationRequest, collectorKey);
+                ProofOperatorService service = new(
+                    cleanupPending.Facade,
+                    collector,
+                    new RecordingWorkflowDriver(),
+                    SafeEphemeralReader());
+                OperatorPublicResult result = service.PreflightAsync(
+                    new PreflightRequest(approvedPin),
+                    CancellationToken.None).GetAwaiter().GetResult();
+
+                Require(!result.Ok && !result.GatePassed && !result.ForwardAllowed);
+                Require(collector.CallCount == 1);
+                Require(collector.KeyReference.All(static value => value == 0));
+                Require(!Directory.Exists(cleanupPending.RootPath));
+                Require(!Directory.Exists(cleanupPending.RootPath + ".init-cleanup-v2"));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(persistedKey);
+                CryptographicOperations.ZeroMemory(collectorKey);
+            }
+        }
+    }
+
+    private static void PreflightNeverCleansAuthenticatedActiveRun()
+    {
+        using TempReceiptScope scope = new();
+        JsonElement validationRequest = ValidPreflightValidationRequest(out string approvedPin);
+        ManifestV2.ValidatedPreflightV2 validated =
+            scope.Facade.ValidatePreflightV2(validationRequest);
+        byte[] persistedKey = Enumerable.Repeat((byte)0x21, 32).ToArray();
+        byte[] collectorKey = Enumerable.Repeat((byte)0x32, 32).ToArray();
+        try
+        {
+            RecoverySnapshot existing = scope.Facade.InitializeV2(validated, persistedKey);
+            FakeRawPreflightCollector collector = new(validationRequest, collectorKey);
+            ProofOperatorService service = new(
+                scope.Facade,
+                collector,
+                new RecordingWorkflowDriver(),
+                SafeEphemeralReader());
+            OperatorPublicResult result = service.PreflightAsync(
+                new PreflightRequest(approvedPin),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!result.Ok && !result.GatePassed && !result.ForwardAllowed);
+            Require(result.Reason == "state_unavailable");
+            Require(collector.CallCount == 0);
+            Require(collector.KeyReference.Any(static value => value != 0));
+            RecoverySnapshot unchanged = scope.Facade.Verify();
+            Require(unchanged.RunId == existing.RunId);
+            Require(Directory.Exists(scope.RootPath));
+            Require(!Directory.Exists(scope.RootPath + ".init-cleanup-v2"));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(persistedKey);
+            CryptographicOperations.ZeroMemory(collectorKey);
+        }
+    }
+
+    private static void SnapshotStatePrioritizesRequiredSecurityReadback()
+    {
+        using TempReceiptScope scope = new();
+        InitializeReceipt(scope, out _);
+        RecoverySnapshot baseline = scope.Facade.Verify();
+        RecoverySnapshot bothPending = baseline with
+        {
+            RequiredSecurityReadback = "testsigning-restored",
+            RequiredSecurityReadbacks = new[] { "testsigning-restored" },
+            PendingRollbackInverse = "remove-test-certificate",
+            PendingRollbackOrder = new[] { "remove-test-certificate" },
+        };
+        Require(ProofOperatorService.SnapshotState(bothPending) ==
+            "security_readback_required");
+        RecoverySnapshot rollbackOnly = bothPending with
+        {
+            RequiredSecurityReadback = null,
+            RequiredSecurityReadbacks = Array.Empty<string>(),
+        };
+        Require(ProofOperatorService.SnapshotState(rollbackOnly) == "rollback_required");
+    }
+
+    private static void AdvanceAndStatusReplayJournalAndPin()
+    {
+        using TempReceiptScope scope = new();
+        JsonElement validationRequest = ValidPreflightValidationRequest(out string approvedPin);
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        FakeRawPreflightCollector collector = new(validationRequest, key);
+        RecordingWorkflowDriver noMutationDriver = new();
+        ProofOperatorService initializeService = new(
+            scope.Facade,
+            collector,
+            noMutationDriver,
+            SafeEphemeralReader());
+        OperatorPublicResult initialized = initializeService.PreflightAsync(
+            new PreflightRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(initialized.Ok);
+        Require(initialized.GatePassed);
+        Require(initialized.ForwardAllowed);
+        Require(!initialized.RestorationRequired);
+        Require(collector.KeyReference.All(static value => value == 0));
+
+        string wrongPin = DifferentDigest(approvedPin);
+        OperatorPublicResult wrongAdvance = initializeService.AdvanceAsync(
+            new AdvanceRequest(wrongPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!wrongAdvance.Ok);
+        Require(!wrongAdvance.GatePassed);
+        Require(wrongAdvance.Reason == "binding_mismatch");
+        Require(noMutationDriver.CallCount == 0);
+
+        OperatorPublicResult wrongStatus = initializeService.StatusAsync(
+            new StatusRequest(wrongPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!wrongStatus.Ok);
+        Require(!wrongStatus.GatePassed);
+        Require(wrongStatus.Reason == "binding_mismatch");
+
+        RecordingWorkflowDriver abortingDriver = new((authority, snapshot) =>
+        {
+            Require(snapshot.ForwardAllowed);
+            Require(!snapshot.RestorationRequired);
+            _ = authority.Append("abort", AbortPayload("operator-stop"));
+            return new WorkflowStepResult(
+                Succeeded: false,
+                OperatorReason.MutationNotImplemented);
+        });
+        ProofOperatorService abortingService = new(
+            scope.Facade,
+            new UnavailablePreflightEvidenceCollector(),
+            abortingDriver,
+            SafeEphemeralReader());
+        OperatorPublicResult advanced = abortingService.AdvanceAsync(
+            new AdvanceRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!advanced.Ok);
+        Require(advanced.GatePassed);
+        Require(!advanced.ForwardAllowed);
+        Require(advanced.RestorationRequired);
+        Require(advanced.State == "aborted");
+        Require(advanced.Reason == "mutation_not_implemented");
+        Require(abortingDriver.CallCount == 1);
+
+        OperatorPublicResult status = abortingService.StatusAsync(
+            new StatusRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(status.Ok);
+        Require(status.GatePassed);
+        Require(!status.ForwardAllowed);
+        Require(status.RestorationRequired);
+        Require(status.State == "aborted");
+
+        RecordingWorkflowDriver restorationDriver = new((_, snapshot) =>
+        {
+            Require(!snapshot.ForwardAllowed);
+            Require(snapshot.RestorationRequired);
+            Require(snapshot.Aborted);
+            return new WorkflowStepResult(
+                Succeeded: false,
+                OperatorReason.MutationNotImplemented);
+        });
+        ProofOperatorService restorationService = new(
+            scope.Facade,
+            new UnavailablePreflightEvidenceCollector(),
+            restorationDriver,
+            SafeEphemeralReader());
+        OperatorPublicResult routed = restorationService.AdvanceAsync(
+            new AdvanceRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!routed.Ok);
+        Require(routed.GatePassed);
+        Require(!routed.ForwardAllowed);
+        Require(routed.RestorationRequired);
+        Require(restorationDriver.CallCount == 1);
+    }
+
+    private static void ConservativeFailureSafetyCombinesReceiptAndEphemeralState()
+    {
+        using (TempReceiptScope absent = new())
+        {
+            ProofOperatorService safeAbsent = new(
+                absent.Facade,
+                new UnavailablePreflightEvidenceCollector(),
+                new RecordingWorkflowDriver(),
+                SafeEphemeralReader());
+            FailureSafetyState safe = safeAbsent.ReadFailureSafetyState();
+            Require(safe.ReadSucceeded);
+            Require(!safe.ActiveRun);
+            Require(!safe.MutationMayHaveOccurred);
+            Require(!safe.ProcessMayBeAlive);
+            Require(!safe.RestorationRequiredConservatively);
+
+            ProofOperatorService unknownEphemeral = new(
+                absent.Facade,
+                new UnavailablePreflightEvidenceCollector(),
+                new RecordingWorkflowDriver(),
+                new FakeEphemeralProcessSafetyReader(EphemeralProcessSafetyState.Unknown));
+            FailureSafetyState unknown = unknownEphemeral.ReadFailureSafetyState();
+            Require(!unknown.ReadSucceeded);
+            Require(unknown.MutationMayHaveOccurred);
+            Require(unknown.ProcessMayBeAlive);
+            Require(unknown.RestorationRequiredConservatively);
+        }
+
+        using TempReceiptScope active = new();
+        InitializeReceipt(active, out string approvedPin);
+        ProofOperatorService activeService = new(
+            active.Facade,
+            new UnavailablePreflightEvidenceCollector(),
+            new RecordingWorkflowDriver(),
+            SafeEphemeralReader());
+        FailureSafetyState activeSafety = activeService.ReadFailureSafetyState();
+        Require(activeSafety.ReadSucceeded);
+        Require(activeSafety.ActiveRun);
+        Require(activeSafety.RestorationRequiredConservatively);
+
+        RecordingWorkflowDriver apparentlySuccessful = new(static (_, _) =>
+            new WorkflowStepResult(
+                Succeeded: true,
+                OperatorReason.Ok,
+                ProductionProofAdvanceStop.StepBoundary));
+        ProofOperatorService unresolvedProcessService = new(
+            active.Facade,
+            new UnavailablePreflightEvidenceCollector(),
+            apparentlySuccessful,
+            new FakeEphemeralProcessSafetyReader(new EphemeralProcessSafetyState(
+                ReadSucceeded: true,
+                MutationMayHaveOccurred: false,
+                ProcessMayBeAlive: true)));
+        OperatorPublicResult unsafeStatus = unresolvedProcessService.StatusAsync(
+            new StatusRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!unsafeStatus.Ok && !unsafeStatus.ForwardAllowed);
+        Require(unsafeStatus.RestorationRequired);
+        Require(unsafeStatus.Reason == "state_unavailable");
+        OperatorPublicResult unsafeAdvance = unresolvedProcessService.AdvanceAsync(
+            new AdvanceRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!unsafeAdvance.Ok && !unsafeAdvance.ForwardAllowed);
+        Require(unsafeAdvance.RestorationRequired);
+        Require(unsafeAdvance.Reason == "state_unavailable");
+        Require(apparentlySuccessful.CallCount == 1);
+
+        string unexpected = Path.Combine(active.RootPath, "unexpected.private");
+        File.WriteAllText(unexpected, "private-value", new UTF8Encoding(false));
+        FailureSafetyState damaged = activeService.ReadFailureSafetyState();
+        Require(!damaged.ReadSucceeded);
+        Require(damaged.ActiveRun);
+        Require(damaged.MutationMayHaveOccurred);
+        Require(damaged.RestorationRequiredConservatively);
+
+        OperatorPublicResult failure = activeService.StatusAsync(
+            new StatusRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!failure.Ok);
+        Require(failure.RestorationRequired);
+        Require(failure.SystemMutated);
+        Require(!JsonSerializer.Serialize(failure.ToJson())
+            .Contains("private-value", StringComparison.Ordinal));
+    }
+
+    private static void SealedPassCleanupIsAdvanceOwnedAndCrashRecoverable()
+    {
+        using (Wvac.ProtectedReceipts.SelfTests.SuccessfulSealedStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateSuccessfulSealedStoreForOperatorSelfTest())
+        {
+            PrivacySafeFinalEvidence evidence = scope.Facade.ReadPrivacySafeFinalEvidence();
+            RecordingWorkflowDriver driver = new();
+            ProofOperatorService service = new(
+                scope.Facade,
+                new UnavailablePreflightEvidenceCollector(),
+                driver,
+                SafeEphemeralReader());
+
+            OperatorPublicResult pending = service.StatusAsync(
+                new StatusRequest(evidence.ApprovedPinSetSha256),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!pending.Ok && pending.GatePassed && !pending.ForwardAllowed);
+            Require(!pending.RestorationRequired && !pending.SystemMutated);
+            Require(pending.State == "cleanup_required");
+            Require(Directory.Exists(scope.RootPath));
+            Require(driver.CallCount == 0);
+
+            OperatorPublicResult completed = service.AdvanceAsync(
+                new AdvanceRequest(evidence.ApprovedPinSetSha256),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(completed.Ok && completed.GatePassed && !completed.ForwardAllowed);
+            Require(!completed.RestorationRequired && !completed.SystemMutated);
+            Require(completed.State == "cleanup_complete");
+            Require(!Directory.Exists(scope.RootPath));
+            Require(scope.Facade.ReadPrivacySafeFinalEvidence() == evidence);
+            Require(driver.CallCount == 0);
+
+            OperatorPublicResult repeatedStatus = service.StatusAsync(
+                new StatusRequest(evidence.ApprovedPinSetSha256),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(repeatedStatus.Ok && repeatedStatus.State == "cleanup_complete");
+            OperatorPublicResult repeatedAdvance = service.AdvanceAsync(
+                new AdvanceRequest(evidence.ApprovedPinSetSha256),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(repeatedAdvance.Ok && repeatedAdvance.State == "cleanup_complete");
+            OperatorPublicResult wrongPin = service.StatusAsync(
+                new StatusRequest(DifferentDigest(evidence.ApprovedPinSetSha256)),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!wrongPin.Ok && !wrongPin.GatePassed);
+            Require(wrongPin.Reason == "binding_mismatch");
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.SuccessfulSealedStoreScope crash =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateSuccessfulSealedStoreForOperatorSelfTest())
+        {
+            PrivacySafeFinalEvidence evidence = crash.Facade.ReadPrivacySafeFinalEvidence();
+            crash.Store.CleanupCrashPoint =
+                SealedCleanupCrashPoint.AfterRootTombstoneRename;
+            ProofOperatorService service = new(
+                crash.Facade,
+                new UnavailablePreflightEvidenceCollector(),
+                new RecordingWorkflowDriver(),
+                SafeEphemeralReader());
+            OperatorPublicResult failed = service.AdvanceAsync(
+                new AdvanceRequest(evidence.ApprovedPinSetSha256),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!failed.Ok && !failed.ForwardAllowed);
+            Require(failed.RestorationRequired && failed.SystemMutated);
+            Require(!Directory.Exists(crash.RootPath));
+            string tombstone = crash.RootPath + ".cleanup-v2";
+            Require(Directory.Exists(tombstone));
+
+            OperatorPublicResult readOnly = service.StatusAsync(
+                new StatusRequest(evidence.ApprovedPinSetSha256),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!readOnly.Ok && readOnly.State == "state_unavailable");
+            Require(Directory.Exists(tombstone));
+
+            OperatorPublicResult resumed = service.AdvanceAsync(
+                new AdvanceRequest(evidence.ApprovedPinSetSha256),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(resumed.Ok && resumed.State == "cleanup_complete");
+            Require(!Directory.Exists(tombstone));
+            Require(crash.Facade.ReadPrivacySafeFinalEvidence() == evidence);
+        }
+    }
+
+    private static void ServiceFailuresDoNotExposeRawPrivateValues()
+    {
+        using TempReceiptScope scope = new();
+        InitializeReceipt(scope, out string approvedPin);
+        const string secret = @"C:\private\raw-endpoint-id\DO-NOT-PRINT";
+        ProofOperatorService service = new(
+            scope.Facade,
+            new UnavailablePreflightEvidenceCollector(),
+            new ThrowingWorkflowDriver(secret),
+            SafeEphemeralReader());
+        byte[] request = ExactRequestBytes(OperatorContract.AdvanceRequestSchema, approvedPin);
+        using MemoryStream input = new(request, writable: false);
+        using MemoryStream output = new();
+        int exit = CommandLineHost.RunAsync(
+            ["advance", "--request-stdin"],
+            input,
+            output,
+            service,
+            static () => false,
+            requireWindows: false,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(exit == 4);
+        string publicLine = Encoding.UTF8.GetString(output.ToArray());
+        Require(!publicLine.Contains(secret, StringComparison.Ordinal));
+        Require(!publicLine.Contains("raw-endpoint-id", StringComparison.OrdinalIgnoreCase));
+        Require(publicLine.Count(static character => character == '\n') == 1);
+        using JsonDocument document = JsonDocument.Parse(publicLine);
+        Require(document.RootElement.GetProperty("code").GetString() ==
+            "WVAC_PROOF_OPERATOR_V2");
+        Require(document.RootElement.GetProperty("restorationRequired").GetBoolean());
+        Require(document.RootElement.GetProperty("reason").GetString() == "internal_failure");
+    }
+
+    private static void InitializeReceipt(TempReceiptScope scope, out string approvedPin)
+    {
+        JsonElement validationRequest = ValidPreflightValidationRequest(out approvedPin);
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        FakeRawPreflightCollector collector = new(validationRequest, key);
+        ProofOperatorService service = new(
+            scope.Facade,
+            collector,
+            new RecordingWorkflowDriver(),
+            SafeEphemeralReader());
+        OperatorPublicResult initialized = service.PreflightAsync(
+            new PreflightRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(initialized.Ok);
+        Require(collector.KeyReference.All(static value => value == 0));
+    }
+
+    private static JsonElement ValidPreflightValidationRequest(out string approvedPin)
+    {
+        ManifestInput fixture = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
+        approvedPin = fixture.ApprovedPinSetSha256;
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_PROTECTED_PREFLIGHT_VALIDATION_REQUEST_V2",
+            ["approvedPinSetSha256"] = fixture.ApprovedPinSetSha256,
+            ["preflightEvidence"] = fixture.PreflightEvidence,
+        });
+    }
+
+    private static JsonElement AbortPayload(string reason) => StrictJson.ToElement(
+        new Dictionary<string, object?>
+        {
+            ["reasonCode"] = reason,
+            ["evidenceSha256"] = StrictJson.Sha256Hex(
+                Encoding.UTF8.GetBytes($"abort-{reason}")),
+        });
+
+    private static IEphemeralProcessSafetyReader SafeEphemeralReader() =>
+        new FakeEphemeralProcessSafetyReader(new EphemeralProcessSafetyState(
+            ReadSucceeded: true,
+            MutationMayHaveOccurred: false,
+            ProcessMayBeAlive: false));
+
+    private static string DifferentDigest(string value) =>
+        value[0] == 'f' ? Digest('e') : Digest('f');
+
+    private static FixedProcessRunner CreateRunner(
+        FakeChildProcess child,
+        FakeKillOnCloseJob job,
+        FakeProcessRunnerClock clock,
+        FakeProcessFactory? processFactory = null,
+        bool bindingTrusted = true,
+        IResumeCancellationSeam? resumeSeam = null,
+        FakeBindingLease? bindingLease = null) => new(
+            new SafeLocationResolver(),
+            new FakeBindingVerifier(bindingTrusted, bindingLease),
+            processFactory ?? new FakeProcessFactory(child),
+            new FakeKillOnCloseJobFactory(job),
+            clock,
+            resumeSeam);
+
+    private static FixedProcessRequest CreateStdinTestRequest()
+    {
+        byte[] secret = Enumerable.Range(1, 32).Select(static value => (byte)value).ToArray();
+        try
+        {
+            return FixedProcessCatalog.Create(
+                FixedProcessOperation.NativeSmokeRoundTrip,
+                secret);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+        }
+    }
+
+    private static byte[] JsonBytes<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value);
+
+    private static ProcessExecutionResult CompletedProcess(
+        FakeProcessDefinition definition,
+        long? stdoutBytes = null,
+        string? stdoutSha256 = null,
+        long stderrBytes = 0,
+        string? stderrSha256 = null,
+        bool processMayBeAlive = false,
+        bool exitDrainUncertain = false,
+        bool processMayHaveRun = true)
+    {
+        byte[] stdout = definition.Stdout.ToArray();
+        return new ProcessExecutionResult(
+            ProcessExecutionStatus.Completed,
+            definition.ExitCode,
+            stdout,
+            stdoutBytes ?? stdout.LongLength,
+            stdoutSha256 ?? StrictJson.Sha256Hex(stdout),
+            stderrBytes,
+            stderrSha256 ?? StrictJson.Sha256Hex([]),
+            processMayBeAlive,
+            exitDrainUncertain,
+            processMayHaveRun);
+    }
+
+    private static byte[] ExactRequestBytes(string schema, string expectedPinSetSha256) =>
+        JsonBytes(new Dictionary<string, object?>
+        {
+            ["schema"] = schema,
+            ["expectedPinSetSha256"] = expectedPinSetSha256,
+        });
+
+    private static void ExpectExtraRejected<T>(
+        string schema,
+        string propertyName,
+        object? propertyValue,
+        Func<byte[], T> parse)
+    {
+        byte[] request = JsonBytes(new Dictionary<string, object?>
+        {
+            ["schema"] = schema,
+            ["expectedPinSetSha256"] = Digest('a'),
+            [propertyName] = propertyValue,
+        });
+        ExpectReason(() => _ = parse(request), OperatorReason.InvalidRequest);
+    }
+
+    private static string Digest(char value) => new(value, 64);
+
+    private static void ExpectReason(Action action, OperatorReason expected)
+    {
+        try
+        {
+            action();
+            throw new InvalidOperationException();
+        }
+        catch (OperatorException exception) when (exception.Reason == expected)
+        {
+        }
+    }
+
+    private static void ExpectReceiptReason(
+        Action action,
+        Wvac.ProtectedReceipts.Reason expected)
+    {
+        try
+        {
+            action();
+            throw new InvalidOperationException();
+        }
+        catch (ReceiptException exception) when (exception.Reason == expected)
+        {
+        }
+    }
+
+    private static void Require(bool condition)
+    {
+        if (!condition)
+        {
+            throw new InvalidOperationException();
+        }
+    }
+
+    private sealed class ThrowingProofOperator(string secret) : IProofOperator
+    {
+        public FailureSafetyState ReadFailureSafetyState() => new(
+            ReadSucceeded: true,
+            ActiveRun: true,
+            MutationMayHaveOccurred: false,
+            ProcessMayBeAlive: false);
+
+        public ValueTask<OperatorPublicResult> PreflightAsync(
+            PreflightRequest request,
+            CancellationToken cancellationToken) => throw new InvalidOperationException(secret);
+
+        public ValueTask<OperatorPublicResult> AdvanceAsync(
+            AdvanceRequest request,
+            CancellationToken cancellationToken) => throw new InvalidOperationException(secret);
+
+        public ValueTask<OperatorPublicResult> StatusAsync(
+            StatusRequest request,
+            CancellationToken cancellationToken) => throw new InvalidOperationException(secret);
+    }
+
+    private sealed class DisallowedEnvironmentResolver : IFixedProcessLocationResolver
+    {
+        public FixedProcessLocation Resolve(
+            FixedProcessOperation operation,
+            FixedExecutable executable) => new(
+            @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            @"C:\dev\fukamin\development\windows-virtual-audio-cable",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["SECRET_NOT_ALLOWED"] = "not-safe",
+            });
+    }
+
+    private sealed class SafeLocationResolver : IFixedProcessLocationResolver
+    {
+        public FixedProcessLocation Resolve(
+            FixedProcessOperation operation,
+            FixedExecutable executable) => new(
+            @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            @"C:\dev\fukamin\development\windows-virtual-audio-cable",
+            new Dictionary<string, string>(StringComparer.Ordinal));
+    }
+
+    private sealed class FakeBindingVerifier(
+        bool trusted,
+        FakeBindingLease? suppliedLease = null) : IFixedProcessBindingVerifier
+    {
+        public IFixedProcessBindingLease? TryAcquire(
+            FixedProcessRequest request,
+            FixedProcessLocation location) => trusted
+                ? suppliedLease ?? new FakeBindingLease()
+                : null;
+    }
+
+    private sealed class FakeBindingLease : IFixedProcessBindingLease
+    {
+        private readonly CancellationTokenSource _breakCancellation = new();
+        private readonly TaskCompletionSource<bool> _break = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal bool? ReportedProcessTreeStopped { get; private set; }
+
+        public Task BreakRequested => _break.Task;
+
+        public CancellationToken BreakCancellationToken => _breakCancellation.Token;
+
+        public bool ConfirmBeforeExecution() => !_break.Task.IsCompleted;
+
+        public bool ConfirmAfterExecution() => !_break.Task.IsCompleted;
+
+        public void ReportBreakContainment(bool processTreeStopped) =>
+            ReportedProcessTreeStopped = processTreeStopped;
+
+        internal void RequestBreak()
+        {
+            _break.TrySetResult(true);
+            _breakCancellation.Cancel();
+        }
+
+        public void Dispose() => _breakCancellation.Dispose();
+    }
+
+    private sealed class PureBindingCatalog : IFixedProcessBindingCatalog
+    {
+        private static readonly FixedBindingPath OperatorOutputMembership = new(
+            "output/proof-operator/membership",
+            @"C:\fixed\operator-output",
+            FixedBindingPathKind.OutputDirectoryMembership,
+            Digest('e'));
+        private static readonly FixedBindingPath ReceiptOutputMembership = new(
+            "output/protected-receipts/membership",
+            @"C:\fixed\receipts-output",
+            FixedBindingPathKind.OutputDirectoryMembership,
+            Digest('f'));
+        private static readonly FixedBindingPath LiveOutputMembership = new(
+            "output/live-audio/membership",
+            @"C:\fixed\live-output",
+            FixedBindingPathKind.OutputDirectoryMembership,
+            Digest('0'));
+        private static readonly IReadOnlyList<FixedBindingPath> OutputMembershipPaths =
+        [
+            OperatorOutputMembership,
+            ReceiptOutputMembership,
+            LiveOutputMembership,
+        ];
+        private static readonly IReadOnlyList<FixedBindingPath> LoaderPaths =
+        [
+            new FixedBindingPath(
+                "loader/cwd/wvac/membership",
+                @"C:\fixed",
+                FixedBindingPathKind.ExactDirectoryMembership,
+                Digest('6')),
+            new FixedBindingPath(
+                "loader/app/windows-powershell/membership",
+                @"C:\fixed",
+                FixedBindingPathKind.ExactDirectoryMembership,
+                Digest('7')),
+            new FixedBindingPath(
+                "loader/app/windows-powershell/file/0000",
+                @"C:\fixed\powershell.exe",
+                FixedBindingPathKind.File),
+        ];
+        private static readonly IReadOnlyList<FixedBindingPath> BootstrapPaths =
+        [
+            new FixedBindingPath("pure/bootstrap", @"C:\fixed\powershell.exe",
+                FixedBindingPathKind.File),
+            .. OutputMembershipPaths,
+            .. LoaderPaths,
+        ];
+        private static readonly IReadOnlyList<FixedBindingPath> SessionPaths =
+        [
+            new FixedBindingPath("readiness/powershell", @"C:\fixed\powershell.exe",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/cmd", @"C:\fixed\cmd.exe",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/script", @"C:\fixed\readiness.ps1",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/bcdedit", @"C:\fixed\bcdedit.exe",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/pnputil", @"C:\fixed\pnputil.exe",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/package-inf", @"C:\fixed\package\VirtualAudioCable.inf",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/package-sys", @"C:\fixed\package\wvac.sys",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/package-cat", @"C:\fixed\package\wvac.cat",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/devgen", @"C:\fixed\devgen.exe",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/inf2cat", @"C:\fixed\Inf2Cat.exe",
+                FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/signtool", @"C:\fixed\signtool.exe",
+                FixedBindingPathKind.File),
+            .. OutputMembershipPaths,
+            .. LoaderPaths,
+        ];
+        private static readonly IReadOnlyList<FixedBindingPath> DotnetSessionPaths =
+        [
+            .. OutputMembershipPaths,
+            new FixedBindingPath(
+                "dotnet/runtime-parent-membership",
+                @"C:\fixed\dotnet\shared\Microsoft.NETCore.App",
+                FixedBindingPathKind.DirectoryMembership,
+                Digest('c')),
+            new FixedBindingPath(
+                "dotnet/hostfxr-parent-membership",
+                @"C:\fixed\dotnet\host\fxr",
+                FixedBindingPathKind.DirectoryMembership,
+                Digest('d')),
+            new FixedBindingPath(
+                "dotnet/executable",
+                @"C:\fixed\dotnet\dotnet.exe",
+                FixedBindingPathKind.File),
+            .. LoaderPaths,
+        ];
+        private static readonly IReadOnlyList<FixedBindingPath> LiveSessionPaths =
+        [
+            .. DotnetSessionPaths,
+        ];
+
+        public IReadOnlyList<FixedProcessOperation> SessionOperations =>
+            [
+                FixedProcessOperation.CollectReadiness,
+                FixedProcessOperation.ProtectedReceiptsSelftest,
+                FixedProcessOperation.LiveAudioSelftest,
+            ];
+
+        public FixedProcessLocation Resolve(
+            FixedProcessOperation operation,
+            FixedExecutable executable) => new(
+                @"C:\fixed\powershell.exe",
+                @"C:\fixed",
+                new Dictionary<string, string>(StringComparer.Ordinal));
+
+        public IReadOnlyList<FixedBindingPath> GetBindingPaths(
+            FixedProcessOperation operation) => operation == FixedProcessOperation.CollectPins
+                ? BootstrapPaths
+                : operation == FixedProcessOperation.CollectReadiness
+                    ? SessionPaths
+                    : operation == FixedProcessOperation.ProtectedReceiptsSelftest
+                        ? DotnetSessionPaths
+                        : operation == FixedProcessOperation.LiveAudioSelftest
+                            ? LiveSessionPaths
+                            : throw new OperatorException(OperatorReason.ProcessRejected);
+    }
+
+    private sealed class PurePinBoundRunner(
+        PureBindingCatalog catalog,
+        PinBoundProcessBindingController controller,
+        byte[] pinSample) : IFixedProcessRunner
+    {
+        internal int CallCount { get; private set; }
+
+        internal List<byte[]> ReturnedPinBuffers { get; } = [];
+
+        public ValueTask<ProcessExecutionResult> RunAsync(
+            FixedProcessRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CallCount++;
+            try
+            {
+                if (!FixedProcessCatalog.Validate(request) ||
+                    request.Operation is not FixedProcessOperation.CollectPins and
+                        not FixedProcessOperation.CollectReadiness)
+                {
+                    return ValueTask.FromResult(Rejected());
+                }
+
+                FixedProcessLocation location = catalog.Resolve(
+                    request.Operation,
+                    request.Executable);
+                IFixedProcessBindingLease? lease = controller.TryAcquire(request, location);
+                if (lease is null)
+                {
+                    return ValueTask.FromResult(Rejected());
+                }
+
+                using (lease)
+                {
+                    if (!lease.ConfirmBeforeExecution() || !lease.ConfirmAfterExecution())
+                    {
+                        return ValueTask.FromResult(Rejected());
+                    }
+                }
+
+                byte[] stdout = request.Operation == FixedProcessOperation.CollectPins
+                    ? pinSample.ToArray()
+                    : [];
+                if (request.Operation == FixedProcessOperation.CollectPins)
+                {
+                    ReturnedPinBuffers.Add(stdout);
+                }
+                return ValueTask.FromResult(new ProcessExecutionResult(
+                    ProcessExecutionStatus.Completed,
+                    exitCode: 0,
+                    stdout,
+                    stdout.LongLength,
+                    StrictJson.Sha256Hex(stdout),
+                    stderrBytes: 0,
+                    StrictJson.Sha256Hex([]),
+                    processMayBeAlive: false,
+                    exitDrainUncertain: false,
+                    processMayHaveRun: true));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(request.Stdin);
+                CryptographicOperations.ZeroMemory(request.Secret);
+            }
+        }
+
+        private static ProcessExecutionResult Rejected() => new(
+            ProcessExecutionStatus.Rejected,
+            exitCode: null,
+            stdout: [],
+            stdoutBytes: 0,
+            StrictJson.Sha256Hex([]),
+            stderrBytes: 0,
+            StrictJson.Sha256Hex([]),
+            processMayBeAlive: false,
+            exitDrainUncertain: false,
+            processMayHaveRun: false);
+    }
+
+    private sealed class PureIdentityReader : IFixedFileIdentityReader
+    {
+        private readonly object _gate = new();
+        private readonly HashSet<PureIdentityLease> _active = [];
+
+        internal string? DriftLogicalId { get; set; }
+
+        internal string? DriftAfterOpenLogicalId { get; set; }
+
+        internal int DriftRevision { get; set; } = 1;
+
+        internal int ActiveLeaseCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _active.Count;
+                }
+            }
+        }
+
+        internal int RequestBreak(string logicalId)
+        {
+            PureIdentityLease[] leases;
+            lock (_gate)
+            {
+                leases = _active.Where(lease => string.Equals(
+                    lease.Identity.LogicalId,
+                    logicalId,
+                    StringComparison.Ordinal)).ToArray();
+            }
+            foreach (PureIdentityLease lease in leases)
+            {
+                lease.RequestBreak();
+            }
+            return leases.Length;
+        }
+
+        public IFixedFileIdentityLease OpenVerified(FixedBindingPath bindingPath)
+        {
+            FixedFileIdentity identity = CreateIdentity(bindingPath);
+            if ((bindingPath.Kind is FixedBindingPathKind.DirectoryMembership or
+                    FixedBindingPathKind.OutputDirectoryMembership or
+                    FixedBindingPathKind.ExactDirectoryMembership) &&
+                !string.Equals(
+                    identity.Sha256,
+                    bindingPath.ExpectedMembershipSha256,
+                    StringComparison.Ordinal))
+            {
+                throw new OperatorException(OperatorReason.ProcessRejected);
+            }
+            if (string.Equals(
+                    DriftAfterOpenLogicalId,
+                    bindingPath.LogicalId,
+                    StringComparison.Ordinal))
+            {
+                DriftAfterOpenLogicalId = null;
+                DriftLogicalId = bindingPath.LogicalId;
+            }
+            PureIdentityLease lease = new(this, bindingPath, identity);
+            lock (_gate)
+            {
+                _active.Add(lease);
+            }
+            return lease;
+        }
+
+        private FixedFileIdentity CreateIdentity(FixedBindingPath bindingPath)
+        {
+            int revision = string.Equals(
+                DriftLogicalId,
+                bindingPath.LogicalId,
+                StringComparison.Ordinal) ? DriftRevision : 0;
+            if (revision is < 0 or > 25)
+            {
+                throw new InvalidOperationException();
+            }
+            return new FixedFileIdentity(
+                bindingPath.LogicalId,
+                bindingPath.Kind,
+                volumeSerialNumber: 1,
+                fileIndex: 2,
+                length: 3 + revision,
+                lastWriteFileTime: 4 + revision,
+                attributes: 0,
+                sha256: (bindingPath.Kind is FixedBindingPathKind.DirectoryMembership or
+                        FixedBindingPathKind.OutputDirectoryMembership or
+                        FixedBindingPathKind.ExactDirectoryMembership) && revision == 0
+                    ? bindingPath.ExpectedMembershipSha256 ?? throw new InvalidOperationException()
+                    : new string((char)('a' + revision), 64));
+        }
+
+        private void Remove(PureIdentityLease lease)
+        {
+            lock (_gate)
+            {
+                _active.Remove(lease);
+            }
+        }
+
+        private sealed class PureIdentityLease : IFixedFileIdentityLease
+        {
+            private readonly PureIdentityReader _owner;
+            private readonly FixedBindingPath _path;
+            private readonly CancellationTokenSource _breakCancellation = new();
+            private readonly TaskCompletionSource<bool> _break = new(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            private bool _disposed;
+
+            internal PureIdentityLease(
+                PureIdentityReader owner,
+                FixedBindingPath path,
+                FixedFileIdentity identity)
+            {
+                _owner = owner;
+                _path = path;
+                Identity = identity;
+            }
+
+            public FixedFileIdentity Identity { get; }
+
+            public Task BreakRequested => _break.Task;
+
+            public CancellationToken BreakCancellationToken => _breakCancellation.Token;
+
+            public bool IsBreakRequested => _break.Task.IsCompleted;
+
+            public bool ConfirmCurrent() => !_disposed && !IsBreakRequested &&
+                Identity.Matches(_owner.CreateIdentity(_path));
+
+            internal void RequestBreak()
+            {
+                _break.TrySetResult(true);
+                _breakCancellation.Cancel();
+            }
+
+            public void Dispose()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _disposed = true;
+                _owner.Remove(this);
+                _breakCancellation.Dispose();
+            }
+        }
+    }
+
+    private sealed class FakeResumeCancellationSeam(
+        Action? before = null,
+        Action? after = null) : IResumeCancellationSeam
+    {
+        internal int BeforeCallCount { get; private set; }
+
+        internal int AfterCallCount { get; private set; }
+
+        public void BeforeNativeResume()
+        {
+            BeforeCallCount++;
+            before?.Invoke();
+        }
+
+        public void AfterNativeResume()
+        {
+            AfterCallCount++;
+            after?.Invoke();
+        }
+    }
+
+    private sealed class FakeProcessFactory(FakeChildProcess process) : IFixedChildProcessFactory
+    {
+        internal int CreateCount { get; private set; }
+
+        internal System.Diagnostics.ProcessStartInfo? LastStartInfo { get; private set; }
+
+        internal bool LastCreateSecretChannel { get; private set; }
+
+        internal FixedChildCreateStatus CreateStatus { get; init; } =
+            FixedChildCreateStatus.Created;
+
+        internal bool ThrowOnCreate { get; init; }
+
+        internal FixedChildCreateResult? CreateResultOverride { get; init; }
+
+        public bool SupportsAuditedSecretChannel { get; init; }
+
+        public FixedChildCreateResult TryCreateSuspended(
+            System.Diagnostics.ProcessStartInfo startInfo,
+            bool createSecretChannel)
+        {
+            CreateCount++;
+            LastStartInfo = startInfo;
+            LastCreateSecretChannel = createSecretChannel;
+            if (ThrowOnCreate)
+            {
+                throw new InvalidOperationException();
+            }
+            if (CreateResultOverride is FixedChildCreateResult result)
+            {
+                return result;
+            }
+
+            return CreateStatus switch
+            {
+                FixedChildCreateStatus.Created => FixedChildCreateResult.Created(process),
+                FixedChildCreateStatus.NotCreated => FixedChildCreateResult.NotCreated(),
+                FixedChildCreateStatus.CreatedCleanupUncertain =>
+                    FixedChildCreateResult.CreatedCleanupUncertain(),
+                _ => throw new InvalidOperationException(),
+            };
+        }
+    }
+
+    private sealed class FakeKillOnCloseJobFactory(FakeKillOnCloseJob job) : IKillOnCloseJobFactory
+    {
+        public IKillOnCloseJob? TryCreate() => job;
+    }
+
+    private sealed class FakeKillOnCloseJob : IKillOnCloseJob
+    {
+        private readonly bool _assignSucceeded;
+        private readonly bool _terminateSucceeded;
+        private readonly bool _closeSucceeded;
+        private readonly bool _signalExitOnTermination;
+        private readonly Action? _onAssigned;
+        private readonly uint[] _accountingSequence;
+        private readonly bool _repeatLastAccounting;
+        private FakeChildProcess? _process;
+        private int _accountingIndex;
+        private uint? _lastActiveProcesses;
+
+        internal FakeKillOnCloseJob(
+            bool assignSucceeded,
+            bool terminateSucceeded = true,
+            bool closeSucceeded = true,
+            bool signalExitOnTermination = true,
+            uint[]? accountingSequence = null,
+            bool repeatLastAccounting = true,
+            Action? onAssigned = null)
+        {
+            _assignSucceeded = assignSucceeded;
+            _terminateSucceeded = terminateSucceeded;
+            _closeSucceeded = closeSucceeded;
+            _signalExitOnTermination = signalExitOnTermination;
+            _accountingSequence = accountingSequence ?? [0];
+            _repeatLastAccounting = repeatLastAccounting;
+            _onAssigned = onAssigned;
+        }
+
+        internal int TerminateCallCount { get; private set; }
+
+        internal int AccountingReadCount { get; private set; }
+
+        internal int CloseCallCount { get; private set; }
+
+        internal bool CloseObservedAfterZero { get; private set; }
+
+        public bool TryAssign(IFixedChildProcess process)
+        {
+            _process = process as FakeChildProcess;
+            if (_assignSucceeded)
+            {
+                _onAssigned?.Invoke();
+            }
+
+            return _assignSucceeded;
+        }
+
+        public bool TryTerminate()
+        {
+            TerminateCallCount++;
+            if (_signalExitOnTermination && _terminateSucceeded)
+            {
+                _process?.SignalExit();
+            }
+
+            return _terminateSucceeded;
+        }
+
+        public bool TryReadAccounting(out JobAccountingSnapshot snapshot)
+        {
+            AccountingReadCount++;
+            if (_accountingSequence.Length == 0 ||
+                (_accountingIndex >= _accountingSequence.Length && !_repeatLastAccounting))
+            {
+                snapshot = default;
+                return false;
+            }
+
+            int index = Math.Min(_accountingIndex, _accountingSequence.Length - 1);
+            uint active = _accountingSequence[index];
+            _accountingIndex++;
+            _lastActiveProcesses = active;
+            snapshot = new JobAccountingSnapshot(active);
+            return true;
+        }
+
+        public bool TryClose()
+        {
+            CloseCallCount++;
+            CloseObservedAfterZero = _lastActiveProcesses == 0;
+            return _closeSucceeded;
+        }
+
+        public void Dispose() => TryClose();
+    }
+
+    private sealed class FakeChildProcess : IFixedChildProcess
+    {
+        private readonly TaskCompletionSource<bool> _exit = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly MemoryStream _stdout;
+        private readonly MemoryStream _stderr;
+        private readonly TaskCompletionSource<bool> _blockedWrite = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _blockedComplete = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _blockedSecretWrite = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _blockedSecretComplete = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal FakeChildProcess(byte[] stdout, byte[] stderr, bool exitInitially)
+        {
+            _stdout = new MemoryStream(stdout, writable: false);
+            _stderr = new MemoryStream(stderr, writable: false);
+            if (exitInitially)
+            {
+                SignalExit();
+            }
+        }
+
+        internal bool ResumeSucceeds { get; init; } = true;
+
+        internal bool TerminateDirectSucceeds { get; init; } = true;
+
+        internal bool BlockStdinWrite { get; init; }
+
+        internal bool BlockStdinComplete { get; init; }
+
+        internal bool BlockSecretWrite { get; init; }
+
+        internal bool BlockSecretComplete { get; init; }
+
+        internal bool AbortCompletesStdinOperations { get; init; } = true;
+
+        internal bool AbortCompletesSecretOperations { get; init; } = true;
+
+        internal bool SecretChannelAvailable { get; init; }
+
+        internal Action? OnStdinWriteStarted { get; init; }
+
+        internal Action? OnStdinWriteObserved { get; init; }
+
+        internal Action? OnSecretWriteStarted { get; init; }
+
+        internal Action? OnSecretWriteObserved { get; init; }
+
+        internal int ResumeCallCount { get; private set; }
+
+        internal int TerminateDirectCallCount { get; private set; }
+
+        internal int AbortStdinCallCount { get; private set; }
+
+        internal int SecretCompleteCallCount { get; private set; }
+
+        internal int AbortSecretCallCount { get; private set; }
+
+        internal byte[]? PendingStdinLease { get; private set; }
+
+        internal byte[]? PendingSecretLease { get; private set; }
+
+        internal int SecretPayloadLength { get; private set; }
+
+        internal string SecretPayloadSha256 { get; private set; } = string.Empty;
+
+        internal bool CodeStarted { get; private set; }
+
+        public Stream StandardOutput => _stdout;
+
+        public Stream StandardError => _stderr;
+
+        public bool HasSecretChannel => SecretChannelAvailable;
+
+        public bool TryUseProcessHandle(Func<IntPtr, bool> action) => action(new IntPtr(42));
+
+        public ValueTask WriteStandardInputAsync(
+            ReadOnlyMemory<byte> value,
+            CancellationToken cancellationToken)
+        {
+            if (MemoryMarshal.TryGetArray(value, out ArraySegment<byte> segment))
+            {
+                PendingStdinLease = segment.Array;
+            }
+            OnStdinWriteObserved?.Invoke();
+            OnStdinWriteStarted?.Invoke();
+            return BlockStdinWrite
+                ? new ValueTask(_blockedWrite.Task)
+                : ValueTask.CompletedTask;
+        }
+
+        public ValueTask CompleteStandardInputAsync(CancellationToken cancellationToken) =>
+            BlockStdinComplete
+                ? new ValueTask(_blockedComplete.Task)
+                : ValueTask.CompletedTask;
+
+        public ValueTask WriteSecretAsync(
+            ReadOnlyMemory<byte> value,
+            CancellationToken cancellationToken)
+        {
+            if (!SecretChannelAvailable)
+            {
+                return ValueTask.FromException(new InvalidOperationException());
+            }
+
+            if (MemoryMarshal.TryGetArray(value, out ArraySegment<byte> segment))
+            {
+                PendingSecretLease = segment.Array;
+            }
+            SecretPayloadLength = value.Length;
+            SecretPayloadSha256 = Convert.ToHexString(SHA256.HashData(value.Span))
+                .ToLowerInvariant();
+            OnSecretWriteObserved?.Invoke();
+            OnSecretWriteStarted?.Invoke();
+            return BlockSecretWrite
+                ? new ValueTask(_blockedSecretWrite.Task)
+                : ValueTask.CompletedTask;
+        }
+
+        public ValueTask CompleteSecretAsync(CancellationToken cancellationToken)
+        {
+            SecretCompleteCallCount++;
+            if (!SecretChannelAvailable)
+            {
+                return ValueTask.FromException(new InvalidOperationException());
+            }
+
+            return BlockSecretComplete
+                ? new ValueTask(_blockedSecretComplete.Task)
+                : ValueTask.CompletedTask;
+        }
+
+        public void AbortStandardInput()
+        {
+            AbortStdinCallCount++;
+            if (AbortCompletesStdinOperations)
+            {
+                _blockedWrite.TrySetResult(true);
+                _blockedComplete.TrySetResult(true);
+            }
+        }
+
+        public void AbortSecret()
+        {
+            AbortSecretCallCount++;
+            if (AbortCompletesSecretOperations)
+            {
+                _blockedSecretWrite.TrySetResult(true);
+                _blockedSecretComplete.TrySetResult(true);
+            }
+        }
+
+        public bool TryResume()
+        {
+            ResumeCallCount++;
+            if (ResumeSucceeds)
+            {
+                CodeStarted = true;
+            }
+
+            return ResumeSucceeds;
+        }
+
+        public Task WaitForExitAsync(CancellationToken cancellationToken) =>
+            cancellationToken.CanBeCanceled
+                ? _exit.Task.WaitAsync(cancellationToken)
+                : _exit.Task;
+
+        public bool TryGetExitCode(out int exitCode)
+        {
+            exitCode = 0;
+            return _exit.Task.IsCompletedSuccessfully;
+        }
+
+        public bool TryTerminateDirect()
+        {
+            TerminateDirectCallCount++;
+            if (TerminateDirectSucceeds)
+            {
+                SignalExit();
+            }
+
+            return TerminateDirectSucceeds;
+        }
+
+        internal void SignalExit() => _exit.TrySetResult(true);
+
+        internal void CompleteBlockedStdinWrite() => _blockedWrite.TrySetResult(true);
+
+        internal void CompleteBlockedSecretWrite() => _blockedSecretWrite.TrySetResult(true);
+
+        public void Dispose()
+        {
+            AbortStandardInput();
+            AbortSecret();
+            _stdout.Dispose();
+            _stderr.Dispose();
+        }
+    }
+
+    private sealed class FakeProcessRunnerClock(
+        bool operationTimeoutImmediately = false,
+        bool cleanupDeadlineImmediately = false,
+        bool accountingPollImmediately = true) : IProcessRunnerClock
+    {
+        private static readonly Task Never = Task.Delay(Timeout.InfiniteTimeSpan);
+
+        public Task DelayAsync(
+            ProcessDelayKind kind,
+            TimeSpan delay,
+            CancellationToken cancellationToken) => kind switch
+            {
+                ProcessDelayKind.OperationTimeout when operationTimeoutImmediately => Task.CompletedTask,
+                ProcessDelayKind.CleanupDeadline when cleanupDeadlineImmediately => Task.CompletedTask,
+                ProcessDelayKind.AccountingPoll when accountingPollImmediately => Task.CompletedTask,
+                _ => Never,
+            };
+    }
+
+    private sealed record FakeProcessDefinition(int ExitCode, byte[] Stdout);
+
+    private sealed record PreflightKeyCheck(
+        PreflightProcessStep Step,
+        int KeyLength,
+        bool MatchedExpectedKey);
+
+    private sealed class CollectorFixture
+    {
+        private readonly Dictionary<PreflightProcessStep, FakeProcessDefinition> _definitions;
+
+        internal CollectorFixture(string? secondPinSourceCommit = null)
+        {
+            ManifestInput input = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
+            ExpectedPinSetSha256 = input.ApprovedPinSetSha256;
+            JsonElement preflight = input.PreflightEvidence;
+            JsonElement firstPin = preflight.GetProperty("pinSamples")[0];
+            JsonElement secondPin = preflight.GetProperty("pinSamples")[1];
+            if (secondPinSourceCommit is not null)
+            {
+                Dictionary<string, object?> changed = secondPin.EnumerateObject().ToDictionary(
+                    static property => property.Name,
+                    static property => (object?)property.Value.Clone(),
+                    StringComparer.Ordinal);
+                changed["sourceCommit"] = secondPinSourceCommit;
+                secondPin = StrictJson.ToElement(changed);
+            }
+
+            FirstPinReference = JsonLine(firstPin);
+            SecondPinReference = JsonLine(secondPin);
+            JsonElement readiness = preflight.GetProperty("readinessSamples");
+            JsonElement snapshots = preflight.GetProperty("audioSnapshots");
+            JsonElement probes = preflight.GetProperty("diagnosticProbes");
+            JsonElement attestor = preflight.GetProperty("targetAbsentAttestor");
+            JsonElement observer = preflight.GetProperty("observerPreflight");
+            JsonElement ordinary = preflight.GetProperty("ordinaryAudioSmokeEvidence");
+            JsonElement source = preflight.GetProperty("sourceVerification");
+            JsonElement root = preflight.GetProperty("missingRootVerification")
+                .GetProperty("publicResult");
+
+            _definitions = new Dictionary<PreflightProcessStep, FakeProcessDefinition>
+            {
+                [PreflightProcessStep.RootAbsentStart] =
+                    Definition(3, root),
+                [PreflightProcessStep.ReadinessFirst] =
+                    Definition(0, readiness[0]),
+                [PreflightProcessStep.ReadinessSecond] =
+                    Definition(0, readiness[1]),
+                [PreflightProcessStep.BaselineSnapshotFirst] =
+                    Definition(0, snapshots[0]),
+                [PreflightProcessStep.BaselineSnapshotSecond] =
+                    Definition(0, snapshots[1]),
+                [PreflightProcessStep.DiagnosticProbeFirst] =
+                    Definition(4, probes[0].GetProperty("publicResult")),
+                [PreflightProcessStep.DiagnosticProbeSecond] =
+                    Definition(4, probes[1].GetProperty("publicResult")),
+                [PreflightProcessStep.TargetAbsentAttestor] =
+                    Definition(4, attestor.GetProperty("publicResult")),
+                [PreflightProcessStep.ObserverPreflight] =
+                    ObserverDefinition(observer),
+                [PreflightProcessStep.OrdinarySnapshotBefore] =
+                    Definition(0, ordinary.GetProperty("beforeSnapshot")),
+                [PreflightProcessStep.OrdinaryAudioSmoke] =
+                    Definition(0, ordinary.GetProperty("smokePublic")),
+                [PreflightProcessStep.OrdinarySnapshotAfter] =
+                    Definition(0, ordinary.GetProperty("afterSnapshot")),
+                [PreflightProcessStep.OrdinaryObserver] =
+                    ObserverDefinition(ordinary.GetProperty("observer")),
+                [PreflightProcessStep.LiveAudioSelftest] =
+                    Definition(0, source.GetProperty("liveHarnessSelftest")
+                        .GetProperty("publicResult")),
+                [PreflightProcessStep.ProtectedReceiptsSelftest] =
+                    Definition(0, source.GetProperty("protectedReceiptsSelftest")
+                        .GetProperty("publicResult")),
+                [PreflightProcessStep.RootAbsentEnd] =
+                    Definition(3, root),
+            };
+        }
+
+        internal string ExpectedPinSetSha256 { get; }
+
+        internal byte[] FirstPinReference { get; }
+
+        internal byte[] SecondPinReference { get; }
+
+        internal void SetJsonLine(
+            PreflightProcessStep step,
+            int exitCode,
+            JsonElement value) => _definitions[step] = Definition(exitCode, value);
+
+        internal FakePreflightSession CreateSession(
+            byte[] expectedKey,
+            PreflightProcessStep? failureStep = null,
+            Func<PreflightProcessStep, FakeProcessDefinition, ProcessExecutionResult?>?
+                resultOverride = null,
+            PreflightProcessStep? cancelAtStep = null,
+            CancellationTokenSource? cancellationSource = null) => new(
+                ExpectedPinSetSha256,
+                FirstPinReference,
+                SecondPinReference,
+                _definitions,
+                expectedKey,
+                failureStep,
+                resultOverride,
+                cancelAtStep,
+                cancellationSource);
+
+        private static FakeProcessDefinition Definition(int exitCode, JsonElement value) =>
+            new(exitCode, JsonLine(value));
+
+        private static FakeProcessDefinition ObserverDefinition(JsonElement observer)
+        {
+            byte[] ready = JsonLine(observer.GetProperty("readyPublic"));
+            byte[] final = JsonLine(observer.GetProperty("finalPublic"));
+            try
+            {
+                byte[] combined = new byte[ready.Length + final.Length];
+                ready.CopyTo(combined, 0);
+                final.CopyTo(combined, ready.Length);
+                return new FakeProcessDefinition(0, combined);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(ready);
+                CryptographicOperations.ZeroMemory(final);
+            }
+        }
+
+        private static byte[] JsonLine(JsonElement value)
+        {
+            byte[] json = JsonSerializer.SerializeToUtf8Bytes(value);
+            try
+            {
+                byte[] line = new byte[json.Length + 1];
+                json.CopyTo(line, 0);
+                line[^1] = (byte)'\n';
+                return line;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(json);
+            }
+        }
+    }
+
+    private sealed class FakePreflightSessionFactory(FakePreflightSession? session)
+        : IPreflightPinBoundProcessSessionFactory
+    {
+        internal int CallCount { get; private set; }
+
+        public ValueTask<IPreflightPinBoundProcessSession?> OpenAsync(
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CallCount++;
+            return ValueTask.FromResult<IPreflightPinBoundProcessSession?>(session);
+        }
+    }
+
+    private sealed class FakePreflightSession : IPreflightPinBoundProcessSession
+    {
+        private readonly byte[] _firstPin;
+        private readonly byte[] _secondPin;
+        private readonly IReadOnlyDictionary<PreflightProcessStep, FakeProcessDefinition>
+            _definitions;
+        private readonly byte[] _expectedKey;
+        private readonly PreflightProcessStep? _failureStep;
+        private readonly Func<
+            PreflightProcessStep,
+            FakeProcessDefinition,
+            ProcessExecutionResult?>? _resultOverride;
+        private readonly PreflightProcessStep? _cancelAtStep;
+        private readonly CancellationTokenSource? _cancellationSource;
+        private bool _pinsRetained;
+
+        internal FakePreflightSession(
+            string approvedPinSetSha256,
+            byte[] firstPin,
+            byte[] secondPin,
+            IReadOnlyDictionary<PreflightProcessStep, FakeProcessDefinition> definitions,
+            byte[] expectedKey,
+            PreflightProcessStep? failureStep,
+            Func<PreflightProcessStep, FakeProcessDefinition, ProcessExecutionResult?>?
+                resultOverride,
+            PreflightProcessStep? cancelAtStep,
+            CancellationTokenSource? cancellationSource)
+        {
+            ApprovedPinSetSha256 = approvedPinSetSha256;
+            _firstPin = firstPin;
+            _secondPin = secondPin;
+            _definitions = definitions;
+            _expectedKey = expectedKey;
+            _failureStep = failureStep;
+            _resultOverride = resultOverride;
+            _cancelAtStep = cancelAtStep;
+            _cancellationSource = cancellationSource;
+        }
+
+        public string ApprovedPinSetSha256 { get; }
+
+        internal List<PreflightProcessStep> Calls { get; } = [];
+
+        internal List<PreflightKeyCheck> KeyChecks { get; } = [];
+
+        internal bool Disposed { get; private set; }
+
+        public RetainedPreflightPinSamples RetainPinSamples()
+        {
+            if (_pinsRetained || Disposed)
+            {
+                throw new InvalidOperationException();
+            }
+            _pinsRetained = true;
+            return new RetainedPreflightPinSamples(_firstPin, _secondPin);
+        }
+
+        public ValueTask<ProcessExecutionResult> RunAsync(
+            PreflightProcessStep step,
+            ReadOnlyMemory<byte> privacyDigestKey,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Disposed || !_pinsRetained || !_definitions.TryGetValue(step, out var definition))
+            {
+                throw new InvalidOperationException();
+            }
+
+            Calls.Add(step);
+            KeyChecks.Add(new PreflightKeyCheck(
+                step,
+                privacyDigestKey.Length,
+                privacyDigestKey.IsEmpty || privacyDigestKey.Span.SequenceEqual(_expectedKey)));
+            if (_cancelAtStep == step)
+            {
+                _cancellationSource?.Cancel();
+                throw new OperationCanceledException(
+                    _cancellationSource?.Token ?? cancellationToken);
+            }
+            if (_failureStep == step)
+            {
+                string empty = StrictJson.Sha256Hex([]);
+                return ValueTask.FromResult(new ProcessExecutionResult(
+                    ProcessExecutionStatus.Rejected,
+                    null,
+                    [],
+                    0,
+                    empty,
+                    0,
+                    empty,
+                    processMayBeAlive: false,
+                    exitDrainUncertain: false,
+                    processMayHaveRun: false));
+            }
+
+            ProcessExecutionResult? overridden = _resultOverride?.Invoke(step, definition);
+            return ValueTask.FromResult(overridden ?? CompletedProcess(definition));
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class FakeRawPreflightCollector : IPreflightEvidenceCollector
+    {
+        private readonly JsonElement _validationRequest;
+        private bool _collected;
+
+        internal FakeRawPreflightCollector(JsonElement validationRequest, byte[] key)
+        {
+            _validationRequest = validationRequest.Clone();
+            KeyReference = key;
+        }
+
+        internal int CallCount { get; private set; }
+
+        internal byte[] KeyReference { get; }
+
+        public ValueTask<RawPreflightCollectionResult> CollectAsync(
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_collected)
+            {
+                throw new InvalidOperationException();
+            }
+
+            _collected = true;
+            CallCount++;
+            return ValueTask.FromResult(RawPreflightCollectionResult.Success(
+                _validationRequest,
+                KeyReference));
+        }
+    }
+
+    private sealed class RecordingWorkflowDriver(
+        Func<ReceiptOperatorFacade, RecoverySnapshot, WorkflowStepResult>? step = null)
+        : IProofWorkflowDriver
+    {
+        internal int CallCount { get; private set; }
+
+        public ValueTask<WorkflowStepResult> AdvanceAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            RecoverySnapshot authenticatedSnapshot,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CallCount++;
+            return ValueTask.FromResult(step?.Invoke(
+                receiptAuthority,
+                authenticatedSnapshot) ?? new WorkflowStepResult(
+                    Succeeded: false,
+                    OperatorReason.MutationNotImplemented));
+        }
+    }
+
+    private sealed class ThrowingWorkflowDriver(string secret) : IProofWorkflowDriver
+    {
+        public ValueTask<WorkflowStepResult> AdvanceAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            RecoverySnapshot authenticatedSnapshot,
+            CancellationToken cancellationToken) => throw new InvalidOperationException(secret);
+    }
+
+    private sealed class FakeEphemeralProcessSafetyReader(EphemeralProcessSafetyState state)
+        : IEphemeralProcessSafetyReader
+    {
+        public EphemeralProcessSafetyState Read() => state;
+    }
+
+    private sealed class TempReceiptScope : IDisposable
+    {
+        private readonly string _top;
+
+        internal TempReceiptScope()
+        {
+            _top = Path.Combine(
+                Path.GetTempPath(),
+                $"Wvac.ProofOperator.SelfTest.{Guid.NewGuid():N}");
+            RootPath = Path.Combine(_top, "manual");
+            Store = new ReceiptStore(RootPath, production: false);
+            Facade = ReceiptOperatorFacade.CreateForSelfTest(Store);
+        }
+
+        internal string RootPath { get; }
+
+        internal ReceiptStore Store { get; }
+
+        internal ReceiptOperatorFacade Facade { get; }
+
+        public void Dispose()
+        {
+            if (!Directory.Exists(_top))
+            {
+                return;
+            }
+
+            string tempPrefix = Path.GetFullPath(Path.GetTempPath())
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+                Path.DirectorySeparatorChar;
+            string full = Path.GetFullPath(_top);
+            if (!full.StartsWith(tempPrefix, StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetFileName(full).StartsWith(
+                    "Wvac.ProofOperator.SelfTest.",
+                    StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException();
+            }
+
+            Directory.Delete(full, recursive: true);
+            Require(!Directory.Exists(full));
+        }
+    }
+}

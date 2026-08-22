@@ -7,34 +7,21 @@ const runbook = await readFile(
   "utf8",
 );
 
-test("x64 runbook is explicitly non-authorizing and preserves the historical blocked checkpoint", () => {
-  assert.match(runbook, /does not authorize any action/u);
-  assert.match(runbook, /As of 2026-08-21 the overall proof gate is `BLOCKED`/u);
-  assert.match(runbook, /two separate elevated Windows PowerShell 5\.1 samples are field-stable/iu);
-  assert.match(runbook, /FullyEncrypted, Unlocked and 100%, but BitLocker Protection is Off/u);
-  assert.match(runbook, /one RecoveryPassword protector is present/u);
-  assert.doesNotMatch(runbook, /current Codex process is not elevated/u);
-  assert.doesNotMatch(runbook, /recovery-password protector has not been proved/u);
-  assert.match(runbook, /manualSigningPrechecksPass=false/u);
-  assert.match(runbook, /installReadinessAsserted=false/u);
-  assert.match(runbook, /OWNER_APPROVAL_REQUIRED/u);
-  assert.match(runbook, /one grouped approval/u);
-  assert.match(runbook, /preliminary reboot.*Edge Update/isu);
-  assert.match(runbook, /Protection Off also does not create an approval deadlock/isu);
-  assert.match(runbook, /grouped approval.*protection prerequisite.*only conditionally includes later operations/isu);
-  assert.match(runbook, /pendingReboot=false.*absolute post-reboot precondition/isu);
-  assert.match(
-    runbook,
-    /Owner both approves the complete scope and explicitly confirms access to usable recovery material in the same response/isu,
-  );
-  assert.match(
-    runbook,
-    /recoveryMaterialAccessConfirmed=false.*may reach `OWNER_APPROVAL_REQUIRED`.*omitted or ambiguous confirmation forbids Phase 0/isu,
-  );
-  assert.match(
-    runbook,
-    /Without both statements, run nothing/isu,
-  );
+test("x64 runbook is non-authorizing and binds the changed source to a new approval", () => {
+  assert.match(runbook, /does not itself authorize any action/u);
+  assert.match(runbook, /Production preflight creates the protected run root/iu);
+  assert.match(runbook, /As of 2026-08-22.*source-changed proof target remains `BLOCKED`/isu);
+  assert.match(runbook, /two separate post-reboot elevated Windows PowerShell 5\.1 samples/iu);
+  assert.match(runbook, /FullyEncrypted, Unlocked and 100% with BitLocker Protection On/u);
+  assert.match(runbook, /zero pending rename operations and `pendingReboot=false`/u);
+  assert.match(runbook, /Owner explicitly confirmed actual access to usable recovery material/iu);
+  assert.match(runbook, /no production receipt root, RunId, active HMAC key/iu);
+  assert.match(runbook, /earlier grouped approval covered only the source and pins then fixed/iu);
+  assert.match(runbook, /does not authorize production preflight, signing, install or trials for the changed source/iu);
+  assert.match(runbook, /Do not repeat the completed BitLocker resume or preliminary reboot/iu);
+  assert.match(runbook, /one new grouped Owner response must bind the changed source\/pin set/iu);
+  assert.match(runbook, /Approval is an external governance fact.*never represented by a caller-supplied boolean/isu);
+  assert.match(runbook, /ambiguous or partial response authorizes no production preflight or mutation/iu);
 });
 
 test("runbook derives an exact path-free verified pin set before approval and rechecks it", () => {
@@ -63,31 +50,27 @@ test("runbook derives an exact path-free verified pin set before approval and re
   assert.match(runbook, /fresh Owner Windows PowerShell process.*Node and \.NET override variables are absent/iu);
   assert.match(runbook, /Setting `DOTNET_ROOT_X64` is process-local only/iu);
   assert.match(runbook, /do not set a machine\/user environment value.*roll-forward\/additional-deps\/shared-store override/isu);
-  assert.match(runbook, /never accepts a caller-supplied `sourceAndToolPinsMatch` boolean/u);
+  assert.match(runbook, /never accepts a caller-supplied `sourceAndToolPinsMatch`, approval or review-acknowledgement boolean/u);
   assert.match(runbook, /requires two byte-stable pin-set capture samples/iu);
-  assert.match(runbook, /exact-binds the independent-review evidence.*`pinSetSha256`/iu);
-  assert.match(runbook, /independently reviewed closure policy\/output/iu);
+  assert.match(runbook, /fresh pin review/iu);
+  assert.match(runbook, /clean source commit\/push, two fresh stable pin captures and their independent review/iu);
 });
 
-test("BitLocker protection is restored and proved before the single preliminary reboot", () => {
-  const resume = runbook.indexOf("Resume-BitLocker -MountPoint \"C:\"");
-  const protectionReadback = runbook.indexOf("two stable elevated read-backs proving Protection On");
-  const preliminaryReboot = runbook.indexOf("One preliminary reboot");
-  const createRunDirectory = runbook.indexOf("Creation and final removal of one fresh private run directory");
-  assert.ok(resume >= 0 && protectionReadback > resume);
-  assert.ok(preliminaryReboot > protectionReadback);
-  assert.ok(createRunDirectory > preliminaryReboot);
-  assert.match(runbook, /first and only permitted mutation is `Resume-BitLocker/iu);
-  assert.match(runbook, /Do not reboot and do not create a RunId.*first/isu);
-  assert.match(runbook, /Protection Off is not the rollback baseline/u);
-  assert.match(runbook, /If pending reboot remains, do not reboot a second time/u);
-  assert.match(runbook, /Only when every gate passes may execution proceed to Phase 1/u);
+test("completed machine prerequisites are not repeated before the source-changed run", () => {
+  assert.match(runbook, /BitLocker Protection On/iu);
+  assert.match(runbook, /pendingReboot=false/iu);
+  assert.match(runbook, /completed preliminary reboot is not repeated/iu);
+  assert.match(runbook, /Protection Off or unstable protection is `BLOCKED`/iu);
+  assert.match(runbook, /Any new or unexpected pending operation is `BLOCKED`/iu);
+  assert.match(runbook, /Completed protection checkpoint: revalidate, do not repeat/iu);
+  assert.match(runbook, /Completed Phase 0 checkpoint: revalidate, do not reboot again/iu);
+  assert.match(runbook, /Source work, a new approval or task rotation does not authorize or require another resume\/suspend cycle/iu);
   assert.match(runbook, /all stop and final paths preserve or restore On/u);
   assert.match(
     runbook,
-    /pre-approval gate.*neither accepts nor creates a plan or RunId.*Only after the grouped approval.*preliminary reboot.*Phase 1 generate one lowercase UUID v4/isu,
+    /autonomous pre-approval work.*neither accepts nor creates a plan, production root or RunId.*new exact source-changed approval.*production preflight generate one lowercase UUID v4/isu,
   );
-  assert.match(runbook, /createFreshProofPlanFromPinSet.*approved pre-approval `pinSetSha256`/isu);
+  assert.match(runbook, /protected facade materializes the embedded cross-language-reviewed plan/iu);
   assert.match(
     runbook,
     /per-boot invariant.*preliminary, Secure-Boot-off, TESTSIGNING-on and restoration reboots/isu,
@@ -145,22 +128,23 @@ test("runbook fixes stdin-only endpoint attestation and its private receipt boun
   assert.match(runbook, /two HMAC values to be byte-exact identical.*post-install attestation baseline/isu);
   assert.match(runbook, /every one of the 18 verify processes.*byte-exact identical.*two-probe post-install baseline HMAC/isu);
   assert.match(runbook, /even if that individual process reported `attested=true`.*do not retry/isu);
-  assert.match(runbook, /WVAC_PROTECTED_ROLLBACK_SELECTOR_V1.*manifestSha256.*sourceAndPackageBindingSha256/isu);
+  assert.match(runbook, /WVAC_PROTECTED_ROLLBACK_SELECTOR_V2.*manifestSha256.*sourceAndPackageBindingSha256/isu);
   assert.match(runbook, /exact per-forward shape.*certificate.*signed INF\/SYS\/CAT.*BitLocker.*Secure Boot.*TESTSIGNING.*root device.*published-INF/isu);
   assert.match(runbook, /post-install probe envelope stores the complete fixed snapshot and attestation public JSON plus both process exits/iu);
   assert.match(runbook, /internal `FAIL`.*cannot be hidden by an outer `pass=true`/isu);
   assert.match(runbook, /canonical journal-record read\/write limit is 260 KiB/iu);
-  assert.match(runbook, /complete successful lifecycle uses at most 168 records.*hard 256-record limit/isu);
+  assert.match(runbook, /complete successful lifecycle uses 177 records.*hard 256-record limit/isu);
   assert.match(runbook, /General requests retain this small hash-only closure even near the stdin limit/iu);
   assert.match(runbook, /`mutation-complete` intent additionally exact-binds the complete private request and rollback selector/iu);
   assert.match(runbook, /immediately following permanent `append-commit`.*intent full-record SHA-256.*complete payload/isu);
   assert.match(runbook, /terminal full `mutation-complete` intent.*strictly revalidated.*recover only its exact selector.*always becomes a `receipt-failure` abort/isu);
   assert.match(runbook, /commit `\.tmp` tail.*journal-invalid.*never promotes, deletes or repairs/isu);
   assert.match(runbook, /failure before the intent temporary file can be created.*prior chain unchanged/isu);
-  assert.match(runbook, /any helper append failure is an external rollback-only boundary.*never retry/isu);
-  assert.match(runbook, /64-hex copy through `WVAC_DEFAULT_DIGEST_KEY`/u);
-  assert.match(runbook, /every later boot.*encoded as a 64-hex copy/isu);
-  assert.doesNotMatch(runbook, /Base64 copy through `WVAC_DEFAULT_DIGEST_KEY`/u);
+  assert.match(runbook, /any in-process `ReceiptOperatorFacade` append or atomic record commit fails.*rollback-only and do not retry/isu);
+  assert.match(runbook, /dedicated anonymous pipe.*WVAC_DEFAULT_DIGEST_KEY_PIPE_HANDLE/isu);
+  assert.match(runbook, /exactly 32 binary bytes followed by EOF/iu);
+  assert.match(runbook, /`WVAC_DEFAULT_DIGEST_KEY` is a rejected legacy secret transport/u);
+  assert.doesNotMatch(runbook, /(?:64-hex|Base64) copy through `WVAC_DEFAULT_DIGEST_KEY`/u);
 });
 
 test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order", () => {
@@ -300,6 +284,11 @@ test("runbook forbids broad or second-hypothesis mutation", () => {
   assert.match(runbook, /nointegritychecks.*invariants/isu);
   assert.match(runbook, /HVCI.*KMCI.*invariants/isu);
   assert.match(runbook, /Never change default audio/isu);
+  assert.match(runbook, /first hard failure stops all remaining trials and enters exact rollback/iu);
+  assert.match(runbook, /Stop every not-yet-started trial immediately and enter rollback/iu);
+  assert.match(runbook, /any reinstall or real-machine re-run requires a separate Owner approval/iu);
+  assert.match(runbook, /WVAC approval never includes joining a real Zoom meeting/iu);
+  assert.match(runbook, /first such E2E requires a separate Owner-present or Owner-verifiable approval/iu);
   assert.doesNotMatch(runbook, /(?:pnputil|\$pnputil)[^\n]*\/force/iu);
   assert.doesNotMatch(runbook, /nointegritychecks\s+(?:on|off)/iu);
   assert.doesNotMatch(runbook, /(?:pnputil|\$pnputil) \/delete-driver \*/iu);

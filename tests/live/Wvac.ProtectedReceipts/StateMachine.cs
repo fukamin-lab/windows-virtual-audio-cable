@@ -19,13 +19,20 @@ internal sealed record TrialDefinition(
 internal sealed record MutationSelectorFacts(
     string Sha256,
     string ForwardId,
+    bool PartialRealization = false,
     string? CertificatePublicDerSha256 = null,
     string? CertificateThumbprintSha256 = null,
     string? CertificateKeyContainerSha256 = null,
     string? CertificateStoreSetSha256 = null,
+    string? CertificateKeyContainerName = null,
+    bool CertificateKeyPresent = false,
+    bool CertificateMyStorePresent = false,
+    bool CertificateRootStorePresent = false,
+    bool CertificateTrustedPublisherStorePresent = false,
     string? SignedInfSha256 = null,
     string? SignedSysSha256 = null,
     string? SignedCatSha256 = null,
+    string? SignedAssetState = null,
     string? DeviceInstanceId = null,
     string? PublishedInf = null,
     string? InstalledInfSha256 = null);
@@ -118,6 +125,7 @@ internal enum ForwardPhase
     TestSigningStarted,
     TestSigningCompleted,
     TestSigningOnReadback,
+    InstallWindowStart,
     DeviceStarted,
     DeviceCompleted,
     PackageStarted,
@@ -125,6 +133,7 @@ internal enum ForwardPhase
     InstallSelector,
     ProbeOne,
     ProbeTwo,
+    InstallWindowComplete,
     Trials,
     Rollback,
 }
@@ -245,6 +254,7 @@ internal sealed class JournalState
     private readonly HashSet<string> _activeMutations = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _mutationSelectorSha256 = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MutationSelectorFacts> _mutationSelectors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JsonElement> _exactMutationSelectors = new(StringComparer.Ordinal);
     private readonly HashSet<string> _rollbackAttempted = new(StringComparer.Ordinal);
     private readonly HashSet<string> _observerRunHashes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _allPrivateReceiptHashes = new(StringComparer.Ordinal);
@@ -259,7 +269,16 @@ internal sealed class JournalState
     private string? _currentObserverRunSetId;
     private string? _currentReadyReceiptSha256;
     private string? _currentVerifyReceiptSha256;
-    private string? _requiredSecurityReadback;
+    private readonly List<string> _requiredSecurityReadbacks = [];
+    private readonly List<string> _requiredSecurityForwards = [];
+    private readonly List<string> _pendingRollbackInverses = [];
+    private string? _lastSecurityBootIdentitySha256;
+    private string? _lastSecurityPhase;
+    private string? _testSigningOnReadbackSha256;
+    private string? _installObserverRunSetId;
+    private string? _installReadyReceiptSha256;
+    private bool _installWindowStarted;
+    private bool _installWindowCompleted;
     private bool _rollbackEvidenceFailed;
 
     internal JournalState(StoredManifest manifest, string manifestSha256)
@@ -290,8 +309,121 @@ internal sealed class JournalState
 
     internal int TrialStep { get; private set; }
 
+    internal string? EndpointSelectorSha256 => _selectorSha256;
+
+    internal string? RequiredSecurityReadback => _requiredSecurityReadbacks.FirstOrDefault();
+
+    internal string? PendingRollbackInverse => _pendingRollbackInverses.FirstOrDefault();
+
+    internal IReadOnlyList<string> RequiredSecurityReadbacks =>
+        Array.AsReadOnly(_requiredSecurityReadbacks.ToArray());
+
+    internal IReadOnlyList<string> PendingRollbackAttempts =>
+        Array.AsReadOnly(_pendingRollbackInverses.ToArray());
+
+    internal bool InstallWindowStarted => _installWindowStarted;
+
+    internal bool InstallWindowCompleted => _installWindowCompleted;
+
+    internal IReadOnlyList<string> ActiveMutationIds => Array.AsReadOnly(
+        ContractConstants.MutationPairs
+            .Select(static pair => pair.Forward)
+            .Where(_activeMutations.Contains)
+            .ToArray());
+
+    internal IReadOnlyList<string> FixedRollbackInverseOrder => Array.AsReadOnly(RollbackOrder.ToArray());
+
+    internal IReadOnlyList<string> PendingRollbackInverseOrder => Array.AsReadOnly(
+        RollbackOrder
+            .Where(inverse =>
+            {
+                string forward = ContractConstants.MutationPairs.Single(pair => pair.Inverse == inverse).Forward;
+                return _activeMutations.Contains(forward) && !_rollbackAttempted.Contains(inverse);
+            })
+            .ToArray());
+
+    internal IReadOnlyList<RecoveryMutationSnapshot> RecoveryMutations => Array.AsReadOnly(
+        ContractConstants.MutationPairs
+            .Select(pair => new RecoveryMutationSnapshot(
+                pair.Forward,
+                pair.Inverse,
+                _activeMutations.Contains(pair.Forward),
+                _mutationSelectorSha256.ContainsKey(pair.Forward),
+                _mutationSelectorSha256.GetValueOrDefault(pair.Forward),
+                _rollbackAttempted.Contains(pair.Inverse),
+                _pendingRollbackInverses.Contains(pair.Inverse, StringComparer.Ordinal)))
+            .ToArray());
+
+    internal JsonElement ReadExactActiveRollbackSelector(string forwardId)
+    {
+        if (!ContractConstants.MutationPairs.Any(pair => pair.Forward == forwardId) ||
+            !_activeMutations.Contains(forwardId) ||
+            !_exactMutationSelectors.TryGetValue(forwardId, out JsonElement selector))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        return selector.Clone();
+    }
+
+    internal bool TryReadExactMutationSelector(string forwardId, out JsonElement selector)
+    {
+        if (_exactMutationSelectors.TryGetValue(forwardId, out JsonElement stored))
+        {
+            selector = stored.Clone();
+            return true;
+        }
+
+        selector = default;
+        return false;
+    }
+
+    internal MutationSelectorFacts ReadMutationSelectorFacts(string forwardId)
+    {
+        if (!_mutationSelectors.TryGetValue(forwardId, out MutationSelectorFacts? facts))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        return facts;
+    }
+
     internal string CommonProofBindingSha256 =>
         _commonProofBindingSha256 ?? throw new ReceiptException(Reason.TransitionRejected);
+
+    internal RecoverySnapshot ToRecoverySnapshot() => new(
+        Manifest.RunId,
+        Phase.ToString(),
+        ForwardAllowed,
+        RestorationRequired,
+        Aborted,
+        FailureRecorded,
+        FinalRestorationRecorded,
+        ReceiptIndexRecorded,
+        Sealed,
+        SealPassed,
+        TrialIndex,
+        TrialStep,
+        DigestKeyAssetPresent: false,
+        DigestKeyAssetState: "absent",
+        EndpointSelectorAssetPresent: false,
+        EndpointSelectorAssetSha256: null,
+        JournalEndpointSelectorSha256: EndpointSelectorSha256,
+        SignedPackageAssetState: "absent",
+        RequiredSecurityReadback,
+        PendingRollbackInverse,
+        RequiredSecurityReadbacks,
+        PendingRollbackAttempts,
+        InstallWindowStarted,
+        InstallWindowCompleted,
+        Manifest.ApprovedPinSetSha256,
+        Manifest.ProofPlanSha256,
+        Manifest.PreflightEvidenceSha256,
+        Manifest.BaselineSha256,
+        Manifest.InitialResidueSha256,
+        ActiveMutationIds,
+        FixedRollbackInverseOrder,
+        PendingRollbackInverseOrder,
+        RecoveryMutations);
 
     internal bool RestorationRequired =>
         !Sealed &&
@@ -342,9 +474,15 @@ internal sealed class JournalState
             return;
         }
 
-        if (kind == "rollback-action")
+        if (kind == "rollback-attempt")
         {
-            ApplyRollback(payload);
+            ApplyRollbackAttempt(payload);
+            return;
+        }
+
+        if (kind == "rollback-result")
+        {
+            ApplyRollbackResult(payload);
             return;
         }
 
@@ -354,9 +492,15 @@ internal sealed class JournalState
             return;
         }
 
-        if (_requiredSecurityReadback is not null)
+        if (_requiredSecurityReadbacks.Count != 0)
         {
             ApplyRequiredRollbackReadback(kind, payload);
+            return;
+        }
+
+        if (_pendingRollbackInverses.Count != 0)
+        {
+            ApplyPendingRollbackReconciliation(kind, payload);
             return;
         }
 
@@ -427,7 +571,10 @@ internal sealed class JournalState
                 ApplyMutation(kind, payload, "enable-testsigning", "restore-testsigning", ForwardPhase.TestSigningOnReadback, started: false);
                 break;
             case ForwardPhase.TestSigningOnReadback:
-                ApplySecurity(kind, payload, "testsigning-on", ForwardPhase.DeviceStarted);
+                ApplySecurity(kind, payload, "testsigning-on", ForwardPhase.InstallWindowStart);
+                break;
+            case ForwardPhase.InstallWindowStart:
+                ApplyInstallWindowStart(kind, payload);
                 break;
             case ForwardPhase.DeviceStarted:
                 ApplyMutation(kind, payload, "create-root-device", "remove-root-device", ForwardPhase.DeviceCompleted, started: true);
@@ -448,7 +595,10 @@ internal sealed class JournalState
                 ApplyProbe(kind, payload, 1, ForwardPhase.ProbeTwo);
                 break;
             case ForwardPhase.ProbeTwo:
-                ApplyProbe(kind, payload, 2, ForwardPhase.Trials);
+                ApplyProbe(kind, payload, 2, ForwardPhase.InstallWindowComplete);
+                break;
+            case ForwardPhase.InstallWindowComplete:
+                ApplyInstallWindowComplete(kind, payload);
                 break;
             case ForwardPhase.Trials:
                 ApplyTrial(kind, payload);
@@ -460,8 +610,22 @@ internal sealed class JournalState
 
     internal void ApplyInitial(JsonElement payload)
     {
-        Dictionary<string, JsonElement> value = StrictJson.RequireObject(payload, "manifestSha256");
-        if (ManifestInput.RequireSha256(value["manifestSha256"]) != ManifestSha256)
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            payload,
+            "manifestSha256",
+            "approvedPinSetSha256",
+            "proofPlanSha256",
+            "preflightEvidenceSha256",
+            "preflightEvidence",
+            "baselineSha256",
+            "initialResidueSha256");
+        if (ManifestInput.RequireSha256(value["manifestSha256"]) != ManifestSha256 ||
+            ManifestInput.RequireSha256(value["approvedPinSetSha256"]) != Manifest.ApprovedPinSetSha256 ||
+            ManifestInput.RequireSha256(value["proofPlanSha256"]) != Manifest.ProofPlanSha256 ||
+            ManifestInput.RequireSha256(value["preflightEvidenceSha256"]) != Manifest.PreflightEvidenceSha256 ||
+            ManifestInput.RequireSha256(value["baselineSha256"]) != Manifest.BaselineSha256 ||
+            ManifestInput.RequireSha256(value["initialResidueSha256"]) != Manifest.InitialResidueSha256 ||
+            !CanonicalElementsEqual(value["preflightEvidence"], Manifest.PreflightEvidence))
         {
             throw new ReceiptException(Reason.JournalInvalid);
         }
@@ -469,12 +633,15 @@ internal sealed class JournalState
 
     internal JsonElement CreateSealPayload()
     {
-        if (Sealed || !FinalRestorationRecorded || _activeMutations.Count != 0 || _requiredSecurityReadback is not null)
+        if (Sealed || !FinalRestorationRecorded || _activeMutations.Count != 0 ||
+            _requiredSecurityReadbacks.Count != 0 || _pendingRollbackInverses.Count != 0 ||
+            (!_installWindowCompleted && !Aborted && !FailureRecorded))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
-        bool pass = !Aborted && !FailureRecorded && TrialIndex == TrialMatrix.All.Count && ReceiptIndexRecorded;
+        bool pass = !Aborted && !FailureRecorded && _installWindowStarted &&
+                    _installWindowCompleted && TrialIndex == TrialMatrix.All.Count && ReceiptIndexRecorded;
         if (!pass && ReceiptIndexRecorded && TrialIndex != TrialMatrix.All.Count)
         {
             throw new ReceiptException(Reason.TransitionRejected);
@@ -490,11 +657,13 @@ internal sealed class JournalState
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(payload, "outcome");
         string outcome = StrictJson.RequireString(value["outcome"], 8);
-        bool expectedPass = !Aborted && !FailureRecorded && TrialIndex == TrialMatrix.All.Count && ReceiptIndexRecorded;
+        bool expectedPass = !Aborted && !FailureRecorded && _installWindowStarted &&
+                            _installWindowCompleted && TrialIndex == TrialMatrix.All.Count && ReceiptIndexRecorded;
         if (outcome != (expectedPass ? "pass" : "abort") ||
             !FinalRestorationRecorded ||
             _activeMutations.Count != 0 ||
-            _requiredSecurityReadback is not null)
+            _requiredSecurityReadbacks.Count != 0 ||
+            _pendingRollbackInverses.Count != 0)
         {
             throw new ReceiptException(Reason.JournalInvalid);
         }
@@ -557,20 +726,24 @@ internal sealed class JournalState
                 value["selector"],
                 selectorSha256,
                 forward,
-                inverse);
+                inverse,
+                pass);
             if (_mutationSelectorSha256.ContainsKey(forward) ||
-                _mutationSelectors.ContainsKey(forward))
+                _mutationSelectors.ContainsKey(forward) ||
+                _exactMutationSelectors.ContainsKey(forward))
             {
                 throw new ReceiptException(Reason.TransitionRejected);
             }
 
             _mutationSelectorSha256.Add(forward, selectorSha256);
             _mutationSelectors.Add(forward, selector);
+            _exactMutationSelectors.Add(forward, value["selector"].Clone());
         }
 
         if (!pass)
         {
             FailureRecorded = true;
+            Phase = ForwardPhase.Rollback;
             return;
         }
 
@@ -639,40 +812,291 @@ internal sealed class JournalState
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
-        bool pass = ValidateSecurityPayload(payload, expectedPhase);
-        if (!pass)
+        SecurityReadbackValidation validation;
+        try
         {
-            FailureRecorded = true;
-            return;
+            validation = ManifestV2.ValidateSecurityReadback(
+                payload,
+                expectedPhase,
+                Manifest.SecurityBaseline,
+                Manifest.ApprovedPinSetSha256);
+        }
+        catch (ReceiptException)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        if (!validation.Passed || !SecurityBootTransitionMatches(
+                expectedPhase, validation.BootIdentitySha256))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        _lastSecurityBootIdentitySha256 = validation.BootIdentitySha256;
+        _lastSecurityPhase = expectedPhase;
+
+        if (expectedPhase == "testsigning-on")
+        {
+            _testSigningOnReadbackSha256 = CanonicalObjectSha256(payload);
         }
 
         Phase = next;
     }
 
-    private static bool ValidateSecurityPayload(JsonElement payload, string expectedPhase)
+    private bool SecurityBootTransitionMatches(string phase, string bootIdentitySha256)
     {
+        if (_lastSecurityBootIdentitySha256 is null)
+        {
+            return phase is "pre-security" or "testsigning-restored" or
+                "secure-boot-on" or "bitlocker-on";
+        }
+
+        bool sameBoot = bootIdentitySha256 == _lastSecurityBootIdentitySha256;
+        return phase switch
+        {
+            "pre-security" => false,
+            "bitlocker-suspended" => sameBoot,
+            "secure-boot-off" => !sameBoot,
+            "testsigning-on" => !sameBoot,
+            "testsigning-restored" => !sameBoot,
+            "secure-boot-on" => _lastSecurityPhase == "testsigning-restored"
+                ? sameBoot
+                : !sameBoot,
+            "bitlocker-on" => sameBoot,
+            _ => false,
+        };
+    }
+
+    private void ApplyInstallWindowStart(string kind, JsonElement payload)
+    {
+        if (kind != "install-window-start" || _installWindowStarted ||
+            _testSigningOnReadbackSha256 is null)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             payload,
-            "phase",
-            "firstSha256",
-            "secondSha256",
-            "stable",
-            "pass");
-        if (StrictJson.RequireString(value["phase"], 32) != expectedPhase)
+            "schema",
+            "observerRunSetId",
+            "observerRunSha256",
+            "readyPublic",
+            "testSigningOnReadbackSha256",
+            "snapshotFirst",
+            "snapshotFirstExitCode",
+            "snapshotSecond",
+            "snapshotSecondExitCode");
+        string runSetId = StrictJson.RequireString(value["observerRunSetId"], 36);
+        string observerRunSha256 = ManifestInput.RequireSha256(value["observerRunSha256"]);
+        string readyReceipt = ManifestV2.ValidateObserverReadyEvidence(
+            value["readyPublic"], Reason.TransitionRejected);
+        if (StrictJson.RequireString(value["schema"], 64) !=
+                "WVAC_PROTECTED_INSTALL_WINDOW_START_V2" ||
+            !ContractPatterns.IsUuidV4(runSetId) ||
+            HashUtf8(runSetId) != observerRunSha256 ||
+            StrictJson.RequireInteger(value["snapshotFirstExitCode"], 0, 255) != 0 ||
+            StrictJson.RequireInteger(value["snapshotSecondExitCode"], 0, 255) != 0 ||
+            ManifestInput.RequireSha256(value["testSigningOnReadbackSha256"]) !=
+                _testSigningOnReadbackSha256 ||
+            !ManifestV2.AudioSnapshotPairMatchesBaseline(
+                value["snapshotFirst"], value["snapshotSecond"], Manifest.AudioBaseline) ||
+            !_observerRunHashes.Add(observerRunSha256) ||
+            !_allPrivateReceiptHashes.Add(readyReceipt))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
-        string first = ManifestInput.RequireSha256(value["firstSha256"]);
-        string second = ManifestInput.RequireSha256(value["secondSha256"]);
-        bool stable = StrictJson.RequireBoolean(value["stable"]);
-        bool pass = StrictJson.RequireBoolean(value["pass"]);
-        if (stable != (first == second) || (pass && !stable))
+        _installObserverRunSetId = runSetId;
+        _installReadyReceiptSha256 = readyReceipt;
+        _installWindowStarted = true;
+        Phase = ForwardPhase.DeviceStarted;
+    }
+
+    private void ApplyInstallWindowComplete(string kind, JsonElement payload)
+    {
+        if (kind != "install-window-complete" || !_installWindowStarted ||
+            _installWindowCompleted || _installObserverRunSetId is null ||
+            _installReadyReceiptSha256 is null || _testSigningOnReadbackSha256 is null)
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
-        return pass;
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            payload,
+            "schema",
+            "observerRunSetId",
+            "readyPublic",
+            "finalPublic",
+            "processExitCode",
+            "testSigningOnReadbackSha256",
+            "snapshotFirst",
+            "snapshotFirstExitCode",
+            "snapshotSecond",
+            "snapshotSecondExitCode",
+            "diagnosticProbeFirst",
+            "diagnosticProbeFirstExitCode",
+            "diagnosticProbeSecond",
+            "diagnosticProbeSecondExitCode",
+            "analyzerSelftest");
+        int processExitCode = StrictJson.RequireInteger(value["processExitCode"], 0, 255);
+        ObserverProcessValidation observer = ManifestV2.ValidateObserverCompletionEvidence(
+            value["readyPublic"],
+            value["finalPublic"],
+            processExitCode,
+            600_000,
+            Reason.TransitionRejected);
+        string finalReceipt = observer.FinalPublicSha256;
+        _ = ManifestV2.ValidateLiveHarnessSelftestEvidence(
+            value["analyzerSelftest"], Reason.TransitionRejected);
+        if (StrictJson.RequireString(value["schema"], 64) !=
+                "WVAC_PROTECTED_INSTALL_WINDOW_COMPLETE_V2" ||
+            StrictJson.RequireString(value["observerRunSetId"], 36) != _installObserverRunSetId ||
+            observer.ReadyPublicSha256 != _installReadyReceiptSha256 ||
+            finalReceipt == _installReadyReceiptSha256 ||
+            StrictJson.RequireInteger(value["snapshotFirstExitCode"], 0, 255) != 0 ||
+            StrictJson.RequireInteger(value["snapshotSecondExitCode"], 0, 255) != 0 ||
+            ManifestInput.RequireSha256(value["testSigningOnReadbackSha256"]) !=
+                _testSigningOnReadbackSha256 ||
+            !ManifestV2.AudioSnapshotPairMatchesPostInstall(
+                value["snapshotFirst"],
+                value["snapshotSecond"],
+                Manifest.AudioBaseline,
+                _probeInventorySha256!,
+                _probeCountsSha256!) ||
+            !ValidateDiagnosticProbePair(
+                value["diagnosticProbeFirst"],
+                StrictJson.RequireInteger(value["diagnosticProbeFirstExitCode"], 0, 255),
+                value["diagnosticProbeSecond"],
+                StrictJson.RequireInteger(value["diagnosticProbeSecondExitCode"], 0, 255)) ||
+            !_allPrivateReceiptHashes.Add(finalReceipt))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        _installWindowCompleted = true;
+        Phase = ForwardPhase.Trials;
+    }
+
+    private static bool ValidateDiagnosticProbePair(
+        JsonElement first,
+        int firstExitCode,
+        JsonElement second,
+        int secondExitCode)
+    {
+        if (firstExitCode != 0 || secondExitCode != 0 ||
+            !CanonicalElementsEqual(first, second))
+        {
+            return false;
+        }
+        try
+        {
+            Dictionary<string, JsonElement> outer = StrictJson.RequireObject(
+                first, "status", "defaults_unchanged", "details");
+            Dictionary<string, JsonElement> details = StrictJson.RequireObject(
+                outer["details"],
+                "endpoint_contract",
+                "exact_names",
+                "exact_flows",
+                "format_supported",
+                "volume_ready",
+                "duplicate_free",
+                "visibility");
+            if (StrictJson.RequireString(outer["status"], 64) != "diagnostic_probe_pass" ||
+                !StrictJson.RequireBoolean(outer["defaults_unchanged"]) ||
+                new[]
+                {
+                    "endpoint_contract", "exact_names", "exact_flows", "format_supported",
+                    "volume_ready", "duplicate_free",
+                }.Any(name => !StrictJson.RequireBoolean(details[name])))
+            {
+                return false;
+            }
+            ValidateInstalledVisibility(details["visibility"]);
+            return true;
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
+    }
+
+    private static void ValidateInstalledVisibility(JsonElement element)
+    {
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            element,
+            "candidate_count",
+            "active_count",
+            "disabled_count",
+            "not_present_count",
+            "unplugged_count",
+            "exact_device_description_count",
+            "exact_interface_friendly_name_count",
+            "exact_friendly_name_count",
+            "composite_friendly_name_count",
+            "flow_match_count",
+            "enumerated_endpoints",
+            "roles");
+        if (StrictJson.RequireInteger(value["candidate_count"], 0, 64) != 4 ||
+            StrictJson.RequireInteger(value["active_count"], 0, 64) != 4 ||
+            StrictJson.RequireInteger(value["disabled_count"], 0, 64) != 0 ||
+            StrictJson.RequireInteger(value["not_present_count"], 0, 64) != 0 ||
+            StrictJson.RequireInteger(value["unplugged_count"], 0, 64) != 0 ||
+            StrictJson.RequireInteger(value["exact_device_description_count"], 0, 64) != 4 ||
+            StrictJson.RequireInteger(value["exact_interface_friendly_name_count"], 0, 64) != 4 ||
+            StrictJson.RequireInteger(value["flow_match_count"], 0, 64) != 4)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        _ = StrictJson.RequireInteger(value["exact_friendly_name_count"], 0, 4);
+        _ = StrictJson.RequireInteger(value["composite_friendly_name_count"], 0, 4);
+
+        Dictionary<string, JsonElement> flows = StrictJson.RequireObject(
+            value["enumerated_endpoints"], "render", "capture");
+        foreach (string flow in new[] { "render", "capture" })
+        {
+            Dictionary<string, JsonElement> counts = StrictJson.RequireObject(
+                flows[flow], "total_count", "active_count", "disabled_count",
+                "not_present_count", "unplugged_count");
+            int total = StrictJson.RequireInteger(counts["total_count"], 0, 4_096);
+            int sum = new[] { "active_count", "disabled_count", "not_present_count", "unplugged_count" }
+                .Sum(name => StrictJson.RequireInteger(counts[name], 0, 4_096));
+            if (total != sum)
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+        }
+
+        Dictionary<string, JsonElement> roles = StrictJson.RequireObject(
+            value["roles"], "cable_a_playback", "cable_a_recording",
+            "cable_b_playback", "cable_b_recording");
+        foreach (JsonElement roleElement in roles.Values)
+        {
+            Dictionary<string, JsonElement> role = StrictJson.RequireObject(
+                roleElement,
+                "candidate_count",
+                "classification",
+                "exact_identity_count",
+                "exact_friendly_name_only_count",
+                "composite_friendly_name_only_count",
+                "active_count",
+                "disabled_count",
+                "not_present_count",
+                "unplugged_count",
+                "flow_match_count");
+            if (StrictJson.RequireInteger(role["candidate_count"], 0, 16) != 1 ||
+                StrictJson.RequireString(role["classification"], 32) != "exact_identity" ||
+                StrictJson.RequireInteger(role["exact_identity_count"], 0, 16) != 1 ||
+                StrictJson.RequireInteger(role["active_count"], 0, 16) != 1 ||
+                StrictJson.RequireInteger(role["disabled_count"], 0, 16) != 0 ||
+                StrictJson.RequireInteger(role["not_present_count"], 0, 16) != 0 ||
+                StrictJson.RequireInteger(role["unplugged_count"], 0, 16) != 0 ||
+                StrictJson.RequireInteger(role["flow_match_count"], 0, 16) != 1)
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+            _ = StrictJson.RequireInteger(role["exact_friendly_name_only_count"], 0, 1);
+            _ = StrictJson.RequireInteger(role["composite_friendly_name_only_count"], 0, 1);
+        }
     }
 
     private void ApplyInstallSelector(string kind, JsonElement payload)
@@ -707,7 +1131,7 @@ internal sealed class JournalState
         string deviceInstanceId = StrictJson.RequireString(selector["deviceInstanceId"], 256);
         string publishedInf = StrictJson.RequireString(selector["publishedInf"], 32);
         string expectedDevice = ExpectedDeviceInstanceId(Manifest.RunId);
-        if (StrictJson.RequireString(selector["schema"], 64) != "WVAC_ENDPOINT_ATTESTATION_SELECTOR_V1" ||
+        if (StrictJson.RequireString(selector["schema"], 64) != ContractConstants.EndpointSelectorSchema ||
             runId != Manifest.RunId ||
             deviceInstanceId != expectedDevice ||
             !ContractPatterns.IsPublishedInf(publishedInf) ||
@@ -1078,7 +1502,8 @@ internal sealed class JournalState
         JsonElement element,
         string selectorSha256,
         string forward,
-        string inverse)
+        string inverse,
+        bool completedPass)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             element,
@@ -1116,6 +1541,19 @@ internal sealed class JournalState
         }
 
         JsonElement data = value["selectorData"];
+        if (!completedPass &&
+            data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty("realization", out _))
+        {
+            return forward switch
+            {
+                "create-test-certificate" => ValidatePartialCertificateSelector(
+                    data, selectorSha256, forward),
+                "create-signed-assets" => ValidatePartialSignedAssetsSelector(
+                    data, selectorSha256, forward),
+                _ => throw new ReceiptException(Reason.TransitionRejected),
+            };
+        }
         return forward switch
         {
             "create-test-certificate" => ValidateCertificateSelector(data, selectorSha256, forward),
@@ -1124,7 +1562,11 @@ internal sealed class JournalState
             "disable-secure-boot" => ValidateSecureBootSelector(data, selectorSha256, forward),
             "enable-testsigning" => ValidateTestSigningSelector(data, selectorSha256, forward),
             "create-root-device" => ValidateRootDeviceSelector(data, selectorSha256, forward),
-            "install-driver-package" => ValidateDriverPackageSelector(data, selectorSha256, forward),
+            "install-driver-package" => ValidateDriverPackageSelector(
+                data,
+                selectorSha256,
+                forward,
+                completedPass),
             _ => throw new ReceiptException(Reason.TransitionRejected),
         };
     }
@@ -1148,9 +1590,11 @@ internal sealed class JournalState
         string publicDer = ManifestInput.RequireSha256(value["publicDerSha256"]);
         string keyContainer = ManifestInput.RequireSha256(value["keyContainerSha256"]);
         string storeSet = ManifestInput.RequireSha256(value["storeSetSha256"]);
+        string expectedKeyContainerName = ExpectedCertificateKeyContainerName();
         if (StrictJson.RequireString(value["subject"], 96) != expectedSubject ||
             StrictJson.RequireString(value["friendlyName"], 96) != expectedFriendlyName ||
-            !ContractPatterns.IsCertificateThumbprint(thumbprint))
+            !ContractPatterns.IsCertificateThumbprint(thumbprint) ||
+            keyContainer != HashUtf8(expectedKeyContainerName))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
@@ -1161,7 +1605,91 @@ internal sealed class JournalState
             CertificatePublicDerSha256: publicDer,
             CertificateThumbprintSha256: HashUtf8(thumbprint),
             CertificateKeyContainerSha256: keyContainer,
-            CertificateStoreSetSha256: storeSet);
+            CertificateStoreSetSha256: storeSet,
+            CertificateKeyContainerName: expectedKeyContainerName,
+            CertificateKeyPresent: true,
+            CertificateMyStorePresent: true,
+            CertificateRootStorePresent: true,
+            CertificateTrustedPublisherStorePresent: true);
+    }
+
+    private MutationSelectorFacts ValidatePartialCertificateSelector(
+        JsonElement element,
+        string selectorSha256,
+        string forward)
+    {
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            element,
+            "realization",
+            "subject",
+            "friendlyName",
+            "keyStorageProvider",
+            "machineKey",
+            "keyContainerName",
+            "keyContainerSha256",
+            "keyPresent",
+            "myStorePresent",
+            "rootStorePresent",
+            "trustedPublisherStorePresent",
+            "thumbprint",
+            "publicDerSha256",
+            "cleanupOrder");
+        string expectedSubject = $"CN=WVAC Test {Manifest.RunId}";
+        string expectedFriendlyName = $"WVAC Test {Manifest.RunId}";
+        string expectedKeyContainerName = ExpectedCertificateKeyContainerName();
+        bool keyPresent = StrictJson.RequireBoolean(value["keyPresent"]);
+        bool myPresent = StrictJson.RequireBoolean(value["myStorePresent"]);
+        bool rootPresent = StrictJson.RequireBoolean(value["rootStorePresent"]);
+        bool trustedPresent = StrictJson.RequireBoolean(
+            value["trustedPublisherStorePresent"]);
+        string? thumbprint = value["thumbprint"].ValueKind == JsonValueKind.Null
+            ? null
+            : StrictJson.RequireString(value["thumbprint"], 40);
+        string? publicDer = value["publicDerSha256"].ValueKind == JsonValueKind.Null
+            ? null
+            : ManifestInput.RequireSha256(value["publicDerSha256"]);
+        string[] cleanupOrder = value["cleanupOrder"].ValueKind == JsonValueKind.Array
+            ? value["cleanupOrder"].EnumerateArray()
+                .Select(static item => StrictJson.RequireString(item, 32))
+                .ToArray()
+            : [];
+        bool certificatePresent = myPresent || rootPresent || trustedPresent;
+        if (StrictJson.RequireString(value["realization"], 16) != "partial" ||
+            StrictJson.RequireString(value["subject"], 96) != expectedSubject ||
+            StrictJson.RequireString(value["friendlyName"], 96) != expectedFriendlyName ||
+            StrictJson.RequireString(value["keyStorageProvider"], 64) !=
+                "Microsoft Software Key Storage Provider" ||
+            !StrictJson.RequireBoolean(value["machineKey"]) ||
+            StrictJson.RequireString(value["keyContainerName"], 64) !=
+                expectedKeyContainerName ||
+            ManifestInput.RequireSha256(value["keyContainerSha256"]) !=
+                HashUtf8(expectedKeyContainerName) ||
+            (certificatePresent && !keyPresent) ||
+            (rootPresent && !myPresent) ||
+            (trustedPresent && !rootPresent) ||
+            (certificatePresent &&
+                (thumbprint is null || publicDer is null ||
+                 !ContractPatterns.IsCertificateThumbprint(thumbprint))) ||
+            (!certificatePresent && (thumbprint is not null || publicDer is not null)) ||
+            !cleanupOrder.SequenceEqual(
+                new[] { "TrustedPublisher", "Root", "My", "CngKey" },
+                StringComparer.Ordinal))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        return new MutationSelectorFacts(
+            selectorSha256,
+            forward,
+            PartialRealization: true,
+            CertificatePublicDerSha256: publicDer,
+            CertificateThumbprintSha256: thumbprint is null ? null : HashUtf8(thumbprint),
+            CertificateKeyContainerSha256: HashUtf8(expectedKeyContainerName),
+            CertificateKeyContainerName: expectedKeyContainerName,
+            CertificateKeyPresent: keyPresent,
+            CertificateMyStorePresent: myPresent,
+            CertificateRootStorePresent: rootPresent,
+            CertificateTrustedPublisherStorePresent: trustedPresent);
     }
 
     private MutationSelectorFacts ValidateSignedAssetsSelector(
@@ -1186,7 +1714,54 @@ internal sealed class JournalState
             forward,
             SignedInfSha256: ManifestInput.RequireSha256(value["signedInfSha256"]),
             SignedSysSha256: ManifestInput.RequireSha256(value["signedSysSha256"]),
-            SignedCatSha256: ManifestInput.RequireSha256(value["signedCatSha256"]));
+            SignedCatSha256: ManifestInput.RequireSha256(value["signedCatSha256"]),
+            SignedAssetState: "present");
+    }
+
+    private MutationSelectorFacts ValidatePartialSignedAssetsSelector(
+        JsonElement element,
+        string selectorSha256,
+        string forward)
+    {
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            element,
+            "realization",
+            "canonicalPackageBindingSha256",
+            "assetState",
+            "files");
+        Dictionary<string, JsonElement> files = StrictJson.RequireObject(
+            value["files"],
+            "VirtualAudioCable.inf",
+            "wvac.sys",
+            "wvac.cat");
+        string assetState = StrictJson.RequireString(value["assetState"], 16);
+        string? inf = RequireNullableSha256(files["VirtualAudioCable.inf"]);
+        string? sys = RequireNullableSha256(files["wvac.sys"]);
+        string? cat = RequireNullableSha256(files["wvac.cat"]);
+        int presentCount = new[] { inf, sys, cat }.Count(static hash => hash is not null);
+        bool stateMatches = assetState switch
+        {
+            "absent" => presentCount == 0,
+            "staging" => presentCount is >= 1 and <= 3,
+            "present" => presentCount == 3,
+            _ => false,
+        };
+        if (StrictJson.RequireString(value["realization"], 16) != "partial" ||
+            ManifestInput.RequireSha256(value["canonicalPackageBindingSha256"]) !=
+                BindingDigests.Package(Manifest) ||
+            !stateMatches)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        return new MutationSelectorFacts(
+            selectorSha256,
+            forward,
+            PartialRealization: true,
+            SignedInfSha256: inf,
+            SignedSysSha256: sys,
+            SignedCatSha256: cat,
+            SignedAssetState: assetState);
     }
 
     private MutationSelectorFacts ValidateBitLockerSelector(
@@ -1270,7 +1845,8 @@ internal sealed class JournalState
     private MutationSelectorFacts ValidateDriverPackageSelector(
         JsonElement element,
         string selectorSha256,
-        string forward)
+        string forward,
+        bool completedPass)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             element,
@@ -1281,11 +1857,15 @@ internal sealed class JournalState
             "installedInfSha256");
         string device = StrictJson.RequireString(value["deviceInstanceId"], 256);
         string publishedInf = StrictJson.RequireString(value["publishedInf"], 32);
+        string provider = StrictJson.RequireString(value["provider"], 64);
+        string originalInf = StrictJson.RequireString(value["originalInf"], 64);
         string installedInf = ManifestInput.RequireSha256(value["installedInfSha256"]);
         if (device != ExpectedDeviceInstanceId(Manifest.RunId) ||
             !ContractPatterns.IsPublishedInf(publishedInf) ||
-            StrictJson.RequireString(value["provider"], 64) != "Fukamin Lab" ||
-            StrictJson.RequireString(value["originalInf"], 64) != "VirtualAudioCable.inf")
+            !ContractPatterns.IsDriverProviderReadback(provider) ||
+            !ContractPatterns.IsOriginalInfReadback(originalInf) ||
+            (completedPass &&
+                (provider != "Fukamin Lab" || originalInf != "VirtualAudioCable.inf")))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
@@ -2324,6 +2904,22 @@ internal sealed class JournalState
         }
     }
 
+    private static bool CanonicalElementsEqual(JsonElement first, JsonElement second)
+    {
+        byte[] firstBytes = StrictJson.Canonicalize(first);
+        byte[] secondBytes = StrictJson.Canonicalize(second);
+        try
+        {
+            return firstBytes.Length == secondBytes.Length &&
+                   CryptographicOperations.FixedTimeEquals(firstBytes, secondBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(firstBytes);
+            CryptographicOperations.ZeroMemory(secondBytes);
+        }
+    }
+
     private static string RequireWireSha256(JsonElement element)
     {
         string value = StrictJson.RequireString(element, 64);
@@ -2334,6 +2930,11 @@ internal sealed class JournalState
 
         return value.ToLowerInvariant();
     }
+
+    private static string? RequireNullableSha256(JsonElement element) =>
+        element.ValueKind == JsonValueKind.Null
+            ? null
+            : ManifestInput.RequireSha256(element);
 
     private static string HashUtf8(string value)
     {
@@ -2351,6 +2952,9 @@ internal sealed class JournalState
     private static string ExpectedDeviceInstanceId(string runId) =>
         "ROOT\\FUKAMINVIRTUALAUDIOCABLE\\WVAC_" +
         runId.Replace("-", string.Empty, StringComparison.Ordinal).ToUpperInvariant();
+
+    private string ExpectedCertificateKeyContainerName() =>
+        BindingDigests.CertificateKeyContainerName(Manifest.RunId);
 
     private static long RequireInt64(JsonElement element, long minimum, long maximum)
     {
@@ -2438,9 +3042,13 @@ internal sealed class JournalState
         Phase = ForwardPhase.Rollback;
     }
 
-    private void ApplyRollback(JsonElement payload)
+    private void ApplyRollbackAttempt(JsonElement payload)
     {
-        if (Phase != ForwardPhase.Rollback || FinalRestorationRecorded || _requiredSecurityReadback is not null)
+        if (Phase != ForwardPhase.Rollback || FinalRestorationRecorded ||
+            _requiredSecurityReadbacks.Count != 0 ||
+            (_pendingRollbackInverses.Count != 0 &&
+             !(_pendingRollbackInverses.Count == 1 &&
+               _pendingRollbackInverses[0] == "restore-testsigning")))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
@@ -2461,8 +3069,7 @@ internal sealed class JournalState
             "forwardId",
             "inverseId",
             "selectorSha256",
-            "evidenceSha256",
-            "pass");
+            "evidenceSha256");
         RequireExactMutation(value, forward, inverse);
         if (!_mutationSelectorSha256.TryGetValue(forward, out string? selectorSha256) ||
             ManifestInput.RequireSha256(value["selectorSha256"]) != selectorSha256)
@@ -2471,34 +3078,104 @@ internal sealed class JournalState
         }
 
         _ = ManifestInput.RequireSha256(value["evidenceSha256"]);
-        _rollbackAttempted.Add(inverse);
-        if (!StrictJson.RequireBoolean(value["pass"]))
+        if (!_rollbackAttempted.Add(inverse))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        if (_pendingRollbackInverses.Count == 1 && inverse != "enable-secure-boot")
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        _pendingRollbackInverses.Add(inverse);
+    }
+
+    private void ApplyRollbackResult(JsonElement payload)
+    {
+        if (Phase != ForwardPhase.Rollback || FinalRestorationRecorded ||
+            _pendingRollbackInverses.Count == 0)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        (string forward, string inverse) = ContractConstants.MutationPairs.Single(
+            pair => pair.Inverse == _pendingRollbackInverses[0]);
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            payload,
+            "forwardId",
+            "inverseId",
+            "selectorSha256",
+            "actionExitCode",
+            "rebootRequired",
+            "readbackSha256",
+            "outcome");
+        RequireExactMutation(value, forward, inverse);
+        if (!_mutationSelectorSha256.TryGetValue(forward, out string? selectorSha256) ||
+            ManifestInput.RequireSha256(value["selectorSha256"]) != selectorSha256)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        int? exitCode = value["actionExitCode"].ValueKind == JsonValueKind.Null
+            ? null
+            : StrictJson.RequireInteger(value["actionExitCode"], 0, 65_535);
+        bool rebootRequired = StrictJson.RequireBoolean(value["rebootRequired"]);
+        _ = ManifestInput.RequireSha256(value["readbackSha256"]);
+        string outcome = StrictJson.RequireString(value["outcome"], 32);
+        bool reconciled = outcome == "reconciled" && !rebootRequired && exitCode is null or 0;
+        bool reboot = outcome == "reboot-pending" && rebootRequired &&
+            ((inverse == "restore-testsigning" && exitCode == 0) ||
+             (inverse == "enable-secure-boot" && exitCode is null));
+        bool failed = outcome == "failed" && !rebootRequired && exitCode is > 0 and not 3010;
+        if (!reconciled && !reboot && !failed)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        _pendingRollbackInverses.RemoveAt(0);
+        if (failed)
         {
             FailureRecorded = true;
             _rollbackEvidenceFailed = true;
             return;
         }
 
-        _activeMutations.Remove(forward);
-        _requiredSecurityReadback = inverse switch
+        string? securityPhase = inverse switch
         {
             "restore-testsigning" => "testsigning-restored",
             "enable-secure-boot" => "secure-boot-on",
             "resume-bitlocker" => "bitlocker-on",
             _ => null,
         };
+        if (securityPhase is null)
+        {
+            if (!reconciled)
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+            _activeMutations.Remove(forward);
+        }
+        else
+        {
+            if ((inverse is "restore-testsigning" or "enable-secure-boot") != reboot ||
+                (inverse == "resume-bitlocker" && !reconciled))
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+            _requiredSecurityReadbacks.Add(securityPhase);
+            _requiredSecurityForwards.Add(forward);
+        }
     }
 
     private void ApplyRollbackUnavailable(JsonElement payload)
     {
-        if (Phase != ForwardPhase.Rollback ||
-            FinalRestorationRecorded ||
-            _requiredSecurityReadback is not null)
+        if (Phase != ForwardPhase.Rollback || FinalRestorationRecorded ||
+            _requiredSecurityReadbacks.Count != 0)
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
-        string? expectedInverse = RollbackOrder.FirstOrDefault(inverse =>
+        string? expectedInverse = _pendingRollbackInverses.FirstOrDefault() ?? RollbackOrder.FirstOrDefault(inverse =>
         {
             string forward = ContractConstants.MutationPairs.Single(pair => pair.Inverse == inverse).Forward;
             return _activeMutations.Contains(forward) && !_rollbackAttempted.Contains(inverse);
@@ -2518,14 +3195,26 @@ internal sealed class JournalState
             "evidenceSha256");
         RequireExactMutation(value, forward, inverse);
         string reason = StrictJson.RequireString(value["reasonCode"], 32);
-        if (reason is not ("selector-not-recoverable" or "selector-ambiguous") ||
-            _mutationSelectorSha256.ContainsKey(forward))
+        bool pending = _pendingRollbackInverses.FirstOrDefault() == inverse;
+        if (reason is not (
+                "selector-not-recoverable" or
+                "selector-ambiguous" or
+                "attempt-outcome-ambiguous") ||
+            (pending && reason != "attempt-outcome-ambiguous") ||
+            (!pending && _mutationSelectorSha256.ContainsKey(forward)))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
         _ = ManifestInput.RequireSha256(value["evidenceSha256"]);
-        _rollbackAttempted.Add(inverse);
+        if (!pending && !_rollbackAttempted.Add(inverse))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        if (pending)
+        {
+            _pendingRollbackInverses.RemoveAt(0);
+        }
         _rollbackEvidenceFailed = true;
         FailureRecorded = true;
     }
@@ -2537,19 +3226,84 @@ internal sealed class JournalState
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
-        bool pass = ValidateSecurityPayload(payload, _requiredSecurityReadback!);
-        _requiredSecurityReadback = null;
-        if (!pass)
+        SecurityReadbackValidation pass;
+        try
+        {
+            pass = ManifestV2.ValidateSecurityReadback(
+                payload,
+                _requiredSecurityReadbacks[0],
+                Manifest.SecurityBaseline,
+                Manifest.ApprovedPinSetSha256);
+        }
+        catch (ReceiptException)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        string forward = _requiredSecurityForwards[0];
+        string expectedPhase = _requiredSecurityReadbacks[0];
+        _requiredSecurityReadbacks.RemoveAt(0);
+        _requiredSecurityForwards.RemoveAt(0);
+        bool semanticPass = pass.Passed &&
+            SecurityBootTransitionMatches(expectedPhase, pass.BootIdentitySha256);
+        _lastSecurityBootIdentitySha256 = pass.BootIdentitySha256;
+        _lastSecurityPhase = expectedPhase;
+        if (!semanticPass)
         {
             FailureRecorded = true;
             _rollbackEvidenceFailed = true;
         }
+        else
+        {
+            _activeMutations.Remove(forward);
+        }
+    }
+
+    private void ApplyPendingRollbackReconciliation(string kind, JsonElement payload)
+    {
+        if (kind != "security-readback" || _pendingRollbackInverses.Count == 0)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        (string forward, string inverse) = ContractConstants.MutationPairs.Single(
+            pair => pair.Inverse == _pendingRollbackInverses[0]);
+        string expectedPhase = inverse switch
+        {
+            "restore-testsigning" => "testsigning-restored",
+            "enable-secure-boot" => "secure-boot-on",
+            "resume-bitlocker" => "bitlocker-on",
+            _ => throw new ReceiptException(Reason.TransitionRejected),
+        };
+        SecurityReadbackValidation pass;
+        try
+        {
+            pass = ManifestV2.ValidateSecurityReadback(
+                payload,
+                expectedPhase,
+                Manifest.SecurityBaseline,
+                Manifest.ApprovedPinSetSha256);
+        }
+        catch (ReceiptException)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        if (!pass.Passed || !SecurityBootTransitionMatches(
+                expectedPhase, pass.BootIdentitySha256))
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        _activeMutations.Remove(forward);
+        _pendingRollbackInverses.RemoveAt(0);
+        _lastSecurityBootIdentitySha256 = pass.BootIdentitySha256;
+        _lastSecurityPhase = expectedPhase;
     }
 
     private void ApplyFinalRestoration(JsonElement payload)
     {
         if (_activeMutations.Count != 0 ||
-            _requiredSecurityReadback is not null ||
+            _requiredSecurityReadbacks.Count != 0 ||
+            _pendingRollbackInverses.Count != 0 ||
             _rollbackEvidenceFailed ||
             FinalRestorationRecorded)
         {
@@ -2558,42 +3312,46 @@ internal sealed class JournalState
 
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             payload,
-            "baselineFirstSha256",
-            "baselineSecondSha256",
-            "residueFirstSha256",
-            "residueSecondSha256",
-            "defaultAndInventoryMatch",
-            "securityMatch",
-            "residueClean",
-            "canonicalPackageBindingSha256",
-            "sourceClean",
-            "ordinaryAudioSmokeSha256",
-            "ordinaryAudioSmokePass",
-            "pass");
-        string baselineFirst = ManifestInput.RequireSha256(value["baselineFirstSha256"]);
-        string baselineSecond = ManifestInput.RequireSha256(value["baselineSecondSha256"]);
-        string residueFirst = ManifestInput.RequireSha256(value["residueFirstSha256"]);
-        string residueSecond = ManifestInput.RequireSha256(value["residueSecondSha256"]);
-        bool defaultsMatch = StrictJson.RequireBoolean(value["defaultAndInventoryMatch"]);
-        bool securityMatch = StrictJson.RequireBoolean(value["securityMatch"]);
-        bool residueClean = StrictJson.RequireBoolean(value["residueClean"]);
-        string packageBinding = ManifestInput.RequireSha256(value["canonicalPackageBindingSha256"]);
-        bool sourceClean = StrictJson.RequireBoolean(value["sourceClean"]);
-        _ = ManifestInput.RequireSha256(value["ordinaryAudioSmokeSha256"]);
-        bool audioSmokePass = StrictJson.RequireBoolean(value["ordinaryAudioSmokePass"]);
-        bool pass = StrictJson.RequireBoolean(value["pass"]);
-        bool exact = baselineFirst == baselineSecond &&
-                     baselineFirst == Manifest.BaselineSha256 &&
-                     residueFirst == residueSecond &&
-                     residueFirst == Manifest.InitialResidueSha256 &&
-                     defaultsMatch && securityMatch && residueClean &&
-                     packageBinding == BindingDigests.Package(Manifest) &&
-                     sourceClean && audioSmokePass;
-        if (pass != exact || !pass)
+            "schema",
+            "securityReadback",
+            "audioSnapshotFirst",
+            "audioSnapshotFirstExitCode",
+            "audioSnapshotSecond",
+            "audioSnapshotSecondExitCode",
+            "sourcePinSamples",
+            "ordinaryAudioSmokeEvidenceSha256",
+            "ordinaryAudioSmokeEvidence");
+        SecurityReadbackValidation security = ManifestV2.ValidateSecurityReadback(
+            value["securityReadback"],
+            "bitlocker-on",
+            Manifest.SecurityBaseline,
+            Manifest.ApprovedPinSetSha256);
+        string smokeSha256 = ManifestV2.ValidateOrdinaryAudioSmokeEvidence(
+            value["ordinaryAudioSmokeEvidence"],
+            Manifest.AudioBaseline,
+            Reason.TransitionRejected);
+        ManifestV2.ValidateApprovedPinPair(
+            value["sourcePinSamples"],
+            Manifest.ApprovedPinSetSha256,
+            Reason.TransitionRejected);
+        if (StrictJson.RequireString(value["schema"], 64) !=
+                "WVAC_PROTECTED_FINAL_RESTORATION_V2" ||
+            !security.Passed ||
+            !SecurityBootTransitionMatches("bitlocker-on", security.BootIdentitySha256) ||
+            !ManifestV2.FinalResidueMatches(security, Manifest.InitialResidue) ||
+            StrictJson.RequireInteger(value["audioSnapshotFirstExitCode"], 0, 255) != 0 ||
+            StrictJson.RequireInteger(value["audioSnapshotSecondExitCode"], 0, 255) != 0 ||
+            !ManifestV2.AudioSnapshotPairMatchesBaseline(
+                value["audioSnapshotFirst"],
+                value["audioSnapshotSecond"],
+                Manifest.AudioBaseline) ||
+            ManifestInput.RequireSha256(value["ordinaryAudioSmokeEvidenceSha256"]) != smokeSha256)
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
+        _lastSecurityBootIdentitySha256 = security.BootIdentitySha256;
+        _lastSecurityPhase = "bitlocker-on";
         FinalRestorationRecorded = true;
     }
 
@@ -2656,6 +3414,29 @@ internal sealed class JournalState
 
 internal static class BindingDigests
 {
+    internal static string CertificateKeyContainerName(string runId)
+    {
+        if (!ContractPatterns.IsUuidV4(runId))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+
+        return "WVAC_Test_Key_" + runId.Replace("-", string.Empty, StringComparison.Ordinal);
+    }
+
+    internal static string Utf8(string value)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        try
+        {
+            return StrictJson.Sha256Hex(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
     internal static string Package(StoredManifest manifest)
     {
         JsonElement element = StrictJson.ToElement(manifest.PackageSha256);

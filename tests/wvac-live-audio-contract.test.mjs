@@ -14,6 +14,8 @@ const source = fs.readdirSync(project)
   .map(file => fs.readFileSync(path.join(project, file), 'utf8'))
   .join('\n');
 const programSource = fs.readFileSync(path.join(project, 'Program.cs'), 'utf8');
+const digestKeySource = fs.readFileSync(path.join(project, 'DigestKeyChannel.cs'), 'utf8');
+const sourceWithoutDigestKeyChannel = source.replace(digestKeySource, '');
 const runnerSource = fs.readFileSync(path.join(project, 'LiveAudioRunner.cs'), 'utf8');
 const endpointSource = fs.readFileSync(path.join(project, 'EndpointSet.cs'), 'utf8');
 const streamingSource = fs.readFileSync(path.join(project, 'StreamingSignalAnalysis.cs'), 'utf8');
@@ -79,18 +81,64 @@ test('live harness is fail-closed around defaults and private data', () => {
   assert.match(source, /DefaultEndpointSnapshot\.Take/);
   assert.match(source, /defaults-digest/);
   assert.match(source, /HMACSHA256/);
-  assert.match(source, /WVAC_DEFAULT_DIGEST_KEY/);
+  assert.match(digestKeySource, /WVAC_DEFAULT_DIGEST_KEY_PIPE_HANDLE/);
+  assert.match(digestKeySource, /LegacyKeyEnvironmentVariable = "WVAC_DEFAULT_DIGEST_KEY"/);
   assert.match(source, /CryptographicOperations\.ZeroMemory\(key\)/);
   assert.match(source, /defaults_unchanged/);
   assert.match(source, /DefaultEndpointChanged,\s*"defaults_changed"/);
   assert.doesNotMatch(source, /WasapiLoopbackCapture/);
   assert.doesNotMatch(source, /SetDefaultEndpoint|IPolicyConfig/);
-  assert.doesNotMatch(source, /File\.Write|FileStream|WaveFileWriter|HttpClient|TcpClient|UdpClient|Socket/);
+  assert.doesNotMatch(sourceWithoutDigestKeyChannel,
+    /File\.Write|FileStream|WaveFileWriter|HttpClient|TcpClient|UdpClient|Socket/);
   assert.doesNotMatch(source, /Console\.WriteLine\([^)]*(?:ID|FriendlyName)/);
 });
 
+test('digest key transport is a cleared inherited binary pipe and fails closed', () => {
+  const capture = 'var digestKeyStartup = DigestKeyChannel.CaptureAndClearEnvironment();';
+  assert.ok(programSource.indexOf(capture) >= 0);
+  assert.ok(programSource.indexOf(capture) < programSource.indexOf('if (args.Length == 0)'));
+  assert.doesNotMatch(programSource,
+    /WVAC_DEFAULT_DIGEST_KEY|GetEnvironmentVariable|FromHexString/);
+  assert.match(digestKeySource,
+    /handleText = environment\.Read\(PipeHandleEnvironmentVariable\)/);
+  assert.match(digestKeySource,
+    /legacyPresent = environment\.IsPresent\(LegacyKeyEnvironmentVariable\)/);
+  assert.match(digestKeySource,
+    /environment\.Clear\(PipeHandleEnvironmentVariable\)[\s\S]*environment\.Clear\(LegacyKeyEnvironmentVariable\)/);
+  assert.match(digestKeySource, /MaximumHandleDigits = 19/);
+  assert.match(digestKeySource, /NumberStyles\.None/);
+  assert.match(digestKeySource, /character is < '0' or > '9'/);
+  assert.match(digestKeySource, /text\[0\] == '0'/);
+  assert.match(digestKeySource, /new byte\[KeyLength\]/);
+  assert.match(digestKeySource, /while \(offset < candidate\.Length\)/);
+  assert.match(digestKeySource, /stream\.Read\(trailingByte\.AsSpan\(\)\) != 0/);
+  assert.match(digestKeySource, /new SafeFileHandle\(inheritedHandle, ownsHandle: true\)/);
+  assert.match(digestKeySource, /GetFileType[\s\S]*FileTypePipe/);
+  assert.match(digestKeySource,
+    /new FileStream\(safeHandle, FileAccess\.Read, bufferSize: 1, isAsync: false\)/);
+  assert.match(digestKeySource, /CryptographicOperations\.ZeroMemory\(candidate\)/);
+  assert.match(digestKeySource, /CryptographicOperations\.ZeroMemory\(trailingByte\)/);
+  assert.doesNotMatch(digestKeySource,
+    /Encoding|StreamReader|BinaryReader|ReadToEnd|FromHexString|GetString|Console\.(?:Write|Error)/);
+  assert.equal(
+    (programSource.match(/TryReadDigestKey\(digestKeyStartup, out var key\)/gu) ?? []).length,
+    4,
+  );
+  assert.match(programSource,
+    /DigestKeyChannel\.TryRead\(digestKeyStartup, out key\)/);
+  for (const check of [
+    'exact_32_bytes_then_eof', 'returned_key_zeroized',
+    'short_input_rejected', 'long_input_rejected', 'read_failure_rejected',
+    'invalid_handle_rejected', 'legacy_environment_rejected',
+    'both_environments_rejected', 'environments_cleared',
+    'binary_bounded_no_text_decode', 'virtual_source_not_production_pipe',
+  ]) assert.match(digestKeySource, new RegExp(check));
+  assert.match(programSource, /DigestKeyChannelSelfTests\.Run\(\)/);
+});
+
 test('snapshot digest has a canonical privacy-safe full inventory contract', () => {
-  assert.match(source, /"snapshot-digest" when args\.Length == 1 => RunSnapshotDigest\(\)/);
+  assert.match(source,
+    /"snapshot-digest" when args\.Length == 1 =>\s*RunSnapshotDigest\(digestKeyStartup\)/);
   assert.match(source, /DefaultEndpointSnapshot\.TakeStrict\(\)/);
   assert.match(source, /defaults\.IsUnchangedStrict\(\)/);
   assert.match(source, /status[^\n]*"snapshot_digest"|"snapshot_digest"/);
@@ -120,7 +168,8 @@ test('snapshot digest has a canonical privacy-safe full inventory contract', () 
   assert.match(source, /AppendNullableString\(hmac, entry\.Identity\.Value\)/);
   assert.match(source, /CryptographicOperations\.ZeroMemory\(keyCopy\)/);
   assert.match(source, /CryptographicOperations\.ZeroMemory\(key\)/);
-  assert.match(source, /Environment\.SetEnvironmentVariable\("WVAC_DEFAULT_DIGEST_KEY", null\)/);
+  assert.match(digestKeySource,
+    /Environment\.SetEnvironmentVariable\(name, null, EnvironmentVariableTarget\.Process\)/);
   assert.match(source, /catch \(Exception ex\)[\s\S]*"runtime_failure"/);
 
   // The public snapshot payload is deliberately constructed from digests and counts only.

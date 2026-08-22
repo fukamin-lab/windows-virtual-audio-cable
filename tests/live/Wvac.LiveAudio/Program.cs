@@ -11,6 +11,7 @@ internal static class Program
     {
         try
         {
+            var digestKeyStartup = DigestKeyChannel.CaptureAndClearEnvironment();
             if (args.Length == 0)
             {
                 return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
@@ -20,10 +21,17 @@ internal static class Program
             {
                 "selftest" when args.Length == 1 => RunSelfTest(),
                 "probe" when args.Length == 1 => RunProbe(),
-                "probe-attested" when args is [_, "--selector-stdin"] => RunAttestedProbe(),
-                "defaults-digest" when args.Length == 1 => RunDefaultsDigest(),
-                "snapshot-digest" when args.Length == 1 => RunSnapshotDigest(),
-                "verify" => await RunVerifyAsync(args[1..]).ConfigureAwait(false),
+                "probe-attested" when args is [_, "--selector-stdin"] =>
+                    RunAttestedProbe(digestKeyStartup),
+                "target-absent-attestor-smoke" when args.Length == 1 =>
+                    RunTargetAbsentAttestorSmoke(),
+                "defaults-digest" when args.Length == 1 =>
+                    RunDefaultsDigest(digestKeyStartup),
+                "snapshot-digest" when args.Length == 1 =>
+                    RunSnapshotDigest(digestKeyStartup),
+                "ordinary-audio-smoke" when args.Length == 1 => RunOrdinaryAudioSmoke(),
+                "verify" => await RunVerifyAsync(args[1..], digestKeyStartup)
+                    .ConfigureAwait(false),
                 _ => Emit(ExitCode.InvalidArguments, "invalid_arguments", false)
             };
         }
@@ -38,14 +46,50 @@ internal static class Program
     {
         var result = SelfTests.Run();
         var attestation = EndpointAttestationSelfTests.Run();
+        var targetAbsentAttestorSmoke = TargetAbsentAttestorSmokeSelfTests.Run();
+        var ordinaryAudioSmoke = OrdinaryAudioSmokeSelfTests.Run();
+        var digestKeyChannel = DigestKeyChannelSelfTests.Run();
         var details = JsonSerializer.SerializeToNode(result.PublicDetails)?.AsObject() ?? [];
         details["endpoint_attestation"] = JsonSerializer.SerializeToNode(attestation.PublicDetails);
-        var passed = result.Passed && attestation.Passed;
+        details["target_absent_attestor_smoke"] =
+            JsonSerializer.SerializeToNode(targetAbsentAttestorSmoke.PublicDetails);
+        details["ordinary_audio_smoke"] =
+            JsonSerializer.SerializeToNode(ordinaryAudioSmoke.PublicDetails);
+        details["digest_key_channel"] =
+            JsonSerializer.SerializeToNode(digestKeyChannel.PublicDetails);
+        var passed = result.Passed && attestation.Passed && targetAbsentAttestorSmoke.Passed &&
+            ordinaryAudioSmoke.Passed && digestKeyChannel.Passed;
         return Emit(
             passed ? ExitCode.Success : ExitCode.SelfTestFailure,
             passed ? "selftest_pass" : "selftest_failure",
             false,
             details);
+    }
+
+    private static int RunOrdinaryAudioSmoke()
+    {
+        var report = OrdinaryAudioSmokeRunner.RunProduction();
+        Console.WriteLine(JsonSerializer.Serialize(report.PublicDetails));
+        return report.ExitCode;
+    }
+
+    private static int RunTargetAbsentAttestorSmoke()
+    {
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var defaults = DefaultEndpointSnapshot.TakeStrict();
+            var result = TargetAbsentAttestorSmokeRunner.Run(
+                new WindowsTargetAbsentAttestorCollector(),
+                key,
+                defaults.IsUnchangedStrict);
+            return Emit(result.ExitCode, result.Status, result.DefaultsUnchanged,
+                result.PublicDetails);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+        }
     }
 
     private static int RunProbe()
@@ -82,9 +126,9 @@ internal static class Program
             });
     }
 
-    private static int RunDefaultsDigest()
+    private static int RunDefaultsDigest(DigestKeyChannelStartup digestKeyStartup)
     {
-        if (!TryReadDigestKey(out var key))
+        if (!TryReadDigestKey(digestKeyStartup, out var key))
         {
             return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
         }
@@ -106,9 +150,9 @@ internal static class Program
         }
     }
 
-    private static int RunAttestedProbe()
+    private static int RunAttestedProbe(DigestKeyChannelStartup digestKeyStartup)
     {
-        if (!TryReadDigestKey(out var key))
+        if (!TryReadDigestKey(digestKeyStartup, out var key))
         {
             return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
         }
@@ -157,9 +201,9 @@ internal static class Program
         }
     }
 
-    private static int RunSnapshotDigest()
+    private static int RunSnapshotDigest(DigestKeyChannelStartup digestKeyStartup)
     {
-        if (!TryReadDigestKey(out var key))
+        if (!TryReadDigestKey(digestKeyStartup, out var key))
         {
             return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
         }
@@ -190,9 +234,9 @@ internal static class Program
     }
 
     private static async Task<int> RunAttestedVerifyCoreAsync(VerifyOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, DigestKeyChannelStartup digestKeyStartup)
     {
-        if (!TryReadDigestKey(out var key))
+        if (!TryReadDigestKey(digestKeyStartup, out var key))
         {
             return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
         }
@@ -262,35 +306,12 @@ internal static class Program
         }
     }
 
-    private static bool TryReadDigestKey(out byte[] key)
-    {
-        var keyText = Environment.GetEnvironmentVariable("WVAC_DEFAULT_DIGEST_KEY");
-        Environment.SetEnvironmentVariable("WVAC_DEFAULT_DIGEST_KEY", null);
-        if (keyText is null || keyText.Length != 64)
-        {
-            key = Array.Empty<byte>();
-            return false;
-        }
+    private static bool TryReadDigestKey(
+        DigestKeyChannelStartup digestKeyStartup, out byte[] key) =>
+        DigestKeyChannel.TryRead(digestKeyStartup, out key);
 
-        try
-        {
-            key = Convert.FromHexString(keyText);
-            if (key.Length == 32)
-            {
-                return true;
-            }
-            System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
-            key = Array.Empty<byte>();
-            return false;
-        }
-        catch (FormatException)
-        {
-            key = Array.Empty<byte>();
-            return false;
-        }
-    }
-
-    private static async Task<int> RunVerifyAsync(string[] args)
+    private static async Task<int> RunVerifyAsync(
+        string[] args, DigestKeyChannelStartup digestKeyStartup)
     {
         if (!VerifyOptions.TryParse(args, MaximumSeconds, out var options))
         {
@@ -309,7 +330,8 @@ internal static class Program
         {
             if (options.SelectorFromStdin)
             {
-                return await RunAttestedVerifyCoreAsync(options, cancellation.Token)
+                return await RunAttestedVerifyCoreAsync(
+                        options, cancellation.Token, digestKeyStartup)
                     .ConfigureAwait(false);
             }
 
@@ -354,14 +376,18 @@ internal static class Program
 
     private static int Emit(int code, string status, bool defaultsUnchanged, object? details = null)
     {
-        Console.WriteLine(JsonSerializer.Serialize(new
+        Console.WriteLine(SerializePublicWire(status, defaultsUnchanged, details));
+        return code;
+    }
+
+    internal static string SerializePublicWire(
+        string status, bool defaultsUnchanged, object? details = null) =>
+        JsonSerializer.Serialize(new
         {
             status,
             defaults_unchanged = defaultsUnchanged,
             details
-        }));
-        return code;
-    }
+        });
 }
 
 internal static class ExitCode

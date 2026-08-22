@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -50,6 +51,11 @@ internal static partial class ContractPatterns
     [GeneratedRegex("^oem(?:0|[1-9][0-9]{0,9})\\.inf$", RegexOptions.CultureInvariant)]
     private static partial Regex PublishedInfRegex();
 
+    [GeneratedRegex(
+        "^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.inf$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex OriginalInfRegex();
+
     internal static bool IsUuidV4(string value) => UuidV4Regex().IsMatch(value);
 
     internal static bool IsGitObject(string value) => GitObjectRegex().IsMatch(value);
@@ -62,31 +68,55 @@ internal static partial class ContractPatterns
         CertificateThumbprintRegex().IsMatch(value);
 
     internal static bool IsPublishedInf(string value) => PublishedInfRegex().IsMatch(value);
+
+    internal static bool IsDriverProviderReadback(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 64 ||
+            !string.Equals(value, value.Trim(), StringComparison.Ordinal) ||
+            value.Any(char.IsControl))
+        {
+            return false;
+        }
+
+        try
+        {
+            return value.IsNormalized(NormalizationForm.FormC);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsOriginalInfReadback(string value) =>
+        !string.IsNullOrEmpty(value) && value.Length <= 64 &&
+        OriginalInfRegex().IsMatch(value);
 }
 
 internal static class ContractConstants
 {
-    internal const string InitializeRequestSchema = "WVAC_PROTECTED_RECEIPT_INITIALIZE_V1";
-    internal const string AppendRequestSchema = "WVAC_PROTECTED_RECEIPT_APPEND_V1";
-    internal const string RunRequestSchema = "WVAC_PROTECTED_RECEIPT_RUN_REQUEST_V1";
-    internal const string ManifestSchema = "WVAC_PROTECTED_RECEIPT_MANIFEST_V1";
-    internal const string RunMarkerSchema = "WVAC_PROTECTED_RECEIPT_RUN_V1";
-    internal const string RecordSchema = "WVAC_PROTECTED_RECEIPT_RECORD_V1";
-    internal const string RollbackSelectorSchema = "WVAC_PROTECTED_ROLLBACK_SELECTOR_V1";
+    internal const string InitializeRequestSchema = "WVAC_PROTECTED_RECEIPT_INITIALIZE_V2";
+    internal const string AppendRequestSchema = "WVAC_PROTECTED_RECEIPT_APPEND_V2";
+    internal const string RunRequestSchema = "WVAC_PROTECTED_RECEIPT_RUN_REQUEST_V2";
+    internal const string ManifestSchema = "WVAC_PROTECTED_RECEIPT_MANIFEST_V2";
+    internal const string RunMarkerSchema = "WVAC_PROTECTED_RECEIPT_RUN_V2";
+    internal const string RecordSchema = "WVAC_PROTECTED_RECEIPT_RECORD_V2";
+    internal const string RollbackSelectorSchema = "WVAC_PROTECTED_ROLLBACK_SELECTOR_V2";
+    internal const string EndpointSelectorSchema = "WVAC_ENDPOINT_ATTESTATION_SELECTOR_V1";
     internal const string ProbeReceiptSchema = "WVAC_PROTECTED_POST_INSTALL_PROBE_ENVELOPE_V1";
     internal const string ReceiptBindingSchema = "WVAC_PROTECTED_TRIAL_BINDING_V1";
     internal const string ObserverReadyReceiptSchema = "WVAC_PROTECTED_OBSERVER_READY_ENVELOPE_V1";
     internal const string VerifyReceiptSchema = "WVAC_PROTECTED_VERIFY_ENVELOPE_V1";
     internal const string ObserverReceiptSchema = "WVAC_PROTECTED_OBSERVER_ENVELOPE_V1";
-    internal const string PublicCode = "WVAC_PROTECTED_RECEIPTS_V1";
+    internal const string PublicCode = "WVAC_PROTECTED_RECEIPTS_V2";
     internal const string HmacDomain = "WVAC_PROTECTED_RECEIPT_RECORD_HMAC_V1\0";
     internal const int InitializeMaximumBytes = 32 * 1024;
     internal const int AppendMaximumBytes = 256 * 1024;
     internal const int RecordMaximumBytes = AppendMaximumBytes + 4 * 1024;
     internal const int RunRequestMaximumBytes = 512;
     internal const int JournalRecordMaximumCount = 256;
-    internal const int MaximumForwardLifecycleAppends = 77;
-    internal const int MaximumRollbackAndSealRecords = 13;
+    internal const int MaximumForwardLifecycleAppends = 78;
+    internal const int MaximumRollbackAndSealRecords = 20;
     internal const int MaximumSuccessfulLifecycleRecords =
         1 + (2 * MaximumForwardLifecycleAppends) + MaximumRollbackAndSealRecords;
 
@@ -151,69 +181,19 @@ internal sealed record ManifestInput(
     string SourceTree,
     IReadOnlyDictionary<string, string> PackageSha256,
     IReadOnlyDictionary<string, string> ToolPins,
+    string ApprovedPinSetSha256,
     string TargetScopeSha256,
+    string ProofPlanSha256,
+    string PreflightEvidenceSha256,
+    JsonElement PreflightEvidence,
+    JsonElement SecurityBaseline,
+    JsonElement AudioBaseline,
+    JsonElement InitialResidue,
     string BaselineSha256,
     string InitialResidueSha256,
     string TrialMatrixSha256)
 {
-    internal static ManifestInput Parse(JsonElement element)
-    {
-        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
-            element,
-            "schema",
-            "runId",
-            "sourceCommit",
-            "sourceTree",
-            "sourceClean",
-            "packageSha256",
-            "toolPins",
-            "targetScopeSha256",
-            "baselineSha256",
-            "initialResidueSha256",
-            "trialMatrixSha256");
-        if (StrictJson.RequireString(value["schema"], 64) != ContractConstants.ManifestSchema ||
-            StrictJson.RequireBoolean(value["sourceClean"]) != true)
-        {
-            throw new ReceiptException(Reason.InvalidRequest);
-        }
-
-        string runId = StrictJson.RequireString(value["runId"], 36);
-        string sourceCommit = StrictJson.RequireString(value["sourceCommit"], 40);
-        string sourceTree = StrictJson.RequireString(value["sourceTree"], 40);
-        string targetScope = RequireSha256(value["targetScopeSha256"]);
-        string baseline = RequireSha256(value["baselineSha256"]);
-        string initialResidue = RequireSha256(value["initialResidueSha256"]);
-        string trialMatrix = RequireSha256(value["trialMatrixSha256"]);
-        if (!ContractPatterns.IsUuidV4(runId) ||
-            !ContractPatterns.IsGitObject(sourceCommit) ||
-            !ContractPatterns.IsGitObject(sourceTree) ||
-            trialMatrix != TrialMatrix.CanonicalSha256)
-        {
-            throw new ReceiptException(Reason.InvalidRequest);
-        }
-
-        return new ManifestInput(
-            runId,
-            sourceCommit,
-            sourceTree,
-            RequireHashMap(value["packageSha256"], ContractConstants.PackageNames),
-            RequireHashMap(value["toolPins"], ContractConstants.ToolPinNames),
-            targetScope,
-            baseline,
-            initialResidue,
-            trialMatrix);
-    }
-
-    private static IReadOnlyDictionary<string, string> RequireHashMap(
-        JsonElement element,
-        string[] names)
-    {
-        Dictionary<string, JsonElement> properties = StrictJson.RequireObject(element, names);
-        return names.ToDictionary(
-            static name => name,
-            name => RequireSha256(properties[name]),
-            StringComparer.Ordinal);
-    }
+    internal static ManifestInput Parse(JsonElement element) => ManifestV2.ParseManifestInput(element);
 
     internal static string RequireSha256(JsonElement element)
     {
@@ -310,7 +290,14 @@ internal sealed record StoredManifest(
     [property: JsonPropertyName("ownerSidSha256")] string OwnerSidSha256,
     [property: JsonPropertyName("packageSha256")] IReadOnlyDictionary<string, string> PackageSha256,
     [property: JsonPropertyName("toolPins")] IReadOnlyDictionary<string, string> ToolPins,
+    [property: JsonPropertyName("approvedPinSetSha256")] string ApprovedPinSetSha256,
     [property: JsonPropertyName("targetScopeSha256")] string TargetScopeSha256,
+    [property: JsonPropertyName("proofPlanSha256")] string ProofPlanSha256,
+    [property: JsonPropertyName("preflightEvidenceSha256")] string PreflightEvidenceSha256,
+    [property: JsonPropertyName("preflightEvidence")] JsonElement PreflightEvidence,
+    [property: JsonPropertyName("securityBaseline")] JsonElement SecurityBaseline,
+    [property: JsonPropertyName("audioBaseline")] JsonElement AudioBaseline,
+    [property: JsonPropertyName("initialResidue")] JsonElement InitialResidue,
     [property: JsonPropertyName("baselineSha256")] string BaselineSha256,
     [property: JsonPropertyName("initialResidueSha256")] string InitialResidueSha256,
     [property: JsonPropertyName("trialMatrixSha256")] string TrialMatrixSha256,

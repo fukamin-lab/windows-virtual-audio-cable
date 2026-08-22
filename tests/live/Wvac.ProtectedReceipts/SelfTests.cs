@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 
@@ -18,8 +20,18 @@ internal static class SelfTests
         try
         {
             TestStrictManifestCodec();
+            TestManifestV2DerivedEvidenceAndCrossLanguagePlan();
+            TestSecurityReadbackPinBootAndBcdBaseline();
             TestCanonicalTrialMatrixAndRecordSizeBound();
             TestCurrentUserDpapiRoundTripAndTamper();
+            TestOperatorFacadeActiveRunDiscovery();
+            TestOperatorFacadeValidatedPreflightOrdering();
+            TestOperatorFacadeDigestKeyCustodyAndAtomicity();
+            TestOperatorFacadeEndpointSelectorAndRecoverySnapshot();
+            TestSignedPackageAssetCustodyAndCrashRecovery();
+            TestInstalledDriverPackageLeaseAtomicity();
+            TestPartialRealizationFacadeAndRollbackCustody();
+            TestOperatorFacadeRemainsInternalWithoutCliExpansion();
             TestReparseGuardSeam();
             TestExistingRootReparseRejectedBeforeAclMutation();
             TestStateMachineRejectsWrongFirstTransition();
@@ -27,6 +39,7 @@ internal static class SelfTests
             TestStoreDurablyClosesForwardOnRejectedAppend();
             TestNearMaximumRejectedRequestLeavesReadableIntent();
             TestAppendIntentProtocolRejectsMalformedPairs();
+            TestFailedMutationCompletionAcceptsExactSelectorEveryFamily();
             TestTerminalMutationCompleteIntentRecoversEverySelector();
             TestMutationCompleteIntentTamperAndCrashBoundaries();
             TestConservativeRunDetectionFailsClosed();
@@ -35,6 +48,9 @@ internal static class SelfTests
             TestStoreRejectsCrossRunReplay();
             TestStrictSelectorProbeAndEnvelopeBindings();
             TestTransitionTrialReceiptIndexAndRestorationContract();
+            TestInstallWindowOrderingAndRawEvidence();
+            TestPendingRollbackAttemptCrashReconciliation();
+            TestPrivacySafeFinalEvidenceAndSealedCleanupCrashRecovery();
             TestRollbackFailuresDoNotBlockIndependentRestoration();
             TestRollbackUnavailableDoesNotBlockSecurityRestoration();
             TestFailedTrialCannotRetry();
@@ -62,12 +78,12 @@ internal static class SelfTests
             1 +
             2 +
             (TrialMatrix.All.Count * 3) +
-            1;
+            2;
         int derivedRollbackAndSealRecords =
-            ContractConstants.MutationPairs.Length + 3 + 1 + 1 + 1;
+            (ContractConstants.MutationPairs.Length * 2) + 3 + 1 + 1 + 1;
         Require(derivedForwardAppends == ContractConstants.MaximumForwardLifecycleAppends);
         Require(derivedRollbackAndSealRecords == ContractConstants.MaximumRollbackAndSealRecords);
-        Require(ContractConstants.MaximumSuccessfulLifecycleRecords == 168);
+        Require(ContractConstants.MaximumSuccessfulLifecycleRecords == 177);
         Require(
             ContractConstants.MaximumSuccessfulLifecycleRecords <
             ContractConstants.JournalRecordMaximumCount);
@@ -80,6 +96,7 @@ internal static class SelfTests
     private static void TestStrictManifestCodec()
     {
         byte[] bytes = JsonBytes(InitializeEnvelope(TestManifestInput()));
+        Require(bytes.Length <= ContractConstants.InitializeMaximumBytes);
         InitializeRequest parsed = InitializeRequest.Parse(bytes);
         Require(parsed.Manifest.RunId == TestRunId);
         CryptographicOperations.ZeroMemory(bytes);
@@ -119,19 +136,263 @@ internal static class SelfTests
         ((Dictionary<string, object?>)nonCanonical["manifest"]!)["runId"] = TestRunId.ToUpperInvariant();
         ExpectReason(() => InitializeRequest.Parse(JsonBytes(nonCanonical)), Reason.InvalidRequest);
 
-        Dictionary<string, object?> missingPin = InitializeEnvelope(TestManifestInput());
-        Dictionary<string, object?> manifest = (Dictionary<string, object?>)missingPin["manifest"]!;
-        Dictionary<string, string> pins = new(
-            (IReadOnlyDictionary<string, string>)manifest["toolPins"]!,
-            StringComparer.Ordinal);
-        pins.Remove("protectedReceipts");
-        manifest["toolPins"] = pins;
-        ExpectReason(() => InitializeRequest.Parse(JsonBytes(missingPin)), Reason.InvalidRequest);
+        Dictionary<string, object?> missingEvidence = InitializeEnvelope(TestManifestInput());
+        Dictionary<string, object?> manifest = (Dictionary<string, object?>)missingEvidence["manifest"]!;
+        manifest["preflightEvidence"] = new Dictionary<string, object?>();
+        ExpectReason(() => InitializeRequest.Parse(JsonBytes(missingEvidence)), Reason.InvalidRequest);
 
-        Dictionary<string, object?> wrongMatrix = InitializeEnvelope(TestManifestInput());
-        ((Dictionary<string, object?>)wrongMatrix["manifest"]!)["trialMatrixSha256"] =
-            Hash("wrong-trial-matrix");
-        ExpectReason(() => InitializeRequest.Parse(JsonBytes(wrongMatrix)), Reason.InvalidRequest);
+        Dictionary<string, object?> wrongPlan = InitializeEnvelope(TestManifestInput());
+        ((Dictionary<string, object?>)wrongPlan["manifest"]!)["proofPlanSha256"] =
+            Hash("wrong-proof-plan");
+        ExpectReason(() => InitializeRequest.Parse(JsonBytes(wrongPlan)), Reason.InvalidRequest);
+    }
+
+    private static void TestManifestV2DerivedEvidenceAndCrossLanguagePlan()
+    {
+        ManifestInput input = TestManifestInput();
+        Dictionary<string, object?> callerPass = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)callerPass["manifest"]!)["pass"] = true;
+        ExpectReason(() => InitializeRequest.Parse(JsonBytes(callerPass)), Reason.InvalidRequest);
+
+        Dictionary<string, object?> evidencePass = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)evidencePass["manifest"]!)["preflightEvidence"] =
+            ReplaceProperties(input.PreflightEvidence, ("pass", true));
+        ExpectReason(() => InitializeRequest.Parse(JsonBytes(evidencePass)), Reason.InvalidRequest);
+
+        JsonElement firstReadiness = input.PreflightEvidence.GetProperty("readinessSamples")[0];
+        JsonElement nullableReadiness = ReplaceProperties(firstReadiness, ("secureBoot", null));
+        JsonElement nullableEvidence = ReplaceProperties(
+            input.PreflightEvidence,
+            ("readinessSamples", new[] { nullableReadiness, nullableReadiness }));
+        Dictionary<string, object?> nullableEnvelope = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)nullableEnvelope["manifest"]!)["preflightEvidence"] = nullableEvidence;
+        ExpectReason(() => InitializeRequest.Parse(JsonBytes(nullableEnvelope)), Reason.InvalidRequest);
+
+        JsonElement driftedReadiness = ReplaceProperties(firstReadiness, ("pendingReboot", true));
+        JsonElement driftedEvidence = ReplaceProperties(
+            input.PreflightEvidence,
+            ("readinessSamples", new[] { firstReadiness, driftedReadiness }));
+        Dictionary<string, object?> driftedEnvelope = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)driftedEnvelope["manifest"]!)["preflightEvidence"] = driftedEvidence;
+        ExpectReason(() => InitializeRequest.Parse(JsonBytes(driftedEnvelope)), Reason.InvalidRequest);
+
+        JsonElement callerApprovalEvidence = ReplaceProperties(
+            input.PreflightEvidence,
+            ("pinReviewAcknowledgement", new Dictionary<string, object?>
+            {
+                ["schema"] = "WVAC_PIN_REVIEW_ACKNOWLEDGEMENT_V1",
+                ["pinSetSha256"] = input.ApprovedPinSetSha256,
+                ["ownerAcknowledged"] = true,
+            }));
+        Dictionary<string, object?> callerApprovalEnvelope = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)callerApprovalEnvelope["manifest"]!)["preflightEvidence"] =
+            callerApprovalEvidence;
+        ExpectReason(
+            () => InitializeRequest.Parse(JsonBytes(callerApprovalEnvelope)),
+            Reason.InvalidRequest);
+
+        JsonElement sourceVerification = input.PreflightEvidence.GetProperty(
+            "sourceVerification");
+        Require(sourceVerification.EnumerateObject().Select(static property => property.Name)
+            .SequenceEqual(
+            [
+                "schema",
+                "liveHarnessSelftest",
+                "protectedReceiptsSelftest",
+            ], StringComparer.Ordinal));
+        foreach ((string field, string tool) in new[]
+        {
+            ("wvacCore", "wvac-core"),
+            ("wvacNative", "wvac-native"),
+            ("chappyObserver", "chappy-observer"),
+        })
+        {
+            JsonElement callerShapedGenericRun = ReplaceProperties(
+                sourceVerification,
+                (field, new Dictionary<string, object?>
+                {
+                    ["tool"] = tool,
+                    ["processExitCode"] = 0,
+                    ["stdoutSha256"] = Hash($"caller-shaped-{tool}"),
+                }));
+            JsonElement genericRunEvidence = ReplaceProperties(
+                input.PreflightEvidence,
+                ("sourceVerification", callerShapedGenericRun));
+            Dictionary<string, object?> genericRunEnvelope = InitializeEnvelope(input);
+            ((Dictionary<string, object?>)genericRunEnvelope["manifest"]!)["preflightEvidence"] =
+                genericRunEvidence;
+            ExpectReason(
+                () => InitializeRequest.Parse(JsonBytes(genericRunEnvelope)),
+                Reason.InvalidRequest);
+        }
+        foreach (string semanticField in new[]
+        {
+            "liveHarnessSelftest",
+            "protectedReceiptsSelftest",
+        })
+        {
+            JsonElement callerShapedGenericRun = ReplaceProperties(
+                sourceVerification,
+                (semanticField, new Dictionary<string, object?>
+                {
+                    ["tool"] = semanticField,
+                    ["processExitCode"] = 0,
+                    ["stdoutSha256"] = Hash($"generic-under-{semanticField}"),
+                }));
+            JsonElement genericSemanticEvidence = ReplaceProperties(
+                input.PreflightEvidence,
+                ("sourceVerification", callerShapedGenericRun));
+            Dictionary<string, object?> genericSemanticEnvelope = InitializeEnvelope(input);
+            ((Dictionary<string, object?>)genericSemanticEnvelope["manifest"]!)["preflightEvidence"] =
+                genericSemanticEvidence;
+            ExpectReason(
+                () => InitializeRequest.Parse(JsonBytes(genericSemanticEnvelope)),
+                Reason.InvalidRequest);
+        }
+
+        JsonElement rawAttestor = StrictJson.ToElement(TestAbsentAttestor());
+        JsonElement rawDetails = rawAttestor.GetProperty("publicResult").GetProperty("details");
+        Require(rawDetails.GetProperty("schema").GetString() == "WVAC_ENDPOINT_ATTESTATION_V1");
+        Require(!rawDetails.TryGetProperty("endpoint_attestation", out _));
+        JsonElement badAttestorDetails = ReplaceProperties(
+            rawDetails, ("failure_reason", "device_not_found"));
+        JsonElement badAttestorPublic = ReplaceProperties(
+            rawAttestor.GetProperty("publicResult"), ("details", badAttestorDetails));
+        JsonElement badAttestor = ReplaceProperties(
+            rawAttestor, ("publicResult", badAttestorPublic));
+        JsonElement badAttestorEvidence = ReplaceProperties(
+            input.PreflightEvidence, ("targetAbsentAttestor", badAttestor));
+        Dictionary<string, object?> badAttestorEnvelope = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)badAttestorEnvelope["manifest"]!)["preflightEvidence"] =
+            badAttestorEvidence;
+        ExpectReason(
+            () => InitializeRequest.Parse(JsonBytes(badAttestorEnvelope)),
+            Reason.InvalidRequest);
+
+        JsonElement missingRoot = input.PreflightEvidence.GetProperty(
+            "missingRootVerification");
+        JsonElement legacyMissingRootResult = ReplaceProperties(
+            missingRoot.GetProperty("publicResult"),
+            ("operation", "verify"));
+        JsonElement legacyMissingRoot = ReplaceProperties(
+            missingRoot,
+            ("publicResult", legacyMissingRootResult));
+        JsonElement legacyMissingRootEvidence = ReplaceProperties(
+            input.PreflightEvidence,
+            ("missingRootVerification", legacyMissingRoot));
+        Dictionary<string, object?> legacyMissingRootEnvelope = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)legacyMissingRootEnvelope["manifest"]!)["preflightEvidence"] =
+            legacyMissingRootEvidence;
+        ExpectReason(
+            () => InitializeRequest.Parse(JsonBytes(legacyMissingRootEnvelope)),
+            Reason.InvalidRequest);
+
+        JsonElement ordinaryPreflight = input.PreflightEvidence.GetProperty(
+            "ordinaryAudioSmokeEvidence");
+        JsonElement startedSmoke = ReplaceProperties(
+            ordinaryPreflight.GetProperty("smokePublic"),
+            ("render_started", true));
+        JsonElement invalidOrdinaryPreflight = ReplaceProperties(
+            ordinaryPreflight,
+            ("smokePublic", startedSmoke));
+        JsonElement invalidOrdinaryEvidence = ReplaceProperties(
+            input.PreflightEvidence,
+            ("ordinaryAudioSmokeEvidence", invalidOrdinaryPreflight));
+        Dictionary<string, object?> invalidOrdinaryEnvelope = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)invalidOrdinaryEnvelope["manifest"]!)["preflightEvidence"] =
+            invalidOrdinaryEvidence;
+        ExpectReason(
+            () => InitializeRequest.Parse(JsonBytes(invalidOrdinaryEnvelope)),
+            Reason.InvalidRequest);
+
+        JsonElement driftedAfterSnapshot = ReplaceProperties(
+            ordinaryPreflight.GetProperty("afterSnapshot"),
+            ("defaultDigest", Digest('9')));
+        JsonElement driftedOrdinaryPreflight = ReplaceProperties(
+            ordinaryPreflight,
+            ("afterSnapshot", driftedAfterSnapshot));
+        JsonElement driftedOrdinaryEvidence = ReplaceProperties(
+            input.PreflightEvidence,
+            ("ordinaryAudioSmokeEvidence", driftedOrdinaryPreflight));
+        Dictionary<string, object?> driftedOrdinaryEnvelope = InitializeEnvelope(input);
+        ((Dictionary<string, object?>)driftedOrdinaryEnvelope["manifest"]!)["preflightEvidence"] =
+            driftedOrdinaryEvidence;
+        ExpectReason(
+            () => InitializeRequest.Parse(JsonBytes(driftedOrdinaryEnvelope)),
+            Reason.InvalidRequest);
+
+        IReadOnlyDictionary<string, string> package = HashMap(ContractConstants.PackageNames, 'a');
+        IReadOnlyDictionary<string, string> tools = HashMap(ContractConstants.ToolPinNames, '1');
+        string proofPlan = ManifestV2.ComputeProofPlan(
+            ManifestV2.CrossLanguageFixtureRunId,
+            new string('1', 40),
+            new string('2', 40),
+            package,
+            tools,
+            ManifestV2.ComputeTargetScope(ManifestV2.CrossLanguageFixtureRunId));
+        Require(proofPlan == ManifestV2.CrossLanguageProofPlanSha256);
+    }
+
+    private static void TestSecurityReadbackPinBootAndBcdBaseline()
+    {
+        ManifestInput baseInput = TestManifestInput();
+        JsonElement readiness = baseInput.PreflightEvidence.GetProperty("readinessSamples")[0];
+        JsonElement explicitOff = ReplaceProperties(
+            readiness,
+            ("bcdTestSigningElementPresent", true),
+            ("bcdTestSigningValue", false));
+        JsonElement evidence = ReplaceProperties(
+            baseInput.PreflightEvidence,
+            ("readinessSamples", new[] { explicitOff, explicitOff }));
+        ManifestInput explicitOffInput = ManifestInput.Parse(StrictJson.ToElement(
+            new Dictionary<string, object?>
+            {
+                ["schema"] = ContractConstants.ManifestSchema,
+                ["runId"] = baseInput.RunId,
+                ["approvedPinSetSha256"] = baseInput.ApprovedPinSetSha256,
+                ["proofPlanSha256"] = baseInput.ProofPlanSha256,
+                ["preflightEvidence"] = evidence,
+            }));
+        Require(explicitOffInput.SecurityBaseline
+            .GetProperty("bcdTestSigningElementPresent").GetBoolean());
+        Require(!explicitOffInput.SecurityBaseline
+            .GetProperty("bcdTestSigningValue").GetBoolean());
+
+        JsonElement pin = explicitOffInput.PreflightEvidence.GetProperty("pinSamples")[0];
+        JsonElement boot = ManifestV2.BootIdentityForSelfTest("2026-08-22T00:00:00Z");
+        JsonElement readback = ManifestV2.SecurityReadbackPayload(
+            "pre-security",
+            explicitOffInput.ApprovedPinSetSha256,
+            pin,
+            pin,
+            boot,
+            boot,
+            explicitOff,
+            explicitOff);
+        SecurityReadbackValidation validation = ManifestV2.ValidateSecurityReadback(
+            readback,
+            "pre-security",
+            explicitOffInput.SecurityBaseline,
+            explicitOffInput.ApprovedPinSetSha256);
+        Require(validation.Passed);
+
+        ExpectReason(
+            () => ManifestV2.ValidateSecurityReadback(
+                ReplaceProperties(readback, ("approvedPinSetSha256", Hash("wrong-pin"))),
+                "pre-security",
+                explicitOffInput.SecurityBaseline,
+                explicitOffInput.ApprovedPinSetSha256),
+            Reason.TransitionRejected);
+        JsonElement otherBoot = ManifestV2.BootIdentityForSelfTest("2026-08-22T00:00:01Z");
+        ExpectReason(
+            () => ManifestV2.ValidateSecurityReadback(
+                ReplaceProperties(
+                    readback,
+                    ("bootIdentitySamples", new[] { boot, otherBoot })),
+                "pre-security",
+                explicitOffInput.SecurityBaseline,
+                explicitOffInput.ApprovedPinSetSha256),
+            Reason.TransitionRejected);
     }
 
     private static void TestCurrentUserDpapiRoundTripAndTamper()
@@ -151,6 +412,1890 @@ internal static class SelfTests
             CryptographicOperations.ZeroMemory(protectedValue);
             CryptographicOperations.ZeroMemory(roundTrip);
         }
+    }
+
+    private static void TestOperatorFacadeActiveRunDiscovery()
+    {
+        using (TempStoreScope absent = new())
+        {
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(absent.Store);
+            ExpectReason(() => facade.DiscoverActiveRunId(), Reason.RunNotFound);
+            absent.Store.Initialize(TestManifestInput());
+            Require(facade.DiscoverActiveRunId() == TestRunId);
+            Directory.Delete(absent.RunPath, recursive: true);
+            ExpectReason(() => facade.DiscoverActiveRunId(), Reason.RunNotFound);
+        }
+
+        using (TempStoreScope ambiguous = new())
+        {
+            ambiguous.Store.Initialize(TestManifestInput());
+            string second = Path.Combine(
+                ambiguous.RootPath,
+                "a5075e8b-e606-4f56-9c92-1d879cf36910");
+            Directory.CreateDirectory(second);
+            ProtectedAcl.ProtectDirectory(second);
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(ambiguous.Store);
+            ExpectReason(() => facade.DiscoverActiveRunId(), Reason.UnsafeStorage);
+        }
+
+        using (TempStoreScope unsafeEntry = new())
+        {
+            unsafeEntry.Store.Initialize(TestManifestInput());
+            string unexpected = Path.Combine(unsafeEntry.RootPath, "unexpected.txt");
+            File.WriteAllText(unexpected, "unsafe", new UTF8Encoding(false));
+            ProtectedAcl.ProtectFile(unexpected);
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(unsafeEntry.Store);
+            ExpectReason(() => facade.DiscoverActiveRunId(), Reason.UnsafeStorage);
+        }
+    }
+
+    private static void TestOperatorFacadeValidatedPreflightOrdering()
+    {
+        using TempStoreScope invalidScope = new();
+        ReceiptOperatorFacade invalidFacade =
+            ReceiptOperatorFacade.CreateForSelfTest(invalidScope.Store);
+        ManifestInput fixture = TestManifestInput();
+        JsonElement invalidEvidence = ReplaceProperties(
+            fixture.PreflightEvidence,
+            ("pass", true));
+        JsonElement invalidRequest = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_PROTECTED_PREFLIGHT_VALIDATION_REQUEST_V2",
+            ["approvedPinSetSha256"] = fixture.ApprovedPinSetSha256,
+            ["preflightEvidence"] = invalidEvidence,
+        });
+        ExpectReason(
+            () => invalidFacade.ValidatePreflightV2(invalidRequest),
+            Reason.InvalidRequest);
+        Require(!Directory.Exists(invalidScope.RootPath));
+
+        using TempStoreScope scope = new();
+        ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+        JsonElement request = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_PROTECTED_PREFLIGHT_VALIDATION_REQUEST_V2",
+            ["approvedPinSetSha256"] = fixture.ApprovedPinSetSha256,
+            ["preflightEvidence"] = fixture.PreflightEvidence,
+        });
+        ManifestV2.ValidatedPreflightV2 validated = facade.ValidatePreflightV2(request);
+        Require(validated.ToString() == nameof(ManifestV2.ValidatedPreflightV2));
+        Require(typeof(ManifestV2.ValidatedPreflightV2)
+            .GetConstructors(BindingFlags.Public | BindingFlags.Instance).Length == 0);
+        JsonElement withRunId = ReplaceProperties(request, ("runId", TestRunId));
+        ExpectReason(() => facade.ValidatePreflightV2(withRunId), Reason.InvalidRequest);
+        Require(!Directory.Exists(scope.RootPath));
+
+        byte[] key = Enumerable.Range(0, 32).Select(static value => (byte)value).ToArray();
+        byte[] expected = key.ToArray();
+        try
+        {
+            RecoverySnapshot initialized = facade.InitializeV2(validated, key);
+            Require(ContractPatterns.IsUuidV4(initialized.RunId));
+            Require(initialized.RunId != TestRunId);
+            Require(initialized.DigestKeyAssetPresent &&
+                initialized.DigestKeyAssetState == "present");
+            Require(key.AsSpan().SequenceEqual(expected));
+            StoredManifest manifest = facade.ReadManifest();
+            Require(manifest.RunId == initialized.RunId);
+            Require(manifest.ApprovedPinSetSha256 == fixture.ApprovedPinSetSha256);
+            Require(manifest.ProofPlanSha256 == ManifestV2.ComputeProofPlan(
+                manifest.RunId,
+                manifest.SourceCommit,
+                manifest.SourceTree,
+                manifest.PackageSha256,
+                manifest.ToolPins,
+                manifest.TargetScopeSha256));
+            ExpectReason(
+                () => facade.InitializeV2(validated, key),
+                Reason.RunAlreadyExists);
+            ExpectReason(
+                () => facade.CleanupIncompleteInitialization(),
+                Reason.UnsafeStorage);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(expected);
+        }
+
+        byte[] recoveryKey = Enumerable.Range(32, 32)
+            .Select(static value => (byte)value)
+            .ToArray();
+        byte[] recoveryExpected = recoveryKey.ToArray();
+        try
+        {
+            using (TempStoreScope staging = new())
+            {
+                ReceiptOperatorFacade stagingFacade =
+                    ReceiptOperatorFacade.CreateForSelfTest(staging.Store);
+                staging.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterTempFlush;
+                ExpectReason(
+                    () => stagingFacade.InitializeV2(validated, recoveryKey),
+                    Reason.StorageFailure);
+                string incompleteRun = Directory.GetDirectories(staging.RootPath).Single();
+                Require(File.Exists(Path.Combine(
+                    incompleteRun, "assets", "digest-key.dpapi.tmp")));
+                Require(File.Exists(Path.Combine(incompleteRun, "manifest.v1.json")));
+                Require(!File.Exists(Path.Combine(incompleteRun, "key.dpapi")));
+                Require(!File.Exists(Path.Combine(incompleteRun, "run.v1")));
+                Require(Directory.GetFileSystemEntries(
+                    Path.Combine(incompleteRun, "records")).Length == 0);
+                ExpectReason(
+                    () => stagingFacade.ReadRecoverySnapshot(),
+                    Reason.JournalInvalid);
+                Require(recoveryKey.AsSpan().SequenceEqual(recoveryExpected));
+                byte[] replacement = RandomNumberGenerator.GetBytes(32);
+                try
+                {
+                    ExpectReason(
+                        () => staging.Store.CreateDigestKeyAsset(replacement),
+                        Reason.JournalInvalid);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(replacement);
+                }
+                ReceiptOperatorFacade restartedFacade =
+                    ReceiptOperatorFacade.CreateForSelfTest(staging.Store);
+                RecoverySnapshot recovered =
+                    restartedFacade.RecoverInitializationV2(validated);
+                Require(recovered.DigestKeyAssetPresent &&
+                    recovered.DigestKeyAssetState == "present");
+                byte[] recoveredKey = restartedFacade.ReadDigestKey();
+                try
+                {
+                    Require(recoveredKey.AsSpan().SequenceEqual(recoveryExpected));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(recoveredKey);
+                }
+                ExpectReason(
+                    () => restartedFacade.InitializeV2(validated, recoveryKey),
+                    Reason.RunAlreadyExists);
+            }
+
+            using (TempStoreScope renamed = new())
+            {
+                ReceiptOperatorFacade renamedFacade =
+                    ReceiptOperatorFacade.CreateForSelfTest(renamed.Store);
+                renamed.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterAtomicRename;
+                ExpectReason(
+                    () => renamedFacade.InitializeV2(validated, recoveryKey),
+                    Reason.StorageFailure);
+                ExpectReason(
+                    () => renamedFacade.ReadRecoverySnapshot(),
+                    Reason.JournalInvalid);
+                RecoverySnapshot recovered =
+                    renamedFacade.RecoverInitializationV2(validated);
+                Require(recovered.DigestKeyAssetPresent &&
+                    recovered.DigestKeyAssetState == "present");
+                byte[] readback = renamedFacade.ReadDigestKey();
+                try
+                {
+                    Require(readback.AsSpan().SequenceEqual(recoveryExpected));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(readback);
+                }
+            }
+
+            using (TempStoreScope beforeBlob = new())
+            {
+                ReceiptOperatorFacade beforeBlobFacade =
+                    ReceiptOperatorFacade.CreateForSelfTest(beforeBlob.Store);
+                beforeBlob.Store.AssetCrashPoint = AtomicAssetCrashPoint.BeforeTempCreate;
+                ExpectReason(
+                    () => beforeBlobFacade.InitializeV2(validated, recoveryKey),
+                    Reason.StorageFailure);
+                string incompleteRun = Directory.GetDirectories(beforeBlob.RootPath).Single();
+                Require(File.Exists(Path.Combine(incompleteRun, "manifest.v1.json")));
+                Require(Directory.GetFileSystemEntries(
+                    Path.Combine(incompleteRun, "assets")).Length == 0);
+                Require(!File.Exists(Path.Combine(incompleteRun, "key.dpapi")));
+                Require(!File.Exists(Path.Combine(incompleteRun, "run.v1")));
+                Require(Directory.GetFileSystemEntries(
+                    Path.Combine(incompleteRun, "records")).Length == 0);
+                ExpectReason(
+                    () => beforeBlobFacade.RecoverInitializationV2(validated),
+                    Reason.StorageFailure);
+                ExpectReason(
+                    () => beforeBlobFacade.InitializeV2(validated, recoveryKey),
+                    Reason.RunAlreadyExists);
+
+                string manifestPath = Path.Combine(incompleteRun, "manifest.v1.json");
+                Func<string, FileAttributes> originalAttributeReader = PathGuard.AttributeReader;
+                try
+                {
+                    PathGuard.AttributeReader = path =>
+                        StringComparer.OrdinalIgnoreCase.Equals(
+                            Path.GetFullPath(path),
+                            Path.GetFullPath(manifestPath))
+                            ? FileAttributes.Normal | FileAttributes.ReparsePoint
+                            : File.GetAttributes(path);
+                    ExpectReason(
+                        () => beforeBlobFacade.CleanupIncompleteInitialization(),
+                        Reason.UnsafeStorage);
+                }
+                finally
+                {
+                    PathGuard.AttributeReader = originalAttributeReader;
+                }
+
+                beforeBlob.Store.IncompleteInitializationCleanupCrashPoint =
+                    IncompleteInitializationCleanupCrashPoint.AfterRootTombstoneRename;
+                ExpectReason(
+                    () => beforeBlobFacade.CleanupIncompleteInitialization(),
+                    Reason.StorageFailure);
+                Require(!Directory.Exists(beforeBlob.RootPath));
+                Require(Directory.Exists(beforeBlob.RootPath + ".init-cleanup-v2"));
+                beforeBlobFacade.CleanupIncompleteInitialization();
+                Require(!Directory.Exists(beforeBlob.RootPath));
+                Require(!Directory.Exists(beforeBlob.RootPath + ".init-cleanup-v2"));
+
+                RecoverySnapshot fresh =
+                    beforeBlobFacade.InitializeV2(validated, recoveryKey);
+                Require(fresh.DigestKeyAssetPresent);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(recoveryKey);
+            CryptographicOperations.ZeroMemory(recoveryExpected);
+        }
+    }
+
+    private static void TestOperatorFacadeDigestKeyCustodyAndAtomicity()
+    {
+        byte[] callerKey = RandomNumberGenerator.GetBytes(32);
+        byte[] expected = callerKey.ToArray();
+        try
+        {
+            using (TempStoreScope scope = new())
+            {
+                scope.Store.Initialize(TestManifestInput());
+                ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+                scope.Store.CreateDigestKeyAsset(callerKey);
+                Require(callerKey.AsSpan().SequenceEqual(expected));
+
+                string asset = Path.Combine(scope.RunPath, "assets", "digest-key.dpapi");
+                ProtectedAcl.VerifyFile(asset);
+                byte[] ciphertext = File.ReadAllBytes(asset);
+                try
+                {
+                    Require(!ciphertext.AsSpan().SequenceEqual(expected));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(ciphertext);
+                }
+
+                byte[] first = facade.ReadDigestKey();
+                byte[] second = facade.ReadDigestKey();
+                try
+                {
+                    Require(!ReferenceEquals(first, second));
+                    Require(first.AsSpan().SequenceEqual(expected));
+                    Require(second.AsSpan().SequenceEqual(expected));
+                    first[0] ^= 0x5a;
+                    Require(second.AsSpan().SequenceEqual(expected));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(first);
+                    CryptographicOperations.ZeroMemory(second);
+                }
+
+                RecoverySnapshot snapshot = facade.ReadRecoverySnapshot();
+                Require(snapshot.DigestKeyAssetPresent);
+                Require(snapshot.DigestKeyAssetState == "present");
+                Func<string, FileAttributes> original = PathGuard.AttributeReader;
+                try
+                {
+                    PathGuard.AttributeReader = path =>
+                        StringComparer.OrdinalIgnoreCase.Equals(
+                            Path.GetFullPath(path),
+                            Path.GetFullPath(asset))
+                            ? FileAttributes.Normal | FileAttributes.ReparsePoint
+                            : File.GetAttributes(path);
+                    ExpectReason(() => facade.ReadDigestKey(), Reason.UnsafeStorage);
+                }
+                finally
+                {
+                    PathGuard.AttributeReader = original;
+                }
+
+                scope.Store.AssetCrashPoint = AtomicAssetCrashPoint.BeforeDelete;
+                ExpectReason(() => facade.DeleteDigestKey(), Reason.StorageFailure);
+                Require(File.Exists(asset));
+                facade.DeleteDigestKey();
+                Require(!File.Exists(asset));
+                RecoverySnapshot deleted = facade.ReadRecoverySnapshot();
+                Require(!deleted.DigestKeyAssetPresent &&
+                    deleted.DigestKeyAssetState == "absent");
+                ExpectReason(() => facade.ReadDigestKey(), Reason.StorageFailure);
+            }
+
+            using (TempStoreScope beforeCreate = new())
+            {
+                beforeCreate.Store.Initialize(TestManifestInput());
+                ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(beforeCreate.Store);
+                beforeCreate.Store.AssetCrashPoint = AtomicAssetCrashPoint.BeforeTempCreate;
+                ExpectReason(
+                    () => beforeCreate.Store.CreateDigestKeyAsset(callerKey),
+                    Reason.StorageFailure);
+                string asset = Path.Combine(beforeCreate.RunPath, "assets", "digest-key.dpapi");
+                Require(!File.Exists(asset) && !File.Exists(asset + ".tmp"));
+                Require(facade.DiscoverActiveRunId() == TestRunId);
+            }
+
+            using (TempStoreScope tempCrash = new())
+            {
+                tempCrash.Store.Initialize(TestManifestInput());
+                ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(tempCrash.Store);
+                tempCrash.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterTempFlush;
+                ExpectReason(
+                    () => tempCrash.Store.CreateDigestKeyAsset(callerKey),
+                    Reason.StorageFailure);
+                string asset = Path.Combine(tempCrash.RunPath, "assets", "digest-key.dpapi");
+                Require(!File.Exists(asset) && File.Exists(asset + ".tmp"));
+                RecoverySnapshot staged = facade.ReadRecoverySnapshot();
+                Require(!staged.DigestKeyAssetPresent &&
+                    staged.DigestKeyAssetState == "staging");
+                byte[] recovered = tempCrash.Store.RecoverDigestKeyAsset();
+                try
+                {
+                    Require(recovered.AsSpan().SequenceEqual(expected));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(recovered);
+                }
+            }
+
+            using (TempStoreScope renameCrash = new())
+            {
+                renameCrash.Store.Initialize(TestManifestInput());
+                ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(renameCrash.Store);
+                renameCrash.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterAtomicRename;
+                ExpectReason(
+                    () => renameCrash.Store.CreateDigestKeyAsset(callerKey),
+                    Reason.StorageFailure);
+                byte[] recovered = facade.ReadDigestKey();
+                try
+                {
+                    Require(recovered.AsSpan().SequenceEqual(expected));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(recovered);
+                }
+
+                renameCrash.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterDelete;
+                ExpectReason(() => facade.DeleteDigestKey(), Reason.StorageFailure);
+                Require(!File.Exists(Path.Combine(renameCrash.RunPath, "assets", "digest-key.dpapi")));
+            }
+
+            using (TempStoreScope tamper = new())
+            {
+                tamper.Store.Initialize(TestManifestInput());
+                ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(tamper.Store);
+                tamper.Store.CreateDigestKeyAsset(callerKey);
+                string asset = Path.Combine(tamper.RunPath, "assets", "digest-key.dpapi");
+                using (FileStream stream = new(asset, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    int first = stream.ReadByte();
+                    Require(first >= 0);
+                    stream.Position = 0;
+                    stream.WriteByte((byte)(first ^ 0x5a));
+                    stream.Flush(flushToDisk: true);
+                }
+
+                ExpectReason(() => facade.ReadDigestKey(), Reason.DpapiFailure);
+            }
+
+            using (TempStoreScope acl = new())
+            {
+                acl.Store.Initialize(TestManifestInput());
+                ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(acl.Store);
+                acl.Store.CreateDigestKeyAsset(callerKey);
+                string asset = Path.Combine(acl.RunPath, "assets", "digest-key.dpapi");
+                FileSecurity security = new FileInfo(asset).GetAccessControl();
+                security.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.WorldSid, domainSid: null),
+                    FileSystemRights.Read,
+                    AccessControlType.Allow));
+                new FileInfo(asset).SetAccessControl(security);
+                ExpectReason(() => facade.ReadDigestKey(), Reason.UnsafeStorage);
+            }
+
+            byte[] invalid = [1, 2, 3];
+            using TempStoreScope invalidScope = new();
+            invalidScope.Store.Initialize(TestManifestInput());
+            ExpectReason(
+                () => invalidScope.Store.CreateDigestKeyAsset(invalid),
+                Reason.InvalidRequest);
+            Require(invalid.AsSpan().SequenceEqual(new byte[] { 1, 2, 3 }));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(callerKey);
+            CryptographicOperations.ZeroMemory(expected);
+        }
+    }
+
+    private static void TestOperatorFacadeEndpointSelectorAndRecoverySnapshot()
+    {
+        using TempStoreScope scope = new();
+        StoreOutcome initialized = scope.Store.Initialize(TestManifestInput());
+        StoredManifest manifest = initialized.State.Manifest;
+        string manifestSha256 = initialized.State.ManifestSha256;
+        _ = AdvanceStoreToMutationStarted(
+            scope,
+            manifest,
+            manifestSha256,
+            "install-driver-package",
+            addAssets: false);
+        ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+        string device = ExpectedDeviceInstanceId(TestRunId);
+        facade.CreateEndpointSelector(device, "oem42.inf");
+        string asset = Path.Combine(scope.RunPath, "assets", "endpoint-selector.v1.json");
+        ProtectedAcl.VerifyFile(asset);
+        EndpointSelectorAsset selected = facade.ReadEndpointSelector();
+        Require(selected == new EndpointSelectorAsset(TestRunId, device, "oem42.inf"));
+
+        RecoverySnapshot beforeCompletion = facade.ReadRecoverySnapshot();
+        Require(beforeCompletion.Phase == nameof(ForwardPhase.PackageCompleted));
+        Require(beforeCompletion.EndpointSelectorAssetPresent);
+        Require(ContractPatterns.IsSha256(beforeCompletion.EndpointSelectorAssetSha256!));
+        Require(beforeCompletion.JournalEndpointSelectorSha256 is null);
+        Require(beforeCompletion.ActiveMutationIds.Count == ContractConstants.MutationPairs.Length);
+        Require(beforeCompletion.FixedRollbackOrder.SequenceEqual(new[]
+        {
+            "remove-root-device",
+            "delete-driver-package",
+            "remove-test-certificate",
+            "remove-signed-assets",
+            "restore-testsigning",
+            "enable-secure-boot",
+            "resume-bitlocker",
+        }, StringComparer.Ordinal));
+        Require(beforeCompletion.PendingRollbackOrder.SequenceEqual(
+            beforeCompletion.FixedRollbackOrder,
+            StringComparer.Ordinal));
+        RecoveryMutationSnapshot packageBefore = beforeCompletion.Mutations.Single(
+            mutation => mutation.ForwardId == "install-driver-package");
+        Require(packageBefore.Active && !packageBefore.SelectorPresent && packageBefore.SelectorSha256 is null);
+
+        JsonElement completion = MutationCompletedPayload(
+            "install-driver-package",
+            "delete-driver-package",
+            "operator-facade-package-complete",
+            pass: true,
+            manifest,
+            manifestSha256);
+        scope.Store.Append(new AppendRequest(TestRunId, "mutation-complete", completion));
+        RecoverySnapshot afterCompletion = facade.ReadRecoverySnapshot();
+        RecoveryMutationSnapshot packageAfter = afterCompletion.Mutations.Single(
+            mutation => mutation.ForwardId == "install-driver-package");
+        Require(packageAfter.Active && packageAfter.SelectorPresent);
+        Require(ContractPatterns.IsSha256(packageAfter.SelectorSha256!));
+        ExactRollbackSelector exactSelector = facade.ReadExactRollbackSelector("install-driver-package");
+        Require(exactSelector.ToString() == nameof(ExactRollbackSelector));
+        JsonElement exact = exactSelector.CloneJsonElement();
+        Require(CanonicalObjectHash(exact) == packageAfter.SelectorSha256);
+        Require(
+            exact.GetProperty("selectorData").GetProperty("publishedInf").GetString() ==
+            "oem42.inf");
+        ExpectReason(
+            () => facade.ReadExactRollbackSelector("not-a-mutation"),
+            Reason.TransitionRejected);
+
+        JsonElement installSelector = InstallSelectorPayload(manifest);
+        scope.Store.Append(new AppendRequest(TestRunId, "install-selector", installSelector));
+        RecoverySnapshot afterInstallSelector = facade.ReadRecoverySnapshot();
+        Require(afterInstallSelector.ToString() == nameof(RecoverySnapshot));
+        Require(selected.ToString() == nameof(EndpointSelectorAsset));
+        Require(afterInstallSelector.JournalEndpointSelectorSha256 ==
+            installSelector.GetProperty("selectorSha256").GetString());
+
+        byte[] originalSelector = File.ReadAllBytes(asset);
+        try
+        {
+            File.WriteAllText(asset, "{}", new UTF8Encoding(false));
+            ProtectedAcl.ProtectFile(asset);
+            ExpectReason(() => facade.ReadEndpointSelector(), Reason.JournalInvalid);
+            File.WriteAllBytes(asset, originalSelector);
+            ProtectedAcl.ProtectFile(asset);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(originalSelector);
+        }
+
+        FileSecurity selectorSecurity = new FileInfo(asset).GetAccessControl();
+        selectorSecurity.AddAccessRule(new FileSystemAccessRule(
+            new SecurityIdentifier(WellKnownSidType.WorldSid, domainSid: null),
+            FileSystemRights.Read,
+            AccessControlType.Allow));
+        new FileInfo(asset).SetAccessControl(selectorSecurity);
+        ExpectReason(() => facade.ReadEndpointSelector(), Reason.UnsafeStorage);
+        ProtectedAcl.ProtectFile(asset);
+
+        Func<string, FileAttributes> original = PathGuard.AttributeReader;
+        try
+        {
+            PathGuard.AttributeReader = path =>
+                StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(path), Path.GetFullPath(asset))
+                    ? FileAttributes.Normal | FileAttributes.ReparsePoint
+                    : File.GetAttributes(path);
+            ExpectReason(() => facade.ReadEndpointSelector(), Reason.UnsafeStorage);
+        }
+        finally
+        {
+            PathGuard.AttributeReader = original;
+        }
+
+        facade.DeleteEndpointSelector();
+        RecoverySnapshot afterDelete = facade.ReadRecoverySnapshot();
+        Require(!afterDelete.EndpointSelectorAssetPresent);
+        Require(afterDelete.EndpointSelectorAssetSha256 is null);
+        Require(afterDelete.JournalEndpointSelectorSha256 is not null);
+
+        using TempStoreScope atomic = new();
+        StoreOutcome atomicInitialized = atomic.Store.Initialize(TestManifestInput());
+        _ = AdvanceStoreToMutationStarted(
+            atomic,
+            atomicInitialized.State.Manifest,
+            atomicInitialized.State.ManifestSha256,
+            "install-driver-package",
+            addAssets: false);
+        ReceiptOperatorFacade atomicFacade = ReceiptOperatorFacade.CreateForSelfTest(atomic.Store);
+        atomic.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterAtomicRename;
+        ExpectReason(
+            () => atomicFacade.CreateEndpointSelector(device, "oem42.inf"),
+            Reason.StorageFailure);
+        Require(atomicFacade.ReadEndpointSelector().PublishedInf == "oem42.inf");
+    }
+
+    private static void TestSignedPackageAssetCustodyAndCrashRecovery()
+    {
+        byte[] pinnedInf = Encoding.UTF8.GetBytes("signed-inf");
+        byte[] pinnedSys = Encoding.UTF8.GetBytes("unsigned-sys");
+        byte[] pinnedCat = Encoding.UTF8.GetBytes("unsigned-cat");
+        byte[] signedSys = Encoding.UTF8.GetBytes("signed-sys");
+        byte[] signedCat = Encoding.UTF8.GetBytes("signed-cat");
+        using TempStoreScope scope = new();
+        StoreOutcome initialized = scope.Store.Initialize(
+            TestManifestInput(packageSha256: PackageHashes(pinnedInf, pinnedSys, pinnedCat)));
+        StoredManifest manifest = initialized.State.Manifest;
+        string manifestSha256 = initialized.State.ManifestSha256;
+        scope.Store.Append(new AppendRequest(
+            TestRunId,
+            "mutation-started",
+            MutationStartedPayload(
+                "create-test-certificate", "remove-test-certificate", "package-cert-start")));
+        scope.Store.Append(new AppendRequest(
+            TestRunId,
+            "mutation-complete",
+            MutationCompletedPayload(
+                "create-test-certificate", "remove-test-certificate", "package-cert-complete",
+                true, manifest, manifestSha256)));
+        scope.Store.Append(new AppendRequest(
+            TestRunId,
+            "mutation-started",
+            MutationStartedPayload(
+                "create-signed-assets", "remove-signed-assets", "package-assets-start")));
+
+        ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+        try
+        {
+            MethodInfo createWorkspace = typeof(ReceiptOperatorFacade).GetMethod(
+                "CreateProtectedPackageWorkspace",
+                BindingFlags.NonPublic | BindingFlags.Instance) ??
+                throw new InvalidOperationException();
+            Require(createWorkspace.GetParameters().Select(static value => value.ParameterType)
+                .SequenceEqual(
+                    new[] { typeof(ReadOnlySpan<byte>), typeof(ReadOnlySpan<byte>), typeof(ReadOnlySpan<byte>) }));
+            Require(!typeof(ProtectedPackageWorkspaceLease).IsPublic);
+            Require(!typeof(ProtectedSignedPackageLease).IsPublic);
+            MethodInfo commitPackage = typeof(ReceiptOperatorFacade).GetMethod(
+                "CommitSignedPackage",
+                BindingFlags.NonPublic | BindingFlags.Instance) ??
+                throw new InvalidOperationException();
+            Require(commitPackage.GetParameters().Select(static value => value.ParameterType)
+                .SequenceEqual(new[] { typeof(ProtectedPackageWorkspaceLease), typeof(string) }));
+            Require(typeof(ReceiptOperatorFacade).GetMethod(
+                "PromoteSignedPackage",
+                BindingFlags.NonPublic | BindingFlags.Instance) is null);
+
+            byte[] wrongInf = Encoding.UTF8.GetBytes("wrong-signed-inf");
+            try
+            {
+                ExpectReason(
+                    () => facade.CreateProtectedPackageWorkspace(
+                        wrongInf, pinnedSys, pinnedCat).Dispose(),
+                    Reason.TransitionRejected);
+                Require(facade.ReadRecoverySnapshot().SignedPackageAssetState == "absent");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(wrongInf);
+            }
+
+            using (ProtectedPackageWorkspaceLease workspace =
+                   facade.CreateProtectedPackageWorkspace(pinnedInf, pinnedSys, pinnedCat))
+            {
+                Require(Path.GetFileName(workspace.InfPath) == "VirtualAudioCable.inf");
+                Require(Path.GetFileName(workspace.SysPath) == "wvac.sys");
+                Require(Path.GetFileName(workspace.CatPath) == "wvac.cat");
+                Require(workspace.ToString() == nameof(ProtectedPackageWorkspaceLease));
+                Require(!workspace.ToString().Contains(scope.RunPath, StringComparison.Ordinal));
+                ExpectReason(() => facade.ReadRecoverySnapshot(), Reason.ConcurrentAccess);
+
+                File.WriteAllBytes(workspace.SysPath, signedSys);
+                File.WriteAllBytes(workspace.CatPath, signedCat);
+                using (SignedPackageAsset candidate = workspace.InspectCandidate())
+                {
+                    Require(candidate.InfSha256 == StrictJson.Sha256Hex(pinnedInf));
+                    Require(candidate.SysSha256 == StrictJson.Sha256Hex(signedSys));
+                    Require(candidate.CatSha256 == StrictJson.Sha256Hex(signedCat));
+                }
+
+                string unexpected = Path.Combine(
+                    Path.GetDirectoryName(workspace.InfPath)!, "unexpected.bin");
+                File.WriteAllBytes(unexpected, [1]);
+                ProtectedAcl.ProtectFile(unexpected);
+                ExpectReason(() => workspace.InspectCandidate().Dispose(), Reason.UnsafeStorage);
+                File.Delete(unexpected);
+
+                File.WriteAllBytes(workspace.InfPath, Encoding.UTF8.GetBytes("changed-inf"));
+                ExpectReason(
+                    () => workspace.InspectCandidate().Dispose(),
+                    Reason.TransitionRejected);
+                File.WriteAllBytes(workspace.InfPath, pinnedInf);
+
+                Func<string, FileAttributes> workspaceAttributeReader = PathGuard.AttributeReader;
+                try
+                {
+                    string fixedSysPath = Path.GetFullPath(workspace.SysPath);
+                    PathGuard.AttributeReader = path =>
+                        StringComparer.OrdinalIgnoreCase.Equals(
+                            Path.GetFullPath(path), fixedSysPath)
+                            ? FileAttributes.Normal | FileAttributes.ReparsePoint
+                            : File.GetAttributes(path);
+                    ExpectReason(
+                        () => workspace.InspectCandidate().Dispose(),
+                        Reason.UnsafeStorage);
+                }
+                finally
+                {
+                    PathGuard.AttributeReader = workspaceAttributeReader;
+                }
+                ExpectReason(
+                    () => facade.CommitSignedPackage(workspace, "not-a-digest").Dispose(),
+                    Reason.InvalidRequest);
+                int beforeInjection = 0;
+                int afterInjection = 0;
+                scope.Store.PackageCommitInjection = (point, _, sysPath, _) =>
+                {
+                    AssertPackageCustodyBlocksMutation(sysPath);
+                    if (point == PackageCommitInjectionPoint.BeforeSelectorAppend)
+                    {
+                        beforeInjection++;
+                    }
+                    else
+                    {
+                        afterInjection++;
+                    }
+                };
+                using (ProtectedSignedPackageLease committed = facade.CommitSignedPackage(
+                           workspace,
+                           Hash("package-assets-complete")))
+                {
+                    Require(committed.InfSha256 == StrictJson.Sha256Hex(pinnedInf));
+                    Require(committed.SysSha256 == StrictJson.Sha256Hex(signedSys));
+                    Require(committed.CatSha256 == StrictJson.Sha256Hex(signedCat));
+                    Require(Path.GetDirectoryName(committed.InfPath)!.EndsWith(
+                        Path.Combine("assets", "package"),
+                        StringComparison.Ordinal));
+                    AssertPackageCustodyBlocksMutation(committed.SysPath);
+                    ExpectReason(() => facade.ReadRecoverySnapshot(), Reason.ConcurrentAccess);
+                }
+                scope.Store.PackageCommitInjection = null;
+                Require(beforeInjection == 1 && afterInjection == 1);
+                ExpectReason(
+                    () => facade.CommitSignedPackage(
+                        workspace,
+                        Hash("package-assets-duplicate")).Dispose(),
+                    Reason.InvalidRequest);
+            }
+
+            Require(facade.ReadRecoverySnapshot().SignedPackageAssetState == "present");
+            ExpectReason(
+                () => facade.CreateProtectedPackageWorkspace(
+                    pinnedInf, pinnedSys, pinnedCat).Dispose(),
+                Reason.TransitionRejected);
+            using (ProtectedSignedPackageLease reacquired = facade.AcquireSignedPackage())
+            {
+                Require(reacquired.ToString() == nameof(ProtectedSignedPackageLease));
+                AssertPackageCustodyBlocksMutation(reacquired.CatPath);
+                ExpectReason(() => facade.ReadRecoverySnapshot(), Reason.ConcurrentAccess);
+            }
+            using (SignedPackageAsset package = facade.ReadSignedPackage())
+            {
+                byte[] readInf = package.CloneInf();
+                byte[] readSys = package.CloneSys();
+                byte[] readCat = package.CloneCat();
+                try
+                {
+                    Require(readInf.AsSpan().SequenceEqual(pinnedInf));
+                    Require(readSys.AsSpan().SequenceEqual(signedSys));
+                    Require(readCat.AsSpan().SequenceEqual(signedCat));
+                    Require(package.ToString() == nameof(SignedPackageAsset));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(readInf);
+                    CryptographicOperations.ZeroMemory(readSys);
+                    CryptographicOperations.ZeroMemory(readCat);
+                }
+            }
+
+            string packageDirectory = Path.Combine(scope.RunPath, "assets", "package");
+            string infPath = Path.Combine(packageDirectory, "VirtualAudioCable.inf");
+            string unexpectedPath = Path.Combine(packageDirectory, "unexpected.bin");
+            File.WriteAllBytes(unexpectedPath, [1]);
+            ProtectedAcl.ProtectFile(unexpectedPath);
+            ExpectReason(() => facade.ReadSignedPackage(), Reason.UnsafeStorage);
+            File.Delete(unexpectedPath);
+
+            FileSecurity packageSecurity = new FileInfo(infPath).GetAccessControl();
+            packageSecurity.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.WorldSid, domainSid: null),
+                FileSystemRights.Read,
+                AccessControlType.Allow));
+            new FileInfo(infPath).SetAccessControl(packageSecurity);
+            ExpectReason(() => facade.ReadSignedPackage(), Reason.UnsafeStorage);
+            ProtectedAcl.ProtectFile(infPath);
+
+            Func<string, FileAttributes> originalAttributeReader = PathGuard.AttributeReader;
+            try
+            {
+                PathGuard.AttributeReader = path =>
+                    StringComparer.OrdinalIgnoreCase.Equals(
+                        Path.GetFullPath(path),
+                        Path.GetFullPath(infPath))
+                        ? FileAttributes.Normal | FileAttributes.ReparsePoint
+                        : File.GetAttributes(path);
+                ExpectReason(() => facade.ReadSignedPackage(), Reason.UnsafeStorage);
+            }
+            finally
+            {
+                PathGuard.AttributeReader = originalAttributeReader;
+            }
+
+            scope.Store.Append(new AppendRequest(
+                TestRunId, "signed-assets", SignedAssetsPayload(manifest)));
+            scope.Store.Append(new AppendRequest(TestRunId, "abort", AbortPayload("operator-stop")));
+            AppendRollbackPair(
+                scope.Store,
+                "create-test-certificate",
+                "remove-test-certificate",
+                "package-cert-rollback",
+                true,
+                manifest,
+                manifestSha256);
+            JsonElement signedAssetsSelector = scope.Store.Verify(TestRunId).State
+                .ReadExactActiveRollbackSelector("create-signed-assets");
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    "create-signed-assets",
+                    "remove-signed-assets",
+                    "package-assets-rollback-attempt",
+                    manifest,
+                    manifestSha256,
+                    signedAssetsSelector)));
+            scope.Store.PackageCrashPoint = AtomicPackageCrashPoint.AfterDeleteTombstoneRename;
+            ExpectReason(() => facade.DeleteSignedPackage(), Reason.StorageFailure);
+            Require(facade.ReadRecoverySnapshot().SignedPackageAssetState == "delete-pending");
+            scope.Store.PackageCrashPoint = AtomicPackageCrashPoint.AfterFirstDelete;
+            ExpectReason(() => facade.DeleteSignedPackage(), Reason.StorageFailure);
+            Require(facade.ReadRecoverySnapshot().SignedPackageAssetState == "delete-pending");
+            facade.DeleteSignedPackage();
+            Require(facade.ReadRecoverySnapshot().SignedPackageAssetState == "absent");
+            facade.DeleteSignedPackage();
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "rollback-result",
+                RollbackResultPayload(
+                    "create-signed-assets",
+                    "remove-signed-assets",
+                    "package-assets-rollback-result",
+                    true,
+                    manifest,
+                    manifestSha256,
+                    signedAssetsSelector)));
+            ExpectReason(() => facade.ReadSignedPackage(), Reason.StorageFailure);
+
+            using TempStoreScope crashed = new();
+            StoreOutcome crashInitialized = crashed.Store.Initialize(
+                TestManifestInput(packageSha256: PackageHashes(
+                    pinnedInf, pinnedSys, pinnedCat)));
+            StoredManifest crashManifest = crashInitialized.State.Manifest;
+            string crashManifestSha256 = crashInitialized.State.ManifestSha256;
+            crashed.Store.Append(new AppendRequest(
+                TestRunId,
+                "mutation-started",
+                MutationStartedPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    "package-crash-cert-start")));
+            crashed.Store.Append(new AppendRequest(
+                TestRunId,
+                "mutation-complete",
+                MutationCompletedPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    "package-crash-cert-complete",
+                    true,
+                    crashManifest,
+                    crashManifestSha256)));
+            crashed.Store.Append(new AppendRequest(
+                TestRunId,
+                "mutation-started",
+                MutationStartedPayload(
+                    "create-signed-assets",
+                    "remove-signed-assets",
+                    "package-crash-assets-start")));
+            ReceiptOperatorFacade crashFacade =
+                ReceiptOperatorFacade.CreateForSelfTest(crashed.Store);
+            crashed.Store.PackageCrashPoint = AtomicPackageCrashPoint.AfterFirstFileFlush;
+            ExpectReason(
+                () => crashFacade.CreateProtectedPackageWorkspace(
+                    pinnedInf, pinnedSys, pinnedCat).Dispose(),
+                Reason.StorageFailure);
+            Require(crashFacade.ReadRecoverySnapshot().SignedPackageAssetState == "staging");
+            PartialSignedPackageRealizationV2 crashRealization =
+                crashFacade.InspectPartialSignedPackageRealization();
+            Require(crashRealization.State == PartialSignedPackageStateV2.Staging);
+            Require(crashRealization.InfSha256 == StrictJson.Sha256Hex(pinnedInf));
+            Require(crashRealization.SysSha256 is null && crashRealization.CatSha256 is null);
+            ExpectReason(
+                () => crashFacade.CreateProtectedPackageWorkspace(
+                    pinnedInf, pinnedSys, pinnedCat).Dispose(),
+                Reason.UnsafeStorage);
+            RecoverySnapshot crashFailure =
+                crashFacade.RecordPartialSignedAssetsMutationFailure(
+                    Hash("package-crash-partial-failure"));
+            Require(crashFailure.FailureRecorded && crashFailure.RestorationRequired);
+            Require(crashFacade.ReadExactRollbackSelector("create-signed-assets")
+                .CloneJsonElement()
+                .GetProperty("selectorData")
+                .GetProperty("files")
+                .GetProperty("VirtualAudioCable.inf")
+                .GetString() == StrictJson.Sha256Hex(pinnedInf));
+
+            foreach (AtomicPackageCrashPoint commitCrash in new[]
+                     {
+                         AtomicPackageCrashPoint.AfterDurableSelectorAppend,
+                         AtomicPackageCrashPoint.AfterCustodyConfirmation,
+                     })
+            {
+                using TempStoreScope commitCrashScope = new();
+                (StoredManifest commitManifest, string commitManifestSha256,
+                    ReceiptOperatorFacade commitFacade) =
+                    InitializePackageSigningScope(
+                        commitCrashScope,
+                        pinnedInf,
+                        pinnedSys,
+                        pinnedCat,
+                        commitCrash.ToString());
+                using (ProtectedPackageWorkspaceLease workspace =
+                       commitFacade.CreateProtectedPackageWorkspace(
+                           pinnedInf,
+                           pinnedSys,
+                           pinnedCat))
+                {
+                    File.WriteAllBytes(workspace.SysPath, signedSys);
+                    File.WriteAllBytes(workspace.CatPath, signedCat);
+                    commitCrashScope.Store.PackageCrashPoint = commitCrash;
+                    ExpectReason(
+                        () => commitFacade.CommitSignedPackage(
+                            workspace,
+                            Hash($"commit-crash-{commitCrash}")).Dispose(),
+                        Reason.StorageFailure);
+                    ExpectReason(
+                        () => commitFacade.CommitSignedPackage(
+                            workspace,
+                            Hash($"commit-crash-second-{commitCrash}")).Dispose(),
+                        Reason.TransitionRejected);
+                }
+
+                RecoverySnapshot committed = commitFacade.ReadRecoverySnapshot();
+                Require(committed.SignedPackageAssetState == "present");
+                Require(committed.ActiveMutationIds.Count(static id =>
+                    id == "create-signed-assets") == 1);
+                Require(committed.Mutations.Single(static mutation =>
+                    mutation.ForwardId == "create-signed-assets").SelectorPresent);
+                JsonElement uniqueSelector = commitFacade.ReadExactRollbackSelector(
+                    "create-signed-assets").CloneJsonElement();
+                using (ProtectedSignedPackageLease recovered =
+                       commitFacade.AcquireSignedPackage())
+                {
+                    Require(recovered.SysSha256 == StrictJson.Sha256Hex(signedSys));
+                    AssertPackageCustodyBlocksMutation(recovered.SysPath);
+                }
+                ExpectReason(
+                    () => commitFacade.CreateProtectedPackageWorkspace(
+                        pinnedInf,
+                        pinnedSys,
+                        pinnedCat).Dispose(),
+                    Reason.TransitionRejected);
+
+                commitCrashScope.Store.Append(new AppendRequest(
+                    TestRunId,
+                    "signed-assets",
+                    SignedAssetsPayload(commitManifest)));
+                commitCrashScope.Store.Append(new AppendRequest(
+                    TestRunId,
+                    "abort",
+                    AbortPayload("operator-stop")));
+                AppendRollbackPair(
+                    commitCrashScope.Store,
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    $"commit-crash-certificate-rollback-{commitCrash}",
+                    pass: true,
+                    commitManifest,
+                    commitManifestSha256);
+                commitCrashScope.Store.Append(new AppendRequest(
+                    TestRunId,
+                    "rollback-attempt",
+                    RollbackAttemptPayload(
+                        "create-signed-assets",
+                        "remove-signed-assets",
+                        $"commit-crash-package-attempt-{commitCrash}",
+                        commitManifest,
+                        commitManifestSha256,
+                        uniqueSelector)));
+                commitFacade.DeleteSignedPackage();
+                commitCrashScope.Store.Append(new AppendRequest(
+                    TestRunId,
+                    "rollback-result",
+                    RollbackResultPayload(
+                        "create-signed-assets",
+                        "remove-signed-assets",
+                        $"commit-crash-package-result-{commitCrash}",
+                        pass: true,
+                        commitManifest,
+                        commitManifestSha256,
+                        uniqueSelector)));
+                Require(commitFacade.ReadRecoverySnapshot().SignedPackageAssetState == "absent");
+                commitFacade.DeleteSignedPackage();
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinnedInf);
+            CryptographicOperations.ZeroMemory(pinnedSys);
+            CryptographicOperations.ZeroMemory(pinnedCat);
+            CryptographicOperations.ZeroMemory(signedSys);
+            CryptographicOperations.ZeroMemory(signedCat);
+        }
+    }
+
+    private static void TestInstalledDriverPackageLeaseAtomicity()
+    {
+        using (InstalledPackageTestScope normal = CreateInstalledPackageTestScope("normal"))
+        {
+            ExpectReason(
+                () => normal.Facade.Append(
+                    "abort",
+                    AbortPayload("operator-stop")),
+                Reason.ConcurrentAccess);
+            AssertPackageCustodyBlocksMutation(normal.Lease.SysPath);
+            RecoverySnapshot recorded = normal.Facade.RecordInstalledDriverPackage(
+                normal.Lease,
+                normal.ValidReadback,
+                Hash("installed-package-normal"),
+                pass: true);
+            Require(recorded.Phase == "ProbeOne");
+            Require(recorded.EndpointSelectorAssetPresent);
+            Require(recorded.JournalEndpointSelectorSha256 is not null);
+            AssertPackageCustodyBlocksMutation(normal.Lease.CatPath);
+            normal.ReleaseLease();
+            Require(normal.Facade.ReadRecoverySnapshot().Phase == "ProbeOne");
+        }
+
+        (string Label, Func<InstalledDriverPackageReadbackV2, InstalledDriverPackageReadbackV2>
+            Mutate, Reason Reason)[] invalidReadbacks =
+        [
+            ("device", value => value with
+            {
+                DeviceInstanceId = value.DeviceInstanceId + "_OTHER",
+            }, Reason.InvalidRequest),
+            ("provider", value => value with { Provider = "Other Provider" },
+                Reason.TransitionRejected),
+            ("original", value => value with { OriginalInf = "other.inf" },
+                Reason.TransitionRejected),
+            ("published", value => value with { PublishedInf = "OEM42.INF" },
+                Reason.InvalidRequest),
+            ("installed-hash", value => value with { InstalledInfSha256 = "not-a-hash" },
+                Reason.TransitionRejected),
+        ];
+        foreach ((string label,
+                  Func<InstalledDriverPackageReadbackV2, InstalledDriverPackageReadbackV2>
+                      mutate,
+                  Reason reason) in invalidReadbacks)
+        {
+            using InstalledPackageTestScope invalid =
+                CreateInstalledPackageTestScope($"invalid-{label}");
+            ExpectReason(
+                () => invalid.Facade.RecordInstalledDriverPackage(
+                    invalid.Lease,
+                    mutate(invalid.ValidReadback),
+                    Hash($"installed-package-invalid-{label}"),
+                    pass: true),
+                reason);
+            invalid.ReleaseLease();
+            RecoverySnapshot unchanged = invalid.Facade.ReadRecoverySnapshot();
+            Require(unchanged.Phase == "PackageCompleted");
+            Require(!unchanged.EndpointSelectorAssetPresent);
+            Require(!unchanged.Mutations.Single(static mutation =>
+                mutation.ForwardId == "install-driver-package").SelectorPresent);
+        }
+
+        using (InstalledPackageTestScope existingAsset =
+               CreateInstalledPackageTestScope("existing-asset"))
+        {
+            existingAsset.ReleaseLease();
+            existingAsset.Facade.CreateEndpointSelector(
+                existingAsset.ValidReadback.DeviceInstanceId,
+                existingAsset.ValidReadback.PublishedInf);
+            EndpointSelectorAsset before = existingAsset.Facade.ReadEndpointSelector();
+            existingAsset.ReacquireLease();
+            RecoverySnapshot recorded = existingAsset.Facade.RecordInstalledDriverPackage(
+                existingAsset.Lease,
+                existingAsset.ValidReadback,
+                Hash("installed-package-existing-asset"),
+                pass: true);
+            Require(recorded.Phase == "ProbeOne");
+            existingAsset.ReleaseLease();
+            Require(existingAsset.Facade.ReadEndpointSelector() == before);
+        }
+
+        using (InstalledPackageTestScope resume =
+               CreateInstalledPackageTestScope("install-selector-resume"))
+        {
+            resume.ReleaseLease();
+            resume.Facade.CreateEndpointSelector(
+                resume.ValidReadback.DeviceInstanceId,
+                resume.ValidReadback.PublishedInf);
+            _ = resume.Facade.Append(
+                "mutation-complete",
+                MutationCompletedPayload(
+                    "install-driver-package",
+                    "delete-driver-package",
+                    "install-selector-resume-package",
+                    pass: true,
+                    resume.Manifest,
+                    resume.ManifestSha256));
+            Require(resume.Facade.ReadRecoverySnapshot().Phase == "InstallSelector");
+            resume.ReacquireLease();
+            RecoverySnapshot resumed = resume.Facade.RecordInstalledDriverPackage(
+                resume.Lease,
+                resume.ValidReadback,
+                Hash("installed-package-resume"),
+                pass: true);
+            Require(resumed.Phase == "ProbeOne");
+        }
+
+        using (InstalledPackageTestScope resumeMismatch =
+               CreateInstalledPackageTestScope("install-selector-mismatch"))
+        {
+            resumeMismatch.ReleaseLease();
+            resumeMismatch.Facade.CreateEndpointSelector(
+                resumeMismatch.ValidReadback.DeviceInstanceId,
+                resumeMismatch.ValidReadback.PublishedInf);
+            _ = resumeMismatch.Facade.Append(
+                "mutation-complete",
+                MutationCompletedPayload(
+                    "install-driver-package",
+                    "delete-driver-package",
+                    "install-selector-mismatch-package",
+                    pass: true,
+                    resumeMismatch.Manifest,
+                    resumeMismatch.ManifestSha256));
+            resumeMismatch.ReacquireLease();
+            ExpectReason(
+                () => resumeMismatch.Facade.RecordInstalledDriverPackage(
+                    resumeMismatch.Lease,
+                    resumeMismatch.ValidReadback with { PublishedInf = "oem43.inf" },
+                    Hash("installed-package-resume-mismatch"),
+                    pass: true),
+                Reason.JournalInvalid);
+            resumeMismatch.ReleaseLease();
+            Require(resumeMismatch.Facade.ReadRecoverySnapshot().Phase == "InstallSelector");
+        }
+
+        using (InstalledPackageTestScope failed = CreateInstalledPackageTestScope("failed"))
+        {
+            RecoverySnapshot result = failed.Facade.RecordInstalledDriverPackage(
+                failed.Lease,
+                failed.ValidReadback,
+                Hash("installed-package-failed"),
+                pass: false);
+            Require(result.Phase == "Rollback");
+            Require(result.FailureRecorded && result.RestorationRequired);
+            Require(result.EndpointSelectorAssetPresent);
+            Require(result.JournalEndpointSelectorSha256 is null);
+            RecoveryMutationSnapshot package = result.Mutations.Single(static mutation =>
+                mutation.ForwardId == "install-driver-package");
+            Require(package.Active && package.SelectorPresent);
+        }
+
+        (string Label,
+            Func<InstalledDriverPackageReadbackV2, InstalledDriverPackageReadbackV2> Mutate)[]
+            failedIdentityReadbacks =
+        [
+            ("provider", value => value with { Provider = "Other Provider" }),
+            ("original", value => value with { OriginalInf = "other.inf" }),
+        ];
+        foreach ((string label,
+                  Func<InstalledDriverPackageReadbackV2, InstalledDriverPackageReadbackV2>
+                      mutate) in failedIdentityReadbacks)
+        {
+            using InstalledPackageTestScope failedIdentity =
+                CreateInstalledPackageTestScope($"failed-{label}");
+            InstalledDriverPackageReadbackV2 actual = mutate(failedIdentity.ValidReadback);
+            RecoverySnapshot result = failedIdentity.Facade.RecordInstalledDriverPackage(
+                failedIdentity.Lease,
+                actual,
+                Hash($"installed-package-failed-{label}"),
+                pass: false);
+            Require(result.Phase == "Rollback");
+            Require(result.FailureRecorded && result.RestorationRequired);
+            Require(result.EndpointSelectorAssetPresent);
+            RecoveryMutationSnapshot package = result.Mutations.Single(static mutation =>
+                mutation.ForwardId == "install-driver-package");
+            Require(package.Active && package.SelectorPresent);
+        }
+
+        (string Label,
+            Func<InstalledDriverPackageReadbackV2, InstalledDriverPackageReadbackV2> Mutate,
+            Reason Reason)[]
+            unsafeFailureReadbacks =
+        [
+            ("provider-padding", value => value with { Provider = " Other Provider" },
+                Reason.TransitionRejected),
+            ("provider-control", value => value with { Provider = "Other\nProvider" },
+                Reason.TransitionRejected),
+            ("original-path", value => value with { OriginalInf = "folder\\other.inf" },
+                Reason.TransitionRejected),
+            ("published", value => value with { PublishedInf = "oem42.inf.bak" },
+                Reason.InvalidRequest),
+            ("installed-hash", value => value with { InstalledInfSha256 = "not-a-hash" },
+                Reason.TransitionRejected),
+        ];
+        foreach ((string label,
+                  Func<InstalledDriverPackageReadbackV2, InstalledDriverPackageReadbackV2>
+                      mutate,
+                  Reason reason) in unsafeFailureReadbacks)
+        {
+            using InstalledPackageTestScope unsafeFailure =
+                CreateInstalledPackageTestScope($"unsafe-failed-{label}");
+            ExpectReason(
+                () => unsafeFailure.Facade.RecordInstalledDriverPackage(
+                    unsafeFailure.Lease,
+                    mutate(unsafeFailure.ValidReadback),
+                    Hash($"installed-package-unsafe-failed-{label}"),
+                    pass: false),
+                reason);
+            unsafeFailure.ReleaseLease();
+            RecoverySnapshot unchanged = unsafeFailure.Facade.ReadRecoverySnapshot();
+            Require(unchanged.Phase == "PackageCompleted");
+            Require(!unchanged.EndpointSelectorAssetPresent);
+            Require(!unchanged.Mutations.Single(static mutation =>
+                mutation.ForwardId == "install-driver-package").SelectorPresent);
+        }
+
+        using (InstalledPackageTestScope authorityOwner =
+               CreateInstalledPackageTestScope("authority-owner"))
+        using (TempStoreScope otherStore = new())
+        {
+            _ = otherStore.Store.Initialize(TestManifestInput());
+            ReceiptOperatorFacade otherFacade =
+                ReceiptOperatorFacade.CreateForSelfTest(otherStore.Store);
+            ExpectReason(
+                () => otherFacade.RecordInstalledDriverPackage(
+                    authorityOwner.Lease,
+                    authorityOwner.ValidReadback,
+                    Hash("installed-package-cross-authority"),
+                    pass: true),
+                Reason.InvalidRequest);
+            authorityOwner.ReleaseLease();
+            Require(authorityOwner.Facade.ReadRecoverySnapshot().Phase ==
+                "PackageCompleted");
+        }
+    }
+
+    private static InstalledPackageTestScope CreateInstalledPackageTestScope(string suffix)
+    {
+        byte[] pinnedInf = Encoding.UTF8.GetBytes("signed-inf");
+        byte[] pinnedSys = Encoding.UTF8.GetBytes("unsigned-sys");
+        byte[] pinnedCat = Encoding.UTF8.GetBytes("unsigned-cat");
+        byte[] signedSys = Encoding.UTF8.GetBytes("signed-sys");
+        byte[] signedCat = Encoding.UTF8.GetBytes("signed-cat");
+        TempStoreScope? scope = null;
+        try
+        {
+            scope = new TempStoreScope();
+            StoreOutcome initialized = scope.Store.Initialize(TestManifestInput(
+                packageSha256: PackageHashes(pinnedInf, pinnedSys, pinnedCat)));
+            StoredManifest manifest = initialized.State.Manifest;
+            string manifestSha256 = initialized.State.ManifestSha256;
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+
+            _ = facade.Append(
+                "mutation-started",
+                MutationStartedPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    $"installed-{suffix}-certificate-start"));
+            _ = facade.Append(
+                "mutation-complete",
+                MutationCompletedPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    $"installed-{suffix}-certificate-complete",
+                    pass: true,
+                    manifest,
+                    manifestSha256));
+            _ = facade.Append(
+                "mutation-started",
+                MutationStartedPayload(
+                    "create-signed-assets",
+                    "remove-signed-assets",
+                    $"installed-{suffix}-assets-start"));
+
+            using (ProtectedPackageWorkspaceLease workspace =
+                   facade.CreateProtectedPackageWorkspace(pinnedInf, pinnedSys, pinnedCat))
+            {
+                File.WriteAllBytes(workspace.SysPath, signedSys);
+                File.WriteAllBytes(workspace.CatPath, signedCat);
+                using ProtectedSignedPackageLease committed = facade.CommitSignedPackage(
+                    workspace,
+                    Hash($"installed-{suffix}-assets-complete"));
+            }
+
+            _ = facade.Append("signed-assets", SignedAssetsPayload(manifest));
+            _ = facade.Append(
+                "security-readback",
+                SecurityPayload("pre-security", manifest: manifest));
+            AppendForwardMutation(
+                facade,
+                manifest,
+                manifestSha256,
+                "suspend-bitlocker",
+                "resume-bitlocker",
+                suffix);
+            _ = facade.Append(
+                "security-readback",
+                SecurityPayload("bitlocker-suspended", manifest: manifest));
+            AppendForwardMutation(
+                facade,
+                manifest,
+                manifestSha256,
+                "disable-secure-boot",
+                "enable-secure-boot",
+                suffix);
+            _ = facade.Append(
+                "security-readback",
+                SecurityPayload("secure-boot-off", manifest: manifest));
+            AppendForwardMutation(
+                facade,
+                manifest,
+                manifestSha256,
+                "enable-testsigning",
+                "restore-testsigning",
+                suffix);
+            _ = facade.Append(
+                "security-readback",
+                SecurityPayload("testsigning-on", manifest: manifest));
+            _ = facade.Append("install-window-start", InstallWindowStartPayload(manifest));
+            AppendForwardMutation(
+                facade,
+                manifest,
+                manifestSha256,
+                "create-root-device",
+                "remove-root-device",
+                suffix);
+            _ = facade.Append(
+                "mutation-started",
+                MutationStartedPayload(
+                    "install-driver-package",
+                    "delete-driver-package",
+                    $"installed-{suffix}-package-start"));
+            Require(facade.ReadRecoverySnapshot().Phase == "PackageCompleted");
+
+            ProtectedSignedPackageLease lease = facade.AcquireSignedPackage();
+            InstalledPackageTestScope result = new(
+                scope,
+                facade,
+                manifest,
+                manifestSha256,
+                lease,
+                new InstalledDriverPackageReadbackV2(
+                    ExpectedDeviceInstanceId(manifest.RunId),
+                    "oem42.inf",
+                    "Fukamin Lab",
+                    "VirtualAudioCable.inf",
+                    Hash("installed-inf")));
+            scope = null;
+            return result;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinnedInf);
+            CryptographicOperations.ZeroMemory(pinnedSys);
+            CryptographicOperations.ZeroMemory(pinnedCat);
+            CryptographicOperations.ZeroMemory(signedSys);
+            CryptographicOperations.ZeroMemory(signedCat);
+            scope?.Dispose();
+        }
+    }
+
+    private static void AppendForwardMutation(
+        ReceiptOperatorFacade facade,
+        StoredManifest manifest,
+        string manifestSha256,
+        string forward,
+        string inverse,
+        string suffix)
+    {
+        _ = facade.Append(
+            "mutation-started",
+            MutationStartedPayload(forward, inverse, $"installed-{suffix}-{forward}-start"));
+        _ = facade.Append(
+            "mutation-complete",
+            MutationCompletedPayload(
+                forward,
+                inverse,
+                $"installed-{suffix}-{forward}-complete",
+                pass: true,
+                manifest,
+                manifestSha256));
+    }
+
+    private sealed class InstalledPackageTestScope : IDisposable
+    {
+        private readonly TempStoreScope _scope;
+        private ProtectedSignedPackageLease? _lease;
+
+        internal InstalledPackageTestScope(
+            TempStoreScope scope,
+            ReceiptOperatorFacade facade,
+            StoredManifest manifest,
+            string manifestSha256,
+            ProtectedSignedPackageLease lease,
+            InstalledDriverPackageReadbackV2 validReadback)
+        {
+            _scope = scope;
+            Facade = facade;
+            Manifest = manifest;
+            ManifestSha256 = manifestSha256;
+            _lease = lease;
+            ValidReadback = validReadback;
+        }
+
+        internal ReceiptOperatorFacade Facade { get; }
+
+        internal StoredManifest Manifest { get; }
+
+        internal string ManifestSha256 { get; }
+
+        internal InstalledDriverPackageReadbackV2 ValidReadback { get; }
+
+        internal ProtectedSignedPackageLease Lease => _lease ??
+            throw new ObjectDisposedException(nameof(InstalledPackageTestScope));
+
+        internal void ReleaseLease()
+        {
+            _lease?.Dispose();
+            _lease = null;
+        }
+
+        internal void ReacquireLease()
+        {
+            if (_lease is not null)
+            {
+                throw new InvalidOperationException();
+            }
+            _lease = Facade.AcquireSignedPackage();
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                ReleaseLease();
+            }
+            finally
+            {
+                _scope.Dispose();
+            }
+        }
+    }
+
+    private static (StoredManifest Manifest, string ManifestSha256, ReceiptOperatorFacade Facade)
+        InitializePackageSigningScope(
+            TempStoreScope scope,
+            ReadOnlySpan<byte> inf,
+            ReadOnlySpan<byte> sys,
+            ReadOnlySpan<byte> cat,
+            string evidenceSuffix)
+    {
+        StoreOutcome initialized = scope.Store.Initialize(
+            TestManifestInput(packageSha256: PackageHashes(inf, sys, cat)));
+        StoredManifest manifest = initialized.State.Manifest;
+        string manifestSha256 = initialized.State.ManifestSha256;
+        scope.Store.Append(new AppendRequest(
+            TestRunId,
+            "mutation-started",
+            MutationStartedPayload(
+                "create-test-certificate",
+                "remove-test-certificate",
+                $"commit-crash-certificate-start-{evidenceSuffix}")));
+        scope.Store.Append(new AppendRequest(
+            TestRunId,
+            "mutation-complete",
+            MutationCompletedPayload(
+                "create-test-certificate",
+                "remove-test-certificate",
+                $"commit-crash-certificate-complete-{evidenceSuffix}",
+                pass: true,
+                manifest,
+                manifestSha256)));
+        scope.Store.Append(new AppendRequest(
+            TestRunId,
+            "mutation-started",
+            MutationStartedPayload(
+                "create-signed-assets",
+                "remove-signed-assets",
+                $"commit-crash-package-start-{evidenceSuffix}")));
+        return (manifest, manifestSha256, ReceiptOperatorFacade.CreateForSelfTest(scope.Store));
+    }
+
+    private static void TestPartialRealizationFacadeAndRollbackCustody()
+    {
+        (bool Key, bool My, bool Root, bool Trusted)[] certificateBoundaries =
+        [
+            (false, false, false, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (true, true, true, false),
+            (true, true, true, true),
+        ];
+        foreach ((bool key, bool my, bool root, bool trusted) in certificateBoundaries)
+        {
+            using TempStoreScope scope = new();
+            StoreOutcome initialized = scope.Store.Initialize(TestManifestInput());
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+            _ = facade.Append(
+                "mutation-started",
+                MutationStartedPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    "partial-certificate-start"));
+            string? thumbprint = my ? new string('A', 40) : null;
+            string? publicDer = my ? Hash("certificate-public") : null;
+            PartialCertificateRealizationV2 realization = new(
+                key,
+                my,
+                root,
+                trusted,
+                thumbprint,
+                publicDer);
+            RecoverySnapshot failed = facade.RecordPartialCertificateMutationFailure(
+                realization,
+                Hash("partial-certificate-failure"));
+            Require(failed.FailureRecorded && failed.RestorationRequired);
+            Require(realization.ToString() == nameof(PartialCertificateRealizationV2));
+            Require(!realization.ToString().Contains("WVAC_Test_Key_", StringComparison.Ordinal));
+
+            ExactRollbackSelector selectorOwner = facade.ReadExactRollbackSelector(
+                "create-test-certificate");
+            JsonElement selector = selectorOwner.CloneJsonElement();
+            JsonElement data = selector.GetProperty("selectorData");
+            string expectedKeyName = ExpectedCertificateKeyContainerName(
+                initialized.State.Manifest.RunId);
+            Require(data.GetProperty("realization").GetString() == "partial");
+            Require(data.GetProperty("keyContainerName").GetString() == expectedKeyName);
+            Require(data.GetProperty("keyContainerSha256").GetString() == Hash(expectedKeyName));
+            Require(data.GetProperty("keyPresent").GetBoolean() == key);
+            Require(data.GetProperty("myStorePresent").GetBoolean() == my);
+            Require(data.GetProperty("rootStorePresent").GetBoolean() == root);
+            Require(data.GetProperty("trustedPublisherStorePresent").GetBoolean() == trusted);
+            Require(data.GetProperty("cleanupOrder").EnumerateArray()
+                .Select(static item => item.GetString())
+                .SequenceEqual(
+                    new[] { "TrustedPublisher", "Root", "My", "CngKey" },
+                    StringComparer.Ordinal));
+
+            _ = facade.Append(
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    "partial-certificate-rollback-attempt",
+                    initialized.State.Manifest,
+                    initialized.State.ManifestSha256,
+                    selector));
+            Require(facade.ReadRecoverySnapshot().PendingRollbackAttempts.SequenceEqual(
+                ["remove-test-certificate"],
+                StringComparer.Ordinal));
+            _ = facade.Append(
+                "rollback-result",
+                RollbackResultPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    "partial-certificate-rollback-result",
+                    pass: true,
+                    initialized.State.Manifest,
+                    initialized.State.ManifestSha256,
+                    selector));
+            Require(!facade.ReadRecoverySnapshot().ActiveMutationIds.Contains(
+                "create-test-certificate",
+                StringComparer.Ordinal));
+        }
+
+        for (int fileMask = 0; fileMask < 8; fileMask++)
+        {
+            using TempStoreScope scope = new();
+            StoreOutcome initialized = scope.Store.Initialize(TestPackageManifestInput());
+            StoredManifest manifest = initialized.State.Manifest;
+            string manifestSha256 = initialized.State.ManifestSha256;
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "mutation-started",
+                MutationStartedPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    "partial-package-certificate-start")));
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "mutation-complete",
+                MutationCompletedPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    "partial-package-certificate-complete",
+                    pass: true,
+                    manifest,
+                    manifestSha256)));
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "mutation-started",
+                MutationStartedPayload(
+                    "create-signed-assets",
+                    "remove-signed-assets",
+                    "partial-package-start")));
+
+            string?[] expectedHashes = CreatePartialPackageSubsetForSelfTest(scope, fileMask);
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+            PartialSignedPackageRealizationV2 realization =
+                facade.InspectPartialSignedPackageRealization();
+            Require(realization.State == PartialSignedPackageStateV2.Staging);
+            Require(realization.InfSha256 == expectedHashes[0]);
+            Require(realization.SysSha256 == expectedHashes[1]);
+            Require(realization.CatSha256 == expectedHashes[2]);
+
+            string packageDirectory = Path.Combine(scope.RunPath, "assets", "package");
+            if (fileMask == 1)
+            {
+                string unexpected = Path.Combine(packageDirectory, "unexpected.bin");
+                File.WriteAllBytes(unexpected, [1]);
+                ProtectedAcl.ProtectFile(unexpected);
+                ExpectReason(
+                    () => facade.InspectPartialSignedPackageRealization(),
+                    Reason.UnsafeStorage);
+                File.Delete(unexpected);
+            }
+            if (fileMask == 2)
+            {
+                string sysPath = Path.Combine(packageDirectory, "wvac.sys");
+                Func<string, FileAttributes> originalAttributeReader = PathGuard.AttributeReader;
+                try
+                {
+                    PathGuard.AttributeReader = path =>
+                        StringComparer.OrdinalIgnoreCase.Equals(
+                            Path.GetFullPath(path),
+                            Path.GetFullPath(sysPath))
+                            ? FileAttributes.Normal | FileAttributes.ReparsePoint
+                            : File.GetAttributes(path);
+                    ExpectReason(
+                        () => facade.InspectPartialSignedPackageRealization(),
+                        Reason.UnsafeStorage);
+                }
+                finally
+                {
+                    PathGuard.AttributeReader = originalAttributeReader;
+                }
+            }
+            if (fileMask == 4)
+            {
+                string catPath = Path.Combine(packageDirectory, "wvac.cat");
+                using (FileStream oversized = new(
+                           catPath,
+                           FileMode.Open,
+                           FileAccess.Write,
+                           FileShare.None))
+                {
+                    oversized.SetLength((16 * 1024 * 1024) + 1L);
+                    oversized.Flush(flushToDisk: true);
+                }
+                ExpectReason(
+                    () => facade.InspectPartialSignedPackageRealization(),
+                    Reason.UnsafeStorage);
+                File.WriteAllBytes(catPath, []);
+                ProtectedAcl.ProtectFile(catPath);
+            }
+
+            RecoverySnapshot failed = facade.RecordPartialSignedAssetsMutationFailure(
+                Hash($"partial-package-failure-{fileMask}"));
+            Require(failed.FailureRecorded && failed.RestorationRequired);
+            Require(realization.ToString() == nameof(PartialSignedPackageRealizationV2));
+            ExpectReason(() => facade.DeleteSignedPackage(), Reason.TransitionRejected);
+
+            JsonElement selectorData = facade.ReadExactRollbackSelector(
+                    "create-signed-assets")
+                .CloneJsonElement()
+                .GetProperty("selectorData");
+            Require(selectorData.GetProperty("assetState").GetString() ==
+                (fileMask == 0 ? "absent" : "staging"));
+            JsonElement files = selectorData.GetProperty("files");
+            Require(NullableString(files.GetProperty("VirtualAudioCable.inf")) == expectedHashes[0]);
+            Require(NullableString(files.GetProperty("wvac.sys")) == expectedHashes[1]);
+            Require(NullableString(files.GetProperty("wvac.cat")) == expectedHashes[2]);
+
+            AppendRollbackPair(
+                scope.Store,
+                "create-test-certificate",
+                "remove-test-certificate",
+                "partial-package-certificate-rollback",
+                pass: true,
+                manifest,
+                manifestSha256);
+
+            JsonElement selector = facade.ReadExactRollbackSelector(
+                "create-signed-assets").CloneJsonElement();
+            _ = facade.Append(
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    "create-signed-assets",
+                    "remove-signed-assets",
+                    "partial-package-rollback-attempt",
+                    manifest,
+                    manifestSha256,
+                    selector));
+            if (fileMask == 7)
+            {
+                string sysPath = Path.Combine(packageDirectory, "wvac.sys");
+                File.WriteAllBytes(sysPath, Encoding.UTF8.GetBytes("post-selector-drift"));
+                ProtectedAcl.ProtectFile(sysPath);
+                ExpectReason(() => facade.ReadRecoverySnapshot(), Reason.UnsafeStorage);
+            }
+            facade.DeleteSignedPackage();
+            Require(facade.ReadRecoverySnapshot().SignedPackageAssetState == "absent");
+            _ = facade.Append(
+                "rollback-result",
+                RollbackResultPayload(
+                    "create-signed-assets",
+                    "remove-signed-assets",
+                    "partial-package-rollback-result",
+                    pass: true,
+                    manifest,
+                    manifestSha256,
+                    selector));
+            facade.DeleteSignedPackage();
+        }
+    }
+
+    private static string? NullableString(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Null ? null : value.GetString();
+
+    private static string?[] CreatePartialPackageSubsetForSelfTest(
+        TempStoreScope scope,
+        int fileMask)
+    {
+        string directory = Path.Combine(scope.RunPath, "assets", "package");
+        Directory.CreateDirectory(directory);
+        ProtectedAcl.ProtectDirectory(directory);
+        (string Name, byte[] Bytes)[] files =
+        [
+            ("VirtualAudioCable.inf", fileMask == 1 ? [] : Encoding.UTF8.GetBytes("signed-inf")),
+            ("wvac.sys", fileMask == 2 ? [0x53] : Encoding.UTF8.GetBytes("signed-sys")),
+            ("wvac.cat", fileMask == 4 ? [] : Encoding.UTF8.GetBytes("signed-cat")),
+        ];
+        string?[] hashes = new string?[files.Length];
+        try
+        {
+            for (int index = 0; index < files.Length; index++)
+            {
+                if ((fileMask & (1 << index)) == 0)
+                {
+                    continue;
+                }
+                string path = Path.Combine(directory, files[index].Name);
+                File.WriteAllBytes(path, files[index].Bytes);
+                ProtectedAcl.ProtectFile(path);
+                hashes[index] = StrictJson.Sha256Hex(files[index].Bytes);
+            }
+            return hashes;
+        }
+        finally
+        {
+            foreach ((_, byte[] bytes) in files)
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        }
+    }
+
+    private static void CreatePartialPackageDirectoryForSelfTest(
+        TempStoreScope scope,
+        string directoryName,
+        int fileCount)
+    {
+        string directory = Path.Combine(scope.RunPath, "assets", directoryName);
+        Directory.CreateDirectory(directory);
+        ProtectedAcl.ProtectDirectory(directory);
+        (string Name, string Value)[] files =
+        [
+            ("VirtualAudioCable.inf", "signed-inf"),
+            ("wvac.sys", "signed-sys"),
+            ("wvac.cat", "signed-cat"),
+        ];
+        foreach ((string name, string value) in files.Take(fileCount))
+        {
+            string path = Path.Combine(directory, name);
+            File.WriteAllBytes(path, Encoding.UTF8.GetBytes(value));
+            ProtectedAcl.ProtectFile(path);
+        }
+    }
+
+    private static void AssertPackageCustodyBlocksMutation(string path)
+    {
+        bool writeBlocked = false;
+        try
+        {
+            File.WriteAllBytes(path, [0xA5]);
+        }
+        catch (IOException)
+        {
+            writeBlocked = true;
+        }
+        Require(writeBlocked);
+
+        string moved = path + ".moved";
+        bool replaceBlocked = false;
+        try
+        {
+            File.Move(path, moved);
+        }
+        catch (IOException)
+        {
+            replaceBlocked = true;
+        }
+        Require(replaceBlocked && File.Exists(path) && !File.Exists(moved));
+    }
+
+    private static IReadOnlyDictionary<string, string> PackageHashes(
+        ReadOnlySpan<byte> inf,
+        ReadOnlySpan<byte> sys,
+        ReadOnlySpan<byte> cat) => new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["inf"] = StrictJson.Sha256Hex(inf),
+            ["sys"] = StrictJson.Sha256Hex(sys),
+            ["cat"] = StrictJson.Sha256Hex(cat),
+        };
+
+    private static ManifestInput TestPackageManifestInput(string runId = TestRunId)
+    {
+        byte[] inf = Encoding.UTF8.GetBytes("signed-inf");
+        byte[] sys = Encoding.UTF8.GetBytes("signed-sys");
+        byte[] cat = Encoding.UTF8.GetBytes("signed-cat");
+        try
+        {
+            return TestManifestInput(runId, PackageHashes(inf, sys, cat));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(inf);
+            CryptographicOperations.ZeroMemory(sys);
+            CryptographicOperations.ZeroMemory(cat);
+        }
+    }
+
+    private static void TestOperatorFacadeRemainsInternalWithoutCliExpansion()
+    {
+        Assembly assembly = typeof(Program).Assembly;
+        Require(assembly.GetExportedTypes().Length == 0);
+        Require(!typeof(ReceiptOperatorFacade).IsPublic);
+        Require(typeof(PartialCertificateRealizationV2).GetProperties(
+            BindingFlags.Public | BindingFlags.Instance).Length == 0);
+        Require(typeof(PartialSignedPackageRealizationV2).GetProperties(
+            BindingFlags.Public | BindingFlags.Instance).Length == 0);
+        string[] friends = assembly.GetCustomAttributes<InternalsVisibleToAttribute>()
+            .Select(static attribute => attribute.AssemblyName)
+            .ToArray();
+        Require(friends.SequenceEqual(["Wvac.ProofOperator"], StringComparer.Ordinal));
+
+        MethodInfo operationName = typeof(Program).GetMethod(
+            "OperationName",
+            BindingFlags.NonPublic | BindingFlags.Static) ?? throw new InvalidOperationException();
+        foreach (string operation in new[] { "selftest", "root-absent" })
+        {
+            object? result = operationName.Invoke(null, [new[] { operation }]);
+            Require(result is string name && name == operation);
+        }
+
+        foreach (string operation in new[]
+        {
+            "initialize", "append", "verify", "seal", "operator", "asset", "discover",
+            "recovery",
+        })
+        {
+            object? result = operationName.Invoke(null, [new[] { operation }]);
+            Require(result is string name && name == "invalid");
+        }
+
+        foreach (string operation in new[] { "initialize", "append", "verify", "seal" })
+        {
+            object? result = operationName.Invoke(
+                null,
+                [new[] { operation, "--request-stdin" }]);
+            Require(result is string name && name == "invalid");
+        }
+
+        PublicResult activeReadback = new(
+            ContractConstants.PublicCode,
+            "root-absent",
+            Ok: true,
+            ForwardAllowed: true,
+            RestorationRequired: true,
+            "active",
+            "ok",
+            ReceiptStoreMutated: false,
+            SystemMutated: false);
+        string activeJson = Encoding.UTF8.GetString(
+            StrictJson.Canonicalize(StrictJson.ToElement(activeReadback)));
+        Require(!activeJson.Contains(TestRunId, StringComparison.OrdinalIgnoreCase));
+        Require(!activeJson.Contains("ROOT\\", StringComparison.OrdinalIgnoreCase));
+        Require(!activeJson.Contains("oem", StringComparison.OrdinalIgnoreCase));
     }
 
     private static void TestReparseGuardSeam()
@@ -257,16 +2402,14 @@ internal static class SelfTests
                 initialized.State.Manifest,
                 initialized.State.ManifestSha256)));
         scope.Store.Append(new AppendRequest(TestRunId, "abort", AbortPayload("operator-stop")));
-        scope.Store.Append(new AppendRequest(
-            TestRunId,
-            "rollback-action",
-            RollbackPayload(
-                "create-test-certificate",
-                "remove-test-certificate",
-                "certificate-removed",
-                pass: true,
-                initialized.State.Manifest,
-                initialized.State.ManifestSha256)));
+        AppendRollbackPair(
+            scope.Store,
+            "create-test-certificate",
+            "remove-test-certificate",
+            "certificate-removed",
+            pass: true,
+            initialized.State.Manifest,
+            initialized.State.ManifestSha256);
         scope.Store.Append(new AppendRequest(TestRunId, "final-restoration", FinalRestorationPayload(TestStoredManifest())));
         StoreOutcome restored = scope.Store.Verify(TestRunId);
         Require(restored.State.PublicState == "restored" && !restored.State.RestorationRequired);
@@ -541,6 +2684,70 @@ internal static class SelfTests
         }
     }
 
+    private static void TestFailedMutationCompletionAcceptsExactSelectorEveryFamily()
+    {
+        foreach ((string forward, string inverse) in ContractConstants.MutationPairs)
+        {
+            JournalState state = NewState();
+            AdvanceStateToMutationStarted(state, forward);
+            JsonElement completion = FullFailedMutationCompletionPayload(
+                state,
+                forward,
+                inverse);
+            JsonElement selector = completion.GetProperty("selector");
+
+            JsonElement wrongSchemaSelector = ReplaceProperties(
+                selector,
+                ("schema", "WVAC_WRONG_ROLLBACK_SELECTOR_V1"));
+            JsonElement wrongSchemaCompletion = ReplaceProperties(
+                completion,
+                ("selector", wrongSchemaSelector),
+                ("selectorSha256", CanonicalObjectHash(wrongSchemaSelector)));
+            ExpectReason(
+                () => state.Apply("mutation-complete", wrongSchemaCompletion),
+                Reason.TransitionRejected);
+
+            JsonElement wrongFamilySelector = ReplaceProperties(
+                selector,
+                ("selectorType", "wrong-family"));
+            JsonElement wrongFamilyCompletion = ReplaceProperties(
+                completion,
+                ("selector", wrongFamilySelector),
+                ("selectorSha256", CanonicalObjectHash(wrongFamilySelector)));
+            ExpectReason(
+                () => state.Apply("mutation-complete", wrongFamilyCompletion),
+                Reason.TransitionRejected);
+
+            state.Apply("mutation-complete", completion);
+            Require(state.Phase == ForwardPhase.Rollback);
+            Require(state.FailureRecorded);
+            Require(!state.ForwardAllowed);
+            Require(state.RestorationRequired);
+            Require(state.ActiveMutationIds.Contains(forward, StringComparer.Ordinal));
+            Require(state.PendingRollbackInverseOrder.Contains(inverse, StringComparer.Ordinal));
+            Require(CanonicalObjectHash(state.ReadExactActiveRollbackSelector(forward)) ==
+                CanonicalObjectHash(selector));
+            Require(!state.ReadMutationSelectorFacts(forward).PartialRealization);
+        }
+
+        foreach ((string forward, string inverse) in ContractConstants.MutationPairs.Where(
+                     static pair => pair.Forward is
+                         "create-test-certificate" or "create-signed-assets"))
+        {
+            JournalState partial = NewState();
+            AdvanceStateToMutationStarted(partial, forward);
+            partial.Apply(
+                "mutation-complete",
+                MutationCompletedPayload(
+                    forward,
+                    inverse,
+                    $"{forward}-partial-failure",
+                    pass: false));
+            Require(partial.Phase == ForwardPhase.Rollback);
+            Require(partial.ReadMutationSelectorFacts(forward).PartialRealization);
+        }
+    }
+
     private static void TestTerminalMutationCompleteIntentRecoversEverySelector()
     {
         foreach ((string forward, string inverse) in ContractConstants.MutationPairs)
@@ -584,7 +2791,12 @@ internal static class SelfTests
             scope.Store.Append(new AppendRequest(
                 TestRunId,
                 "final-restoration",
-                FinalRestorationPayload(manifest)));
+                FinalRestorationPayload(
+                    manifest,
+                    active.Contains("suspend-bitlocker") &&
+                    !active.Contains("disable-secure-boot")
+                        ? "2026-08-22T00:00:00Z"
+                        : null)));
             JournalState restored = scope.Store.Verify(TestRunId).State;
             Require(restored.PublicState == "restored" && !restored.RestorationRequired);
         }
@@ -712,12 +2924,11 @@ internal static class SelfTests
             ExpectReason(
                 () => invalidSelector.Store.Append(new AppendRequest(
                     TestRunId,
-                    "rollback-action",
-                    RollbackPayload(
+                    "rollback-attempt",
+                    RollbackAttemptPayload(
                         "create-test-certificate",
                         "remove-test-certificate",
                         "must-not-use-invalid-selector",
-                        pass: true,
                         manifest,
                         initialized.State.ManifestSha256))),
                 Reason.TransitionRejected);
@@ -794,16 +3005,14 @@ internal static class SelfTests
                     completion)));
             JournalState aborted = failedCompletion.Store.Verify(TestRunId).State;
             Require(aborted.Aborted && aborted.FailureRecorded && aborted.RestorationRequired);
-            failedCompletion.Store.Append(new AppendRequest(
-                TestRunId,
-                "rollback-action",
-                RollbackPayload(
-                    "create-test-certificate",
-                    "remove-test-certificate",
-                    "failed-completion-exact-rollback",
-                    pass: true,
-                    manifest,
-                    initialized.State.ManifestSha256)));
+            AppendRollbackPair(
+                failedCompletion.Store,
+                "create-test-certificate",
+                "remove-test-certificate",
+                "failed-completion-exact-rollback",
+                pass: true,
+                manifest,
+                initialized.State.ManifestSha256);
         }
 
         using (TempStoreScope commitRename = new())
@@ -841,16 +3050,14 @@ internal static class SelfTests
                 TestRunId,
                 "abort",
                 AbortPayload("external-failure")));
-            commitRename.Store.Append(new AppendRequest(
-                TestRunId,
-                "rollback-action",
-                RollbackPayload(
-                    "create-test-certificate",
-                    "remove-test-certificate",
-                    "full-intent-commit-rename-rollback",
-                    pass: true,
-                    manifest,
-                    initialized.State.ManifestSha256)));
+            AppendRollbackPair(
+                commitRename.Store,
+                "create-test-certificate",
+                "remove-test-certificate",
+                "full-intent-commit-rename-rollback",
+                pass: true,
+                manifest,
+                initialized.State.ManifestSha256);
         }
     }
 
@@ -1488,22 +3695,23 @@ internal static class SelfTests
         }
 
         ApplyAllRollbacks(complete);
-        JsonElement badRestoration = StrictJson.ToElement(new Dictionary<string, object?>
-        {
-            ["baselineFirstSha256"] = complete.Manifest.BaselineSha256,
-            ["baselineSecondSha256"] = Hash("drifted-baseline"),
-            ["residueFirstSha256"] = complete.Manifest.InitialResidueSha256,
-            ["residueSecondSha256"] = complete.Manifest.InitialResidueSha256,
-            ["defaultAndInventoryMatch"] = true,
-            ["securityMatch"] = true,
-            ["residueClean"] = true,
-            ["canonicalPackageBindingSha256"] = BindingDigests.Package(complete.Manifest),
-            ["sourceClean"] = true,
-            ["ordinaryAudioSmokeSha256"] = Hash("ordinary-audio-smoke"),
-            ["ordinaryAudioSmokePass"] = true,
-            ["pass"] = true,
-        });
+        JsonElement badRestoration = ReplaceProperties(
+            FinalRestorationPayload(complete.Manifest),
+            ("audioSnapshotSecondExitCode", 7));
         ExpectReason(() => complete.Apply("final-restoration", badRestoration), Reason.TransitionRejected);
+        JsonElement validRestoration = FinalRestorationPayload(complete.Manifest);
+        JsonElement ordinary = validRestoration.GetProperty("ordinaryAudioSmokeEvidence");
+        JsonElement smoke = ordinary.GetProperty("smokePublic");
+        JsonElement startedSmoke = ReplaceProperties(smoke, ("render_started", true));
+        JsonElement invalidOrdinary = ReplaceProperties(
+            ordinary, ("smokePublic", startedSmoke));
+        JsonElement badSmoke = ReplaceProperties(
+            validRestoration,
+            ("ordinaryAudioSmokeEvidence", invalidOrdinary),
+            ("ordinaryAudioSmokeEvidenceSha256", CanonicalObjectHash(invalidOrdinary)));
+        ExpectReason(
+            () => complete.Apply("final-restoration", badSmoke),
+            Reason.TransitionRejected);
         complete.Apply("final-restoration", FinalRestorationPayload(complete.Manifest));
 
         JsonElement badIndex = ReceiptIndexPayload(
@@ -1537,38 +3745,20 @@ internal static class SelfTests
         JournalState state = NewState();
         AdvanceToTrials(state);
         state.Apply("abort", AbortPayload("external-failure"));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload("create-root-device", "remove-root-device", "device-unresolved", pass: false));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload("install-driver-package", "delete-driver-package", "package-removed", pass: true));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload("create-test-certificate", "remove-test-certificate", "certificate-removed", pass: true));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload("create-signed-assets", "remove-signed-assets", "assets-removed", pass: true));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload("enable-testsigning", "restore-testsigning", "testsigning-restored", pass: true));
-        state.Apply("security-readback", SecurityPayload("testsigning-restored", pass: false));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload("disable-secure-boot", "enable-secure-boot", "secure-boot-restored", pass: true));
-        state.Apply("security-readback", SecurityPayload("secure-boot-on"));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload("suspend-bitlocker", "resume-bitlocker", "bitlocker-restored", pass: true));
+        ApplyRollbackPair(state, "create-root-device", "remove-root-device", "device-unresolved", pass: false);
+        ApplyRollbackPair(state, "install-driver-package", "delete-driver-package", "package-removed", pass: true);
+        ApplyRollbackPair(state, "create-test-certificate", "remove-test-certificate", "certificate-removed", pass: true);
+        ApplyRollbackPair(state, "create-signed-assets", "remove-signed-assets", "assets-removed", pass: true);
+        ApplyGroupedSecurityRollback(state, testSigningReadbackPass: false);
+        ApplyRollbackPair(state, "suspend-bitlocker", "resume-bitlocker", "bitlocker-restored", pass: true);
         state.Apply("security-readback", SecurityPayload("bitlocker-on"));
         ExpectReason(
             () => state.Apply(
-                "rollback-action",
-                RollbackPayload(
+                "rollback-attempt",
+                RollbackAttemptPayload(
                     "create-root-device",
                     "remove-root-device",
-                    "device-retry-removed",
-                    pass: true)),
+                    "device-retry-removed")),
             Reason.TransitionRejected);
         Require(!state.ForwardAllowed && state.RestorationRequired);
         ExpectReason(
@@ -1589,6 +3779,7 @@ internal static class SelfTests
         state.Apply("security-readback", SecurityPayload("secure-boot-off"));
         ApplyMutationPair(state, "enable-testsigning", "restore-testsigning");
         state.Apply("security-readback", SecurityPayload("testsigning-on"));
+        state.Apply("install-window-start", InstallWindowStartPayload(state.Manifest));
         state.Apply(
             "mutation-started",
             MutationStartedPayload("create-root-device", "remove-root-device", "root-started"));
@@ -1606,49 +3797,301 @@ internal static class SelfTests
             () => state.Apply("rollback-unavailable", unavailable),
             Reason.TransitionRejected);
 
-        state.Apply(
-            "rollback-action",
-            RollbackPayload(
-                "create-test-certificate",
-                "remove-test-certificate",
-                "certificate-removed",
-                pass: true));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload(
-                "create-signed-assets",
-                "remove-signed-assets",
-                "assets-removed",
-                pass: true));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload(
-                "enable-testsigning",
-                "restore-testsigning",
-                "testsigning-restored",
-                pass: true));
-        state.Apply("security-readback", SecurityPayload("testsigning-restored"));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload(
-                "disable-secure-boot",
-                "enable-secure-boot",
-                "secure-boot-restored",
-                pass: true));
-        state.Apply("security-readback", SecurityPayload("secure-boot-on"));
-        state.Apply(
-            "rollback-action",
-            RollbackPayload(
-                "suspend-bitlocker",
-                "resume-bitlocker",
-                "bitlocker-restored",
-                pass: true));
+        ApplyRollbackPair(state, "create-test-certificate", "remove-test-certificate", "certificate-removed", pass: true);
+        ApplyRollbackPair(state, "create-signed-assets", "remove-signed-assets", "assets-removed", pass: true);
+        ApplyGroupedSecurityRollback(state);
+        ApplyRollbackPair(state, "suspend-bitlocker", "resume-bitlocker", "bitlocker-restored", pass: true);
         state.Apply("security-readback", SecurityPayload("bitlocker-on"));
         Require(state.RestorationRequired && !state.ForwardAllowed);
         ExpectReason(
             () => state.Apply("final-restoration", FinalRestorationPayload(state.Manifest)),
             Reason.TransitionRejected);
         ExpectReason(() => state.CreateSealPayload(), Reason.TransitionRejected);
+    }
+
+    private static void TestInstallWindowOrderingAndRawEvidence()
+    {
+        JournalState state = NewState();
+        ApplyMutationPair(state, "create-test-certificate", "remove-test-certificate");
+        ApplyMutationPair(state, "create-signed-assets", "remove-signed-assets");
+        state.Apply("signed-assets", SignedAssetsPayload(state.Manifest));
+        state.Apply("security-readback", SecurityPayload("pre-security"));
+        ApplyMutationPair(state, "suspend-bitlocker", "resume-bitlocker");
+        state.Apply("security-readback", SecurityPayload("bitlocker-suspended"));
+        ApplyMutationPair(state, "disable-secure-boot", "enable-secure-boot");
+        state.Apply("security-readback", SecurityPayload("secure-boot-off"));
+        ApplyMutationPair(state, "enable-testsigning", "restore-testsigning");
+        state.Apply("security-readback", SecurityPayload("testsigning-on"));
+
+        ExpectReason(
+            () => state.Apply(
+                "mutation-started",
+                MutationStartedPayload(
+                    "create-root-device", "remove-root-device", "bypass-install-start")),
+            Reason.TransitionRejected);
+        JsonElement badStart = InstallWindowStartPayload(state.Manifest);
+        JsonElement badReady = ReplaceProperties(
+            badStart.GetProperty("readyPublic"), ("status", "NOT_READY"));
+        ExpectReason(
+            () => state.Apply(
+                "install-window-start",
+                ReplaceProperties(badStart, ("readyPublic", badReady))),
+            Reason.TransitionRejected);
+
+        state.Apply("install-window-start", InstallWindowStartPayload(state.Manifest));
+        ApplyMutationPair(state, "create-root-device", "remove-root-device");
+        ApplyMutationPair(state, "install-driver-package", "delete-driver-package");
+        state.Apply("install-selector", InstallSelectorPayload(state.Manifest));
+        state.Apply("post-install-probe", ProbePayload(1, state));
+        state.Apply("post-install-probe", ProbePayload(2, state));
+        ExpectReason(
+            () => state.Apply(
+                "observer-ready",
+                ObserverReadyPayload(
+                    TrialMatrix.All[0], state.CommonProofBindingSha256, pass: true)),
+            Reason.TransitionRejected);
+
+        JsonElement complete = InstallWindowCompletePayload(state.Manifest);
+        JsonElement driftedDiagnostic = ReplaceProperties(
+            complete.GetProperty("diagnosticProbeSecond"),
+            ("status", "diagnostic_endpoint_contract_failure"));
+        ExpectReason(
+            () => state.Apply(
+                "install-window-complete",
+                ReplaceProperties(
+                    complete, ("diagnosticProbeSecond", driftedDiagnostic))),
+            Reason.TransitionRejected);
+        state.Apply("install-window-complete", complete);
+        Require(state.InstallWindowStarted && state.InstallWindowCompleted);
+    }
+
+    private static void TestPendingRollbackAttemptCrashReconciliation()
+    {
+        JournalState state = NewState();
+        AdvanceToTrials(state);
+        state.Apply("abort", AbortPayload("external-failure"));
+        ApplyRollbackPair(state, "create-root-device", "remove-root-device", "device", true);
+        ApplyRollbackPair(state, "install-driver-package", "delete-driver-package", "package", true);
+        ApplyRollbackPair(state, "create-test-certificate", "remove-test-certificate", "certificate", true);
+        ApplyRollbackPair(state, "create-signed-assets", "remove-signed-assets", "assets", true);
+
+        JsonElement testsigningAttempt = RollbackAttemptPayload(
+            "enable-testsigning", "restore-testsigning", "group-testsigning-attempt");
+        state.Apply("rollback-attempt", testsigningAttempt);
+        state.Apply(
+            "rollback-attempt",
+            RollbackAttemptPayload(
+                "disable-secure-boot", "enable-secure-boot", "group-secureboot-attempt"));
+        RecoverySnapshot pending = state.ToRecoverySnapshot();
+        Require(pending.PendingRollbackAttempts.SequenceEqual(
+            new[] { "restore-testsigning", "enable-secure-boot" }, StringComparer.Ordinal));
+        ExpectReason(
+            () => state.Apply("rollback-attempt", testsigningAttempt),
+            Reason.TransitionRejected);
+
+        // This is the replay path after an external action/reboot completed but no
+        // rollback-result was durable. Read-only semantic reconciliation consumes
+        // each pending attempt; neither inverse can be retried.
+        state.Apply("security-readback", SecurityPayload("testsigning-restored"));
+        Require(state.PendingRollbackAttempts.SequenceEqual(
+            new[] { "enable-secure-boot" }, StringComparer.Ordinal));
+        state.Apply("security-readback", SecurityPayload("secure-boot-on"));
+        Require(state.PendingRollbackAttempts.Count == 0);
+
+        JsonElement physicalResult = RollbackResultPayload(
+            "disable-secure-boot", "enable-secure-boot", "physical-null-exit", true);
+        Require(physicalResult.GetProperty("actionExitCode").ValueKind == JsonValueKind.Null);
+        Require(physicalResult.GetProperty("rebootRequired").GetBoolean());
+        Require(physicalResult.GetProperty("outcome").GetString() == "reboot-pending");
+
+        ApplyRollbackPair(state, "suspend-bitlocker", "resume-bitlocker", "bitlocker", true);
+        state.Apply("security-readback", SecurityPayload("bitlocker-on"));
+        state.Apply("final-restoration", FinalRestorationPayload(state.Manifest));
+        Require(state.FinalRestorationRecorded && !state.RestorationRequired);
+    }
+
+    private static void TestPrivacySafeFinalEvidenceAndSealedCleanupCrashRecovery()
+    {
+        using TempStoreScope scope = new();
+        ReceiptOperatorFacade facade = CreateSuccessfulSealedStore(scope);
+        PrivacySafeFinalEvidence before = facade.ReadPrivacySafeFinalEvidence();
+        Require(before.Schema == PrivacySafeFinalEvidence.EvidenceSchema);
+        Require(before.ProofComplete && before.RestorationVerified &&
+            before.ReceiptIndexVerified && before.Sealed && before.SealPassed);
+        Require(before.TrialCount == TrialMatrix.All.Count);
+        Require(before.RecordCount == ContractConstants.MaximumSuccessfulLifecycleRecords);
+        Require(before.JournalHeadSha256 == before.SealRecordSha256);
+        Require(ContractPatterns.IsSha256(before.FinalEvidenceSha256));
+        string publicJson = Encoding.UTF8.GetString(
+            StrictJson.Canonicalize(before.CloneJsonElement()));
+        Require(!publicJson.Contains(TestRunId, StringComparison.OrdinalIgnoreCase));
+        Require(!publicJson.Contains("ROOT\\", StringComparison.OrdinalIgnoreCase));
+        Require(!publicJson.Contains("oem", StringComparison.OrdinalIgnoreCase));
+        Require(before.ToString() == nameof(PrivacySafeFinalEvidence));
+
+        scope.Store.CleanupCrashPoint = SealedCleanupCrashPoint.AfterIntent;
+        ExpectReason(() => facade.CleanupSealedRun(), Reason.StorageFailure);
+        Require(File.Exists(Path.Combine(scope.RootPath, "cleanup-intent.v2.json")));
+        ExpectReason(() => facade.ReadRecoverySnapshot(), Reason.UnsafeStorage);
+
+        string marker = scope.RootPath + ".final-evidence.v2.json";
+        scope.Store.CleanupCrashPoint = SealedCleanupCrashPoint.AfterFinalEvidenceMarker;
+        ExpectReason(() => facade.CleanupSealedRun(), Reason.StorageFailure);
+        Require(File.Exists(marker));
+        ProtectedAcl.VerifyFile(marker);
+
+        string tombstone = scope.RootPath + ".cleanup-v2";
+        scope.Store.CleanupCrashPoint = SealedCleanupCrashPoint.AfterRootTombstoneRename;
+        ExpectReason(() => facade.CleanupSealedRun(), Reason.StorageFailure);
+        Require(!Directory.Exists(scope.RootPath) && Directory.Exists(tombstone));
+
+        scope.Store.CleanupCrashPoint = SealedCleanupCrashPoint.AfterJournalDeletion;
+        ExpectReason(() => facade.CleanupSealedRun(), Reason.StorageFailure);
+        Require(Directory.Exists(tombstone));
+        Require(!Directory.Exists(Path.Combine(tombstone, TestRunId)));
+        Require(File.Exists(Path.Combine(tombstone, "cleanup-intent.v2.json")));
+
+        PrivacySafeFinalEvidence after = facade.CleanupSealedRun();
+        Require(after == before);
+        Require(facade.ReadPrivacySafeFinalEvidence() == before);
+        Require(!Directory.Exists(scope.RootPath) && !File.Exists(scope.RootPath));
+        Require(!Directory.Exists(tombstone) && !File.Exists(tombstone));
+        Require(File.Exists(marker));
+        byte[] markerBytes = File.ReadAllBytes(marker);
+        try
+        {
+            string markerJson = Encoding.UTF8.GetString(markerBytes);
+            Require(!markerJson.Contains(TestRunId, StringComparison.OrdinalIgnoreCase));
+            Require(facade.CleanupSealedRun() == before);
+            ExpectReason(
+                () => scope.Store.Initialize(TestManifestInput()),
+                Reason.RunAlreadyExists);
+
+            markerBytes[^1] ^= 1;
+            File.WriteAllBytes(marker, markerBytes);
+            ProtectedAcl.ProtectFile(marker);
+            ExpectAnyReason(
+                () => facade.CleanupSealedRun(),
+                Reason.InvalidRequest,
+                Reason.JournalInvalid);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(markerBytes);
+        }
+    }
+
+    private static ReceiptOperatorFacade CreateSuccessfulSealedStore(TempStoreScope scope)
+    {
+        byte[] privacyKey = Enumerable.Range(64, 32).Select(static value => (byte)value).ToArray();
+        StoreOutcome initialized;
+        try
+        {
+            initialized = scope.Store.InitializeWithDigestKey(TestManifestInput(), privacyKey);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privacyKey);
+        }
+
+        JournalState state = initialized.State;
+        StoredManifest manifest = state.Manifest;
+        string manifestSha256 = state.ManifestSha256;
+        ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+        void Append(string kind, JsonElement payload)
+        {
+            state = scope.Store.Append(new AppendRequest(TestRunId, kind, payload)).State;
+        }
+        void AppendMutation(string forward, string inverse)
+        {
+            Append(
+                "mutation-started",
+                MutationStartedPayload(forward, inverse, $"cleanup-{forward}-started"));
+            Append(
+                "mutation-complete",
+                MutationCompletedPayload(
+                    forward,
+                    inverse,
+                    $"cleanup-{forward}-complete",
+                    true,
+                    manifest,
+                    manifestSha256));
+        }
+
+        AppendMutation("create-test-certificate", "remove-test-certificate");
+        AppendMutation("create-signed-assets", "remove-signed-assets");
+        CreatePartialPackageDirectoryForSelfTest(scope, "package", fileCount: 3);
+        Append("signed-assets", SignedAssetsPayload(manifest));
+        Append("security-readback", SecurityPayload("pre-security"));
+        AppendMutation("suspend-bitlocker", "resume-bitlocker");
+        Append("security-readback", SecurityPayload("bitlocker-suspended"));
+        AppendMutation("disable-secure-boot", "enable-secure-boot");
+        Append("security-readback", SecurityPayload("secure-boot-off"));
+        AppendMutation("enable-testsigning", "restore-testsigning");
+        Append("security-readback", SecurityPayload("testsigning-on"));
+        Append("install-window-start", InstallWindowStartPayload(manifest));
+        AppendMutation("create-root-device", "remove-root-device");
+        AppendMutation("install-driver-package", "delete-driver-package");
+        facade.CreateEndpointSelector(ExpectedDeviceInstanceId(TestRunId), "oem42.inf");
+        Append("install-selector", InstallSelectorPayload(manifest));
+        Append("post-install-probe", ProbePayload(1, state));
+        Append("post-install-probe", ProbePayload(2, state));
+        Append("install-window-complete", InstallWindowCompletePayload(manifest));
+
+        List<string> verifyHashes = [];
+        List<string> observerHashes = [];
+        foreach (TrialDefinition trial in TrialMatrix.All)
+        {
+            string binding = state.CommonProofBindingSha256;
+            JsonElement verifyReceipt = VerifyReceiptObject(
+                trial, binding, Hash("attestation"), pass: true, manifest, manifestSha256);
+            JsonElement observerReceipt = ObserverReceiptObject(
+                trial, binding, ObserverRunSetId(trial.Order), pass: true, manifest, manifestSha256);
+            Append(
+                "observer-ready",
+                ObserverReadyPayload(
+                    trial,
+                    binding,
+                    pass: true,
+                    manifest: manifest,
+                    manifestSha256: manifestSha256));
+            Append(
+                "verify-complete",
+                VerifyPayload(
+                    trial,
+                    binding,
+                    Hash("attestation"),
+                    $"cleanup-verify-{trial.Order}",
+                    true,
+                    manifest,
+                    manifestSha256));
+            Append(
+                "observer-complete",
+                ObserverCompletePayload(
+                    trial,
+                    binding,
+                    $"cleanup-observer-{trial.Order}",
+                    true,
+                    manifest,
+                    manifestSha256));
+            verifyHashes.Add(CanonicalObjectHash(verifyReceipt));
+            observerHashes.Add(CanonicalObjectHash(observerReceipt));
+        }
+
+        HashSet<string> allActive = ContractConstants.MutationPairs
+            .Select(static pair => pair.Forward)
+            .ToHashSet(StringComparer.Ordinal);
+        RollbackStoreMutations(scope, allActive, manifest, manifestSha256);
+        state = scope.Store.Verify(TestRunId).State;
+        facade.DeleteEndpointSelector();
+        facade.DeleteSignedPackage();
+        Append("final-restoration", FinalRestorationPayload(manifest));
+        Append(
+            "receipt-index",
+            ReceiptIndexPayload(state.CommonProofBindingSha256, verifyHashes, observerHashes));
+        StoreOutcome sealedOutcome = scope.Store.Seal(TestRunId);
+        Require(sealedOutcome.State.Sealed && sealedOutcome.State.SealPassed);
+        return facade;
     }
 
     private static JournalState NewState()
@@ -1663,6 +4106,7 @@ internal static class SelfTests
         state.Apply("install-selector", InstallSelectorPayload(state.Manifest));
         state.Apply("post-install-probe", ProbePayload(1, state));
         state.Apply("post-install-probe", ProbePayload(2, state));
+        state.Apply("install-window-complete", InstallWindowCompletePayload(state.Manifest));
     }
 
     private static void AdvanceToInstallSelector(JournalState state)
@@ -1677,6 +4121,7 @@ internal static class SelfTests
         state.Apply("security-readback", SecurityPayload("secure-boot-off"));
         ApplyMutationPair(state, "enable-testsigning", "restore-testsigning");
         state.Apply("security-readback", SecurityPayload("testsigning-on"));
+        state.Apply("install-window-start", InstallWindowStartPayload(state.Manifest));
         ApplyMutationPair(state, "create-root-device", "remove-root-device");
         ApplyMutationPair(state, "install-driver-package", "delete-driver-package");
     }
@@ -1687,11 +4132,57 @@ internal static class SelfTests
         state.Apply("mutation-complete", MutationCompletedPayload(forward, inverse, $"{forward}-complete", pass: true));
     }
 
+    private static void AdvanceStateToMutationStarted(JournalState state, string targetForward)
+    {
+        foreach ((string forward, string inverse) in ContractConstants.MutationPairs)
+        {
+            state.Apply(
+                "mutation-started",
+                MutationStartedPayload(forward, inverse, $"{forward}-failed-selector-started"));
+            if (forward == targetForward)
+            {
+                return;
+            }
+
+            state.Apply(
+                "mutation-complete",
+                MutationCompletedPayload(
+                    forward,
+                    inverse,
+                    $"{forward}-failed-selector-complete",
+                    pass: true));
+            switch (forward)
+            {
+                case "create-signed-assets":
+                    state.Apply("signed-assets", SignedAssetsPayload(state.Manifest));
+                    state.Apply("security-readback", SecurityPayload("pre-security"));
+                    break;
+                case "suspend-bitlocker":
+                    state.Apply(
+                        "security-readback",
+                        SecurityPayload("bitlocker-suspended"));
+                    break;
+                case "disable-secure-boot":
+                    state.Apply("security-readback", SecurityPayload("secure-boot-off"));
+                    break;
+                case "enable-testsigning":
+                    state.Apply("security-readback", SecurityPayload("testsigning-on"));
+                    state.Apply(
+                        "install-window-start",
+                        InstallWindowStartPayload(state.Manifest));
+                    break;
+            }
+        }
+
+        throw new InvalidOperationException();
+    }
+
     private static HashSet<string> AdvanceStoreToMutationStarted(
         TempStoreScope scope,
         StoredManifest manifest,
         string manifestSha256,
-        string targetForward)
+        string targetForward,
+        bool addAssets = true)
     {
         HashSet<string> active = new(StringComparer.Ordinal);
         foreach ((string forward, string inverse) in ContractConstants.MutationPairs)
@@ -1706,7 +4197,7 @@ internal static class SelfTests
                 return active;
             }
 
-            if (forward == "create-signed-assets")
+            if (forward == "create-signed-assets" && addAssets)
             {
                 scope.AddValidAssets();
             }
@@ -1750,6 +4241,10 @@ internal static class SelfTests
                         TestRunId,
                         "security-readback",
                         SecurityPayload("testsigning-on")));
+                    scope.Store.Append(new AppendRequest(
+                        TestRunId,
+                        "install-window-start",
+                        InstallWindowStartPayload(manifest)));
                     break;
             }
         }
@@ -1763,40 +4258,96 @@ internal static class SelfTests
         StoredManifest manifest,
         string manifestSha256)
     {
-        (string Forward, string Inverse, string? SecurityPhase)[] order =
+        (string Forward, string Inverse)[] ordinaryOrder =
         [
-            ("create-root-device", "remove-root-device", null),
-            ("install-driver-package", "delete-driver-package", null),
-            ("create-test-certificate", "remove-test-certificate", null),
-            ("create-signed-assets", "remove-signed-assets", null),
-            ("enable-testsigning", "restore-testsigning", "testsigning-restored"),
-            ("disable-secure-boot", "enable-secure-boot", "secure-boot-on"),
-            ("suspend-bitlocker", "resume-bitlocker", "bitlocker-on"),
+            ("create-root-device", "remove-root-device"),
+            ("install-driver-package", "delete-driver-package"),
+            ("create-test-certificate", "remove-test-certificate"),
+            ("create-signed-assets", "remove-signed-assets"),
         ];
-        foreach ((string forward, string inverse, string? securityPhase) in order)
+        foreach ((string forward, string inverse) in ordinaryOrder)
         {
             if (!active.Contains(forward))
             {
                 continue;
             }
 
+            AppendRollbackPair(
+                scope.Store,
+                forward,
+                inverse,
+                $"{inverse}-recovered-selector",
+                pass: true,
+                manifest,
+                manifestSha256);
+        }
+
+        bool testsigning = active.Contains("enable-testsigning");
+        bool secureBoot = active.Contains("disable-secure-boot");
+        if (testsigning)
+        {
             scope.Store.Append(new AppendRequest(
                 TestRunId,
-                "rollback-action",
-                RollbackPayload(
-                    forward,
-                    inverse,
-                    $"{inverse}-recovered-selector",
-                    pass: true,
-                    manifest,
-                    manifestSha256)));
-            if (securityPhase is not null)
-            {
-                scope.Store.Append(new AppendRequest(
-                    TestRunId,
-                    "security-readback",
-                    SecurityPayload(securityPhase)));
-            }
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    "enable-testsigning", "restore-testsigning", "testsigning-attempt",
+                    manifest, manifestSha256)));
+        }
+        if (secureBoot)
+        {
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    "disable-secure-boot", "enable-secure-boot", "secureboot-attempt",
+                    manifest, manifestSha256)));
+        }
+        if (testsigning)
+        {
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "rollback-result",
+                RollbackResultPayload(
+                    "enable-testsigning", "restore-testsigning", "testsigning-result", true,
+                    manifest, manifestSha256)));
+        }
+        if (secureBoot)
+        {
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "rollback-result",
+                RollbackResultPayload(
+                    "disable-secure-boot", "enable-secure-boot", "secureboot-result", true,
+                    manifest, manifestSha256)));
+        }
+        if (testsigning)
+        {
+            scope.Store.Append(new AppendRequest(
+                TestRunId, "security-readback", SecurityPayload("testsigning-restored")));
+        }
+        if (secureBoot)
+        {
+            scope.Store.Append(new AppendRequest(
+                TestRunId, "security-readback", SecurityPayload("secure-boot-on")));
+        }
+        if (active.Contains("suspend-bitlocker"))
+        {
+            AppendRollbackPair(
+                scope.Store,
+                "suspend-bitlocker",
+                "resume-bitlocker",
+                "bitlocker-restored",
+                true,
+                manifest,
+                manifestSha256);
+            scope.Store.Append(new AppendRequest(
+                TestRunId,
+                "security-readback",
+                SecurityPayload(
+                    "bitlocker-on",
+                    bootTimeOverride: secureBoot
+                        ? "2026-08-22T00:03:00Z"
+                        : "2026-08-22T00:00:00Z")));
         }
     }
 
@@ -1912,24 +4463,13 @@ internal static class SelfTests
 
     private static void ApplyAllRollbacks(JournalState state)
     {
-        (string Forward, string Inverse, string? SecurityPhase)[] order =
-        [
-            ("create-root-device", "remove-root-device", null),
-            ("install-driver-package", "delete-driver-package", null),
-            ("create-test-certificate", "remove-test-certificate", null),
-            ("create-signed-assets", "remove-signed-assets", null),
-            ("enable-testsigning", "restore-testsigning", "testsigning-restored"),
-            ("disable-secure-boot", "enable-secure-boot", "secure-boot-on"),
-            ("suspend-bitlocker", "resume-bitlocker", "bitlocker-on"),
-        ];
-        foreach ((string forward, string inverse, string? phase) in order)
-        {
-            state.Apply("rollback-action", RollbackPayload(forward, inverse, $"{inverse}-complete", pass: true));
-            if (phase is not null)
-            {
-                state.Apply("security-readback", SecurityPayload(phase));
-            }
-        }
+        ApplyRollbackPair(state, "create-root-device", "remove-root-device", "device-complete", true);
+        ApplyRollbackPair(state, "install-driver-package", "delete-driver-package", "package-complete", true);
+        ApplyRollbackPair(state, "create-test-certificate", "remove-test-certificate", "certificate-complete", true);
+        ApplyRollbackPair(state, "create-signed-assets", "remove-signed-assets", "assets-complete", true);
+        ApplyGroupedSecurityRollback(state);
+        ApplyRollbackPair(state, "suspend-bitlocker", "resume-bitlocker", "bitlocker-complete", true);
+        state.Apply("security-readback", SecurityPayload("bitlocker-on"));
     }
 
     private static JsonElement MutationStartedPayload(string forward, string inverse, string evidence)
@@ -1952,11 +4492,17 @@ internal static class SelfTests
         string? manifestSha256 = null)
     {
         StoredManifest selectedManifest = manifest ?? TestStoredManifest();
-        JsonElement selector = MutationSelectorObject(
-            selectedManifest,
-            manifestSha256 ?? ManifestSha256(selectedManifest),
-            forward,
-            inverse);
+        JsonElement selector = pass
+            ? MutationSelectorObject(
+                selectedManifest,
+                manifestSha256 ?? ManifestSha256(selectedManifest),
+                forward,
+                inverse)
+            : PartialMutationSelectorObject(
+                selectedManifest,
+                manifestSha256 ?? ManifestSha256(selectedManifest),
+                forward,
+                inverse);
         return StrictJson.ToElement(new Dictionary<string, object?>
         {
             ["forwardId"] = forward,
@@ -1968,16 +4514,37 @@ internal static class SelfTests
         });
     }
 
-    private static JsonElement RollbackPayload(
+    private static JsonElement FullFailedMutationCompletionPayload(
+        JournalState state,
+        string forward,
+        string inverse)
+    {
+        JsonElement selector = MutationSelectorObject(
+            state.Manifest,
+            state.ManifestSha256,
+            forward,
+            inverse);
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = forward,
+            ["inverseId"] = inverse,
+            ["selectorSha256"] = CanonicalObjectHash(selector),
+            ["selector"] = selector,
+            ["evidenceSha256"] = Hash($"{forward}-full-failure"),
+            ["pass"] = false,
+        });
+    }
+
+    private static JsonElement RollbackAttemptPayload(
         string forward,
         string inverse,
         string evidence,
-        bool pass,
         StoredManifest? manifest = null,
-        string? manifestSha256 = null)
+        string? manifestSha256 = null,
+        JsonElement? selectorOverride = null)
     {
         StoredManifest selectedManifest = manifest ?? TestStoredManifest();
-        JsonElement selector = MutationSelectorObject(
+        JsonElement selector = selectorOverride ?? MutationSelectorObject(
             selectedManifest,
             manifestSha256 ?? ManifestSha256(selectedManifest),
             forward,
@@ -1988,8 +4555,129 @@ internal static class SelfTests
             ["inverseId"] = inverse,
             ["selectorSha256"] = CanonicalObjectHash(selector),
             ["evidenceSha256"] = Hash(evidence),
-            ["pass"] = pass,
         });
+    }
+
+    private static JsonElement RollbackResultPayload(
+        string forward,
+        string inverse,
+        string evidence,
+        bool pass,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null,
+        JsonElement? selectorOverride = null)
+    {
+        StoredManifest selectedManifest = manifest ?? TestStoredManifest();
+        JsonElement selector = selectorOverride ?? MutationSelectorObject(
+            selectedManifest,
+            manifestSha256 ?? ManifestSha256(selectedManifest),
+            forward,
+            inverse);
+        bool rebootPending = pass && inverse is "restore-testsigning" or "enable-secure-boot";
+        int? exitCode = pass
+            ? inverse == "enable-secure-boot" ? null : 0
+            : 1;
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = forward,
+            ["inverseId"] = inverse,
+            ["selectorSha256"] = CanonicalObjectHash(selector),
+            ["actionExitCode"] = exitCode,
+            ["rebootRequired"] = rebootPending,
+            ["readbackSha256"] = Hash(evidence),
+            ["outcome"] = !pass ? "failed" : rebootPending ? "reboot-pending" : "reconciled",
+        });
+    }
+
+    private static void AppendRollbackPair(
+        ReceiptStore store,
+        string forward,
+        string inverse,
+        string evidence,
+        bool pass,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null)
+    {
+        JsonElement exactSelector = store.Verify(TestRunId).State
+            .ReadExactActiveRollbackSelector(forward);
+        store.Append(new AppendRequest(
+            TestRunId,
+            "rollback-attempt",
+            RollbackAttemptPayload(
+                forward,
+                inverse,
+                $"{evidence}-attempt",
+                manifest,
+                manifestSha256,
+                exactSelector)));
+        store.Append(new AppendRequest(
+            TestRunId,
+            "rollback-result",
+            RollbackResultPayload(
+                forward,
+                inverse,
+                $"{evidence}-result",
+                pass,
+                manifest,
+                manifestSha256,
+                exactSelector)));
+    }
+
+    private static void ApplyRollbackPair(
+        JournalState state,
+        string forward,
+        string inverse,
+        string evidence,
+        bool pass,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null)
+    {
+        JsonElement exactSelector = state.ReadExactActiveRollbackSelector(forward);
+        state.Apply(
+            "rollback-attempt",
+            RollbackAttemptPayload(
+                forward,
+                inverse,
+                $"{evidence}-attempt",
+                manifest,
+                manifestSha256,
+                exactSelector));
+        state.Apply(
+            "rollback-result",
+            RollbackResultPayload(
+                forward,
+                inverse,
+                $"{evidence}-result",
+                pass,
+                manifest,
+                manifestSha256,
+                exactSelector));
+    }
+
+    private static void ApplyGroupedSecurityRollback(
+        JournalState state,
+        bool testSigningReadbackPass = true)
+    {
+        state.Apply(
+            "rollback-attempt",
+            RollbackAttemptPayload(
+                "enable-testsigning", "restore-testsigning", "testsigning-attempt"));
+        state.Apply(
+            "rollback-attempt",
+            RollbackAttemptPayload(
+                "disable-secure-boot", "enable-secure-boot", "secure-boot-attempt"));
+        state.Apply(
+            "rollback-result",
+            RollbackResultPayload(
+                "enable-testsigning", "restore-testsigning", "testsigning-result", pass: true));
+        state.Apply(
+            "rollback-result",
+            RollbackResultPayload(
+                "disable-secure-boot", "enable-secure-boot", "secure-boot-result", pass: true));
+        state.Apply(
+            "security-readback",
+            SecurityPayload("testsigning-restored", testSigningReadbackPass));
+        state.Apply("security-readback", SecurityPayload("secure-boot-on"));
     }
 
     private static JsonElement SignedAssetsPayload(StoredManifest manifest)
@@ -2002,24 +4690,42 @@ internal static class SelfTests
             ["signedCatSha256"] = Hash("signed-cat"),
             ["certificatePublicDerSha256"] = Hash("certificate-public"),
             ["certificateThumbprintSha256"] = Hash(new string('A', 40)),
-            ["certificateKeyContainerSha256"] = Hash("certificate-container"),
+            ["certificateKeyContainerSha256"] = Hash(
+                ExpectedCertificateKeyContainerName(manifest.RunId)),
             ["certificateStoreSetSha256"] = Hash("certificate-stores"),
             ["dpapiEnvelopeSha256"] = Hash("dpapi-envelope"),
             ["pass"] = true,
         });
     }
 
-    private static JsonElement SecurityPayload(string phase, bool pass = true)
+    private static JsonElement SecurityPayload(
+        string phase,
+        bool pass = true,
+        string? bootTimeOverride = null,
+        StoredManifest? manifest = null)
     {
-        string digest = Hash($"security-{phase}");
-        return StrictJson.ToElement(new Dictionary<string, object?>
+        StoredManifest selectedManifest = manifest ?? TestStoredManifest();
+        JsonElement sample = TestReadinessSample(phase, drift: !pass);
+        JsonElement pin = selectedManifest.PreflightEvidence.GetProperty("pinSamples")[0];
+        string bootTime = bootTimeOverride ?? phase switch
         {
-            ["phase"] = phase,
-            ["firstSha256"] = digest,
-            ["secondSha256"] = digest,
-            ["stable"] = true,
-            ["pass"] = pass,
-        });
+            "pre-security" or "bitlocker-suspended" => "2026-08-22T00:00:00Z",
+            "secure-boot-off" => "2026-08-22T00:01:00Z",
+            "testsigning-on" => "2026-08-22T00:02:00Z",
+            "testsigning-restored" or "secure-boot-on" or "bitlocker-on" =>
+                "2026-08-22T00:03:00Z",
+            _ => throw new InvalidOperationException(),
+        };
+        JsonElement boot = ManifestV2.BootIdentityForSelfTest(bootTime);
+        return ManifestV2.SecurityReadbackPayload(
+            phase,
+            selectedManifest.ApprovedPinSetSha256,
+            pin,
+            pin,
+            boot,
+            boot,
+            sample,
+            sample);
     }
 
     private static JsonElement InstallSelectorPayload(StoredManifest manifest)
@@ -2039,6 +4745,71 @@ internal static class SelfTests
         });
     }
 
+    private static JsonElement InstallWindowStartPayload(StoredManifest manifest)
+    {
+        const string runSetId = "4a5075e8-e606-4f56-9c92-1d879cf36910";
+        JsonElement baseline = manifest.AudioBaseline;
+        JsonElement snapshot = TestSnapshotSample(
+            baseline.GetProperty("defaultDigest").GetString()!,
+            baseline.GetProperty("audioInventoryDigest").GetString()!,
+            baseline.GetProperty("counts"));
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_PROTECTED_INSTALL_WINDOW_START_V2",
+            ["observerRunSetId"] = runSetId,
+            ["observerRunSha256"] = Hash(runSetId),
+            ["readyPublic"] = TestObserverReadyPublic(),
+            ["testSigningOnReadbackSha256"] = CanonicalObjectHash(
+                SecurityPayload("testsigning-on", manifest: manifest)),
+            ["snapshotFirst"] = snapshot,
+            ["snapshotFirstExitCode"] = 0,
+            ["snapshotSecond"] = snapshot,
+            ["snapshotSecondExitCode"] = 0,
+        });
+    }
+
+    private static JsonElement InstallWindowCompletePayload(StoredManifest manifest)
+    {
+        JsonElement snapshot = TestSnapshotSample(
+            manifest.AudioBaseline.GetProperty("defaultDigest").GetString()!,
+            Hash("post-install-inventory"),
+            TestCountVector());
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_PROTECTED_INSTALL_WINDOW_COMPLETE_V2",
+            ["observerRunSetId"] = "4a5075e8-e606-4f56-9c92-1d879cf36910",
+            ["readyPublic"] = TestObserverReadyPublic(),
+            ["finalPublic"] = TestObserverFinalPublic(),
+            ["processExitCode"] = 0,
+            ["testSigningOnReadbackSha256"] = CanonicalObjectHash(SecurityPayload("testsigning-on")),
+            ["snapshotFirst"] = snapshot,
+            ["snapshotFirstExitCode"] = 0,
+            ["snapshotSecond"] = snapshot,
+            ["snapshotSecondExitCode"] = 0,
+            ["diagnosticProbeFirst"] = TestInstalledDiagnosticProbe(),
+            ["diagnosticProbeFirstExitCode"] = 0,
+            ["diagnosticProbeSecond"] = TestInstalledDiagnosticProbe(),
+            ["diagnosticProbeSecondExitCode"] = 0,
+            ["analyzerSelftest"] = TestSourceVerification()["liveHarnessSelftest"],
+        });
+    }
+
+    private static Dictionary<string, object?> TestInstalledDiagnosticProbe() => new()
+    {
+        ["status"] = "diagnostic_probe_pass",
+        ["defaults_unchanged"] = true,
+        ["details"] = new Dictionary<string, object?>
+        {
+            ["endpoint_contract"] = true,
+            ["exact_names"] = true,
+            ["exact_flows"] = true,
+            ["format_supported"] = true,
+            ["volume_ready"] = true,
+            ["duplicate_free"] = true,
+            ["visibility"] = TestEndpointVisibility(installed: true),
+        },
+    };
+
     private static JsonElement MutationSelectorObject(
         StoredManifest manifest,
         string manifestSha256,
@@ -2053,7 +4824,7 @@ internal static class SelfTests
                 ["friendlyName"] = $"WVAC Test {manifest.RunId}",
                 ["thumbprint"] = new string('A', 40),
                 ["publicDerSha256"] = Hash("certificate-public"),
-                ["keyContainerSha256"] = Hash("certificate-container"),
+                ["keyContainerSha256"] = Hash(ExpectedCertificateKeyContainerName(manifest.RunId)),
                 ["storeSetSha256"] = Hash("certificate-stores"),
             },
             "create-signed-assets" => new Dictionary<string, object?>
@@ -2120,9 +4891,125 @@ internal static class SelfTests
         });
     }
 
+    private static JsonElement PartialMutationSelectorObject(
+        StoredManifest manifest,
+        string manifestSha256,
+        string forward,
+        string inverse)
+    {
+        return forward switch
+        {
+            "create-test-certificate" => PartialCertificateSelectorObject(
+                manifest,
+                manifestSha256,
+                keyPresent: true,
+                myPresent: false,
+                rootPresent: false,
+                trustedPublisherPresent: false),
+            "create-signed-assets" => PartialSignedAssetsSelectorObject(
+                manifest,
+                manifestSha256,
+                "absent",
+                infSha256: null,
+                sysSha256: null,
+                catSha256: null),
+            _ => throw new InvalidOperationException(),
+        };
+    }
+
+    private static JsonElement PartialCertificateSelectorObject(
+        StoredManifest manifest,
+        string manifestSha256,
+        bool keyPresent,
+        bool myPresent,
+        bool rootPresent,
+        bool trustedPublisherPresent)
+    {
+        bool certificatePresent = myPresent || rootPresent || trustedPublisherPresent;
+        string keyContainerName = ExpectedCertificateKeyContainerName(manifest.RunId);
+        object? thumbprint = certificatePresent ? new string('A', 40) : null;
+        object? publicDerSha256 = certificatePresent ? Hash("certificate-public") : null;
+        return RollbackSelectorObject(
+            manifest,
+            manifestSha256,
+            "create-test-certificate",
+            "remove-test-certificate",
+            "certificate",
+            new Dictionary<string, object?>
+            {
+                ["realization"] = "partial",
+                ["subject"] = $"CN=WVAC Test {manifest.RunId}",
+                ["friendlyName"] = $"WVAC Test {manifest.RunId}",
+                ["keyStorageProvider"] = "Microsoft Software Key Storage Provider",
+                ["machineKey"] = true,
+                ["keyContainerName"] = keyContainerName,
+                ["keyContainerSha256"] = Hash(keyContainerName),
+                ["keyPresent"] = keyPresent,
+                ["myStorePresent"] = myPresent,
+                ["rootStorePresent"] = rootPresent,
+                ["trustedPublisherStorePresent"] = trustedPublisherPresent,
+                ["thumbprint"] = thumbprint,
+                ["publicDerSha256"] = publicDerSha256,
+                ["cleanupOrder"] = new[] { "TrustedPublisher", "Root", "My", "CngKey" },
+            });
+    }
+
+    private static JsonElement PartialSignedAssetsSelectorObject(
+        StoredManifest manifest,
+        string manifestSha256,
+        string assetState,
+        string? infSha256,
+        string? sysSha256,
+        string? catSha256)
+    {
+        return RollbackSelectorObject(
+            manifest,
+            manifestSha256,
+            "create-signed-assets",
+            "remove-signed-assets",
+            "signed-assets",
+            new Dictionary<string, object?>
+            {
+                ["realization"] = "partial",
+                ["canonicalPackageBindingSha256"] = BindingDigests.Package(manifest),
+                ["assetState"] = assetState,
+                ["files"] = new Dictionary<string, object?>
+                {
+                    ["VirtualAudioCable.inf"] = infSha256,
+                    ["wvac.sys"] = sysSha256,
+                    ["wvac.cat"] = catSha256,
+                },
+            });
+    }
+
+    private static JsonElement RollbackSelectorObject(
+        StoredManifest manifest,
+        string manifestSha256,
+        string forward,
+        string inverse,
+        string selectorType,
+        object selectorData)
+    {
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.RollbackSelectorSchema,
+            ["runId"] = manifest.RunId,
+            ["manifestSha256"] = manifestSha256,
+            ["forwardId"] = forward,
+            ["inverseId"] = inverse,
+            ["targetScopeSha256"] = manifest.TargetScopeSha256,
+            ["sourceAndPackageBindingSha256"] = BindingDigests.SourceAndPackage(manifest),
+            ["selectorType"] = selectorType,
+            ["selectorData"] = selectorData,
+        });
+    }
+
     private static string ExpectedDeviceInstanceId(string runId) =>
         "ROOT\\FUKAMINVIRTUALAUDIOCABLE\\WVAC_" +
         runId.Replace("-", string.Empty, StringComparison.Ordinal).ToUpperInvariant();
+
+    private static string ExpectedCertificateKeyContainerName(string runId) =>
+        "WVAC_Test_Key_" + runId.Replace("-", string.Empty, StringComparison.Ordinal);
 
     private static JsonElement ProbePayload(int sample, JournalState? state = null, bool pass = true)
     {
@@ -2249,16 +5136,30 @@ internal static class SelfTests
         string binding,
         bool pass,
         string? observerRunLabel = null,
-        string? readyReceiptLabel = null)
+        string? readyReceiptLabel = null,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null)
     {
         string runSetId = observerRunLabel ?? ObserverRunSetId(trial.Order);
-        JsonElement receipt = ObserverReadyReceiptObject(trial, binding, runSetId, pass);
+        JsonElement receipt = ObserverReadyReceiptObject(
+            trial,
+            binding,
+            runSetId,
+            pass,
+            manifest,
+            manifestSha256);
         if (readyReceiptLabel is not null)
         {
             TrialDefinition receiptTrial = readyReceiptLabel == "ready-1"
                 ? TrialMatrix.All[0]
                 : trial;
-            receipt = ObserverReadyReceiptObject(receiptTrial, binding, runSetId, pass);
+            receipt = ObserverReadyReceiptObject(
+                receiptTrial,
+                binding,
+                runSetId,
+                pass,
+                manifest,
+                manifestSha256);
         }
         return TrialPayload(trial, new Dictionary<string, object?>
         {
@@ -2276,9 +5177,17 @@ internal static class SelfTests
         string binding,
         string attestation,
         string receiptLabel,
-        bool pass)
+        bool pass,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null)
     {
-        JsonElement receipt = VerifyReceiptObject(trial, binding, attestation, pass);
+        JsonElement receipt = VerifyReceiptObject(
+            trial,
+            binding,
+            attestation,
+            pass,
+            manifest,
+            manifestSha256);
         return TrialPayload(trial, new Dictionary<string, object?>
         {
             ["verifyReceiptSha256"] = CanonicalObjectHash(receipt),
@@ -2295,10 +5204,18 @@ internal static class SelfTests
         TrialDefinition trial,
         string binding,
         string receiptLabel,
-        bool pass)
+        bool pass,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null)
     {
         string runSetId = ObserverRunSetId(trial.Order);
-        JsonElement receipt = ObserverReceiptObject(trial, binding, runSetId, pass);
+        JsonElement receipt = ObserverReceiptObject(
+            trial,
+            binding,
+            runSetId,
+            pass,
+            manifest,
+            manifestSha256);
         return TrialPayload(trial, new Dictionary<string, object?>
         {
             ["observerRunSha256"] = Hash(runSetId),
@@ -2315,12 +5232,14 @@ internal static class SelfTests
         TrialDefinition trial,
         string binding,
         string runSetId,
-        bool pass)
+        bool pass,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null)
     {
         return StrictJson.ToElement(new Dictionary<string, object?>
         {
             ["schema"] = ContractConstants.ObserverReadyReceiptSchema,
-            ["binding"] = TrialBindingObject(binding),
+            ["binding"] = TrialBindingObject(binding, manifest, manifestSha256),
             ["trial"] = ReceiptTrialObject(trial),
             ["observerRunSetId"] = runSetId,
             ["observerRunSha256"] = Hash(runSetId),
@@ -2333,14 +5252,16 @@ internal static class SelfTests
         TrialDefinition trial,
         string binding,
         string attestation,
-        bool pass)
+        bool pass,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null)
     {
         string status = pass ? "verify_pass" : "runtime_failure";
         int exitCode = pass ? 0 : 8;
         return StrictJson.ToElement(new Dictionary<string, object?>
         {
             ["schema"] = ContractConstants.VerifyReceiptSchema,
-            ["binding"] = TrialBindingObject(binding),
+            ["binding"] = TrialBindingObject(binding, manifest, manifestSha256),
             ["trial"] = ReceiptTrialObject(trial),
             ["publicResult"] = VerifyPublicResult(trial, attestation, status, pass),
             ["processExitCode"] = exitCode,
@@ -2353,15 +5274,23 @@ internal static class SelfTests
         TrialDefinition trial,
         string binding,
         string runSetId,
-        bool pass)
+        bool pass,
+        StoredManifest? manifest = null,
+        string? manifestSha256 = null)
     {
         string status = pass ? "PASS" : "FAIL";
         int exitCode = pass ? 0 : 3;
-        JsonElement ready = ObserverReadyReceiptObject(trial, binding, runSetId, pass: true);
+        JsonElement ready = ObserverReadyReceiptObject(
+            trial,
+            binding,
+            runSetId,
+            pass: true,
+            manifest,
+            manifestSha256);
         return StrictJson.ToElement(new Dictionary<string, object?>
         {
             ["schema"] = ContractConstants.ObserverReceiptSchema,
-            ["binding"] = TrialBindingObject(binding),
+            ["binding"] = TrialBindingObject(binding, manifest, manifestSha256),
             ["trial"] = ReceiptTrialObject(trial),
             ["observerRunSetId"] = runSetId,
             ["observerRunSha256"] = Hash(runSetId),
@@ -2373,15 +5302,18 @@ internal static class SelfTests
         });
     }
 
-    private static Dictionary<string, object?> TrialBindingObject(string binding)
+    private static Dictionary<string, object?> TrialBindingObject(
+        string binding,
+        StoredManifest? manifestOverride = null,
+        string? manifestSha256Override = null)
     {
-        StoredManifest manifest = TestStoredManifest();
+        StoredManifest manifest = manifestOverride ?? TestStoredManifest();
         JsonElement selector = InstallEndpointSelector(manifest);
         return new Dictionary<string, object?>
         {
             ["schema"] = ContractConstants.ReceiptBindingSchema,
             ["runId"] = manifest.RunId,
-            ["manifestSha256"] = ManifestSha256(manifest),
+            ["manifestSha256"] = manifestSha256Override ?? ManifestSha256(manifest),
             ["sourceCommit"] = manifest.SourceCommit,
             ["sourceTree"] = manifest.SourceTree,
             ["sourceClean"] = true,
@@ -2704,24 +5636,59 @@ internal static class SelfTests
         });
     }
 
-    private static JsonElement FinalRestorationPayload(StoredManifest manifest)
+    private static JsonElement FinalRestorationPayload(
+        StoredManifest manifest,
+        string? bootTimeOverride = null)
     {
+        JsonElement snapshot = TestSnapshotSample(
+            manifest.AudioBaseline.GetProperty("defaultDigest").GetString()!,
+            manifest.AudioBaseline.GetProperty("audioInventoryDigest").GetString()!,
+            manifest.AudioBaseline.GetProperty("counts"));
+        JsonElement ordinary = TestOrdinaryAudioSmokeEvidence(snapshot);
+        JsonElement pin = manifest.PreflightEvidence.GetProperty("pinSamples")[0];
         return StrictJson.ToElement(new Dictionary<string, object?>
         {
-            ["baselineFirstSha256"] = manifest.BaselineSha256,
-            ["baselineSecondSha256"] = manifest.BaselineSha256,
-            ["residueFirstSha256"] = manifest.InitialResidueSha256,
-            ["residueSecondSha256"] = manifest.InitialResidueSha256,
-            ["defaultAndInventoryMatch"] = true,
-            ["securityMatch"] = true,
-            ["residueClean"] = true,
-            ["canonicalPackageBindingSha256"] = BindingDigests.Package(manifest),
-            ["sourceClean"] = true,
-            ["ordinaryAudioSmokeSha256"] = Hash("ordinary-audio-smoke"),
-            ["ordinaryAudioSmokePass"] = true,
-            ["pass"] = true,
+            ["schema"] = "WVAC_PROTECTED_FINAL_RESTORATION_V2",
+            ["securityReadback"] = SecurityPayload(
+                "bitlocker-on",
+                bootTimeOverride: bootTimeOverride),
+            ["audioSnapshotFirst"] = snapshot,
+            ["audioSnapshotFirstExitCode"] = 0,
+            ["audioSnapshotSecond"] = snapshot,
+            ["audioSnapshotSecondExitCode"] = 0,
+            ["sourcePinSamples"] = new[] { pin, pin },
+            ["ordinaryAudioSmokeEvidenceSha256"] = CanonicalObjectHash(ordinary),
+            ["ordinaryAudioSmokeEvidence"] = ordinary,
         });
     }
+
+    private static JsonElement TestOrdinaryAudioSmokeEvidence(JsonElement snapshot) =>
+        StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ManifestV2.OrdinaryAudioSmokeEvidenceSchema,
+            ["beforeSnapshot"] = snapshot,
+            ["beforeSnapshotExitCode"] = 0,
+            ["smokePublic"] = new Dictionary<string, object?>
+            {
+                ["schema"] = "WVAC_ORDINARY_AUDIO_SMOKE_V1",
+                ["status"] = "ordinary_audio_smoke_pass",
+                ["failure"] = "none",
+                ["target_endpoint_count"] = 0,
+                ["default_render_present"] = true,
+                ["default_capture_present"] = true,
+                ["render_client_initialized"] = true,
+                ["capture_client_initialized"] = true,
+                ["render_started"] = false,
+                ["capture_started"] = false,
+                ["rendered_frames"] = 0,
+                ["captured_frames"] = 0,
+                ["defaults_unchanged"] = true,
+            },
+            ["smokeExitCode"] = 0,
+            ["afterSnapshot"] = snapshot,
+            ["afterSnapshotExitCode"] = 0,
+            ["observer"] = TestObserverProcessEvidence(1_500),
+        });
 
     private static JsonElement ReceiptIndexPayload(
         string binding,
@@ -2825,18 +5792,91 @@ internal static class SelfTests
         ExpectReason(() => scope.Store.Verify(TestRunId), Reason.JournalInvalid);
     }
 
-    internal static ManifestInput TestManifestInput(string runId = TestRunId)
+    internal static ManifestInput TestManifestInput(
+        string runId = TestRunId,
+        IReadOnlyDictionary<string, string>? packageSha256 = null)
     {
-        return new ManifestInput(
+        string sourceCommit = new('1', 40);
+        string sourceTree = new('2', 40);
+        IReadOnlyDictionary<string, string> package =
+            packageSha256 ?? HashMap(ContractConstants.PackageNames, 'a');
+        IReadOnlyDictionary<string, string> tools = HashMap(ContractConstants.ToolPinNames, '1');
+        Dictionary<string, object?> unsignedPin = new()
+        {
+            ["schema"] = ManifestV2.PinSetSchema,
+            ["mutatesSystem"] = false,
+            ["sourceCommit"] = sourceCommit,
+            ["sourceTree"] = sourceTree,
+            ["observerSourceCommit"] = new string('3', 40),
+            ["observerSourceTree"] = new string('4', 40),
+            ["packageSha256"] = package,
+            ["toolPins"] = tools,
+        };
+        string pinSetSha256 = ManifestV2.ComputeVerifiedPinSetSha256ForSelfTest(
+            StrictJson.ToElement(unsignedPin));
+        Dictionary<string, object?> verifiedPin = new(unsignedPin, StringComparer.Ordinal)
+        {
+            ["pinSetSha256"] = pinSetSha256,
+        };
+        JsonElement readiness = TestReadinessSample("pre-security");
+        JsonElement snapshot = TestSnapshotSample(
+            Digest('5'),
+            Digest('6'),
+            TestCountVector());
+        Dictionary<string, object?> absentProbe = TestAbsentDiagnosticProbe();
+        JsonElement preflight = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ManifestV2.PreflightEvidenceSchema,
+            ["pinSamples"] = new[] { verifiedPin, verifiedPin },
+            ["readinessSamples"] = new[] { readiness, readiness },
+            ["audioSnapshots"] = new[] { snapshot, snapshot },
+            ["diagnosticProbes"] = new[] { absentProbe, absentProbe },
+            ["targetAbsentAttestor"] = TestAbsentAttestor(),
+            ["observerPreflight"] = TestObserverProcessEvidence(1_500),
+            ["ordinaryAudioSmokeEvidence"] = TestOrdinaryAudioSmokeEvidence(snapshot),
+            ["sourceVerification"] = TestSourceVerification(),
+            ["missingRootVerification"] = new Dictionary<string, object?>
+            {
+                ["schema"] = "WVAC_PROTECTED_PREFLIGHT_ROOT_ABSENT_V2",
+                ["publicResult"] = new Dictionary<string, object?>
+                {
+                    ["code"] = ContractConstants.PublicCode,
+                    ["operation"] = "root-absent",
+                    ["ok"] = false,
+                    ["forward_allowed"] = false,
+                    ["restoration_required"] = false,
+                    ["state"] = "not_found",
+                    ["reason"] = "run_not_found",
+                    ["receipt_store_mutated"] = false,
+                    ["system_mutated"] = false,
+                },
+                ["processExitCode"] = 3,
+            },
+            ["preInitializeRootAbsence"] = new Dictionary<string, object?>
+            {
+                ["schema"] = "WVAC_PROTECTED_PREFLIGHT_ROOT_ABSENCE_V2",
+                ["firstReadSucceeded"] = true,
+                ["firstExists"] = false,
+                ["secondReadSucceeded"] = true,
+                ["secondExists"] = false,
+            },
+        });
+        string targetScope = ManifestV2.ComputeTargetScope(runId);
+        string plan = ManifestV2.ComputeProofPlan(
             runId,
-            "1".PadLeft(40, '1'),
-            "2".PadLeft(40, '2'),
-            HashMap(ContractConstants.PackageNames, 'a'),
-            HashMap(ContractConstants.ToolPinNames, '1'),
-            Digest('b'),
-            Digest('c'),
-            Digest('d'),
-            TrialMatrix.CanonicalSha256);
+            sourceCommit,
+            sourceTree,
+            package,
+            tools,
+            targetScope);
+        return ManifestInput.Parse(StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.ManifestSchema,
+            ["runId"] = runId,
+            ["approvedPinSetSha256"] = pinSetSha256,
+            ["proofPlanSha256"] = plan,
+            ["preflightEvidence"] = preflight,
+        }));
     }
 
     internal static StoredManifest TestStoredManifest(string runId = TestRunId)
@@ -2851,7 +5891,14 @@ internal static class SelfTests
             Digest('e'),
             input.PackageSha256,
             input.ToolPins,
+            input.ApprovedPinSetSha256,
             input.TargetScopeSha256,
+            input.ProofPlanSha256,
+            input.PreflightEvidenceSha256,
+            input.PreflightEvidence.Clone(),
+            input.SecurityBaseline.Clone(),
+            input.AudioBaseline.Clone(),
+            input.InitialResidue.Clone(),
             input.BaselineSha256,
             input.InitialResidueSha256,
             input.TrialMatrixSha256,
@@ -2867,18 +5914,296 @@ internal static class SelfTests
             {
                 ["schema"] = ContractConstants.ManifestSchema,
                 ["runId"] = input.RunId,
-                ["sourceCommit"] = input.SourceCommit,
-                ["sourceTree"] = input.SourceTree,
-                ["sourceClean"] = true,
-                ["packageSha256"] = input.PackageSha256,
-                ["toolPins"] = input.ToolPins,
-                ["targetScopeSha256"] = input.TargetScopeSha256,
-                ["baselineSha256"] = input.BaselineSha256,
-                ["initialResidueSha256"] = input.InitialResidueSha256,
-                ["trialMatrixSha256"] = input.TrialMatrixSha256,
+                ["approvedPinSetSha256"] = input.ApprovedPinSetSha256,
+                ["proofPlanSha256"] = input.ProofPlanSha256,
+                ["preflightEvidence"] = input.PreflightEvidence,
             },
         };
     }
+
+    private static Dictionary<string, object?> TestAbsentDiagnosticProbe() => new()
+    {
+        ["schema"] = "WVAC_PROTECTED_PREFLIGHT_DIAGNOSTIC_PROBE_V2",
+        ["publicResult"] = new Dictionary<string, object?>
+        {
+            ["status"] = "diagnostic_endpoint_contract_failure",
+            ["defaults_unchanged"] = true,
+            ["details"] = new Dictionary<string, object?>
+            {
+                ["endpoint_contract"] = false,
+                ["exact_names"] = false,
+                ["exact_flows"] = false,
+                ["format_supported"] = false,
+                ["volume_ready"] = false,
+                ["duplicate_free"] = true,
+                ["visibility"] = TestEndpointVisibility(installed: false),
+            },
+        },
+        ["processExitCode"] = 4,
+    };
+
+    private static Dictionary<string, object?> TestAbsentAttestor() => new()
+    {
+        ["schema"] = "WVAC_PROTECTED_PREFLIGHT_TARGET_ABSENT_ATTESTOR_V2",
+        ["publicResult"] = new Dictionary<string, object?>
+        {
+            ["status"] = "endpoint_attestation_failure",
+            ["defaults_unchanged"] = true,
+            ["details"] = new Dictionary<string, object?>
+            {
+                ["schema"] = "WVAC_ENDPOINT_ATTESTATION_V1",
+                ["attested"] = false,
+                ["root_contract_matched"] = false,
+                ["target_endpoint_count"] = 0,
+                ["active_target_endpoint_count"] = 0,
+                ["container_binding_matched"] = false,
+                ["runtime_topology_contract_matched"] = false,
+                ["policy_format_volume_matched"] = false,
+                ["identity_stable"] = false,
+                ["evidence_hmac_sha256"] = Digest('9'),
+                ["failure_reason"] = "root_not_found",
+            },
+        },
+        ["processExitCode"] = 4,
+    };
+
+    private static Dictionary<string, object?> TestObserverReadyPublic() => new()
+    {
+        ["schemaVersion"] = 1,
+        ["kind"] = "default-endpoint-observer-ready",
+        ["status"] = "READY",
+        ["scope"] = "read-only-default-endpoint-observer-component",
+    };
+
+    private static Dictionary<string, object?> TestObserverFinalPublic() => new()
+    {
+        ["schemaVersion"] = 1,
+        ["kind"] = "default-endpoint-observer-public-summary",
+        ["decision"] = "PASS",
+        ["exitCode"] = 0,
+        ["scope"] = "read-only-default-endpoint-observer-component",
+        ["collector"] = new Dictionary<string, object?>
+        {
+            ["id"] = "meeting-copilot/windows-default-endpoint-observer",
+            ["version"] = "1.0.0",
+            ["api"] = "Core Audio IMMNotificationClient",
+        },
+        ["summary"] = new Dictionary<string, object?>
+        {
+            ["durationRequirementMet"] = true,
+            ["heartbeatCoverage"] = "FULL",
+            ["defaultEndpointInstabilityObserved"] = false,
+            ["otherDeviceEventsObserved"] = false,
+            ["initialAndFinalDefaultsMatched"] = true,
+            ["gracefulStop"] = true,
+        },
+        ["checks"] = new object[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["id"] = "continuous-heartbeat",
+                ["status"] = "PASS",
+                ["detail"] = "Heartbeat coverage is evaluated from the private monotonic event chain.",
+            },
+            new Dictionary<string, object?>
+            {
+                ["id"] = "default-endpoint-stability",
+                ["status"] = "PASS",
+                ["detail"] = "Default endpoint stability combines callbacks, periodic comparisons, and final comparison.",
+            },
+            new Dictionary<string, object?>
+            {
+                ["id"] = "graceful-observer-stop",
+                ["status"] = "PASS",
+                ["detail"] = "A graceful stop requires callback unregistration and COM cleanup.",
+            },
+        },
+        ["limitations"] = new[]
+        {
+            "PASS applies only to the read-only Core Audio default-endpoint observer component.",
+            "This component does not prove Windows 11 x64, audio routing, browser device selection, signal delivery, meeting continuity, or the absence of recording.",
+            "The observer reads endpoint identifiers and notifications in private process memory but does not capture audio.",
+        },
+    };
+
+    private static Dictionary<string, object?> TestObserverProcessEvidence(int duration) => new()
+    {
+        ["schema"] = ManifestV2.ObserverProcessEvidenceSchema,
+        ["durationMilliseconds"] = duration,
+        ["heartbeatMilliseconds"] = 250,
+        ["readyPublic"] = TestObserverReadyPublic(),
+        ["finalPublic"] = TestObserverFinalPublic(),
+        ["processExitCode"] = 0,
+    };
+
+    private static Dictionary<string, object?> TestSourceVerification() => new()
+    {
+        ["schema"] = "WVAC_PROTECTED_PREFLIGHT_SOURCE_VERIFICATION_V2",
+        ["liveHarnessSelftest"] = new Dictionary<string, object?>
+        {
+            ["processExitCode"] = 0,
+            ["publicResult"] = new Dictionary<string, object?>
+            {
+                ["status"] = "selftest_pass",
+                ["defaults_unchanged"] = false,
+                ["details"] = new Dictionary<string, object?> { ["selftest"] = "derived" },
+            },
+        },
+        ["protectedReceiptsSelftest"] = new Dictionary<string, object?>
+        {
+            ["processExitCode"] = 0,
+            ["publicResult"] = new Dictionary<string, object?>
+            {
+                ["code"] = ContractConstants.PublicCode,
+                ["operation"] = "selftest",
+                ["ok"] = true,
+                ["forward_allowed"] = false,
+                ["restoration_required"] = false,
+                ["state"] = "selftest_pass",
+                ["reason"] = "selftest_pass",
+                ["receipt_store_mutated"] = false,
+                ["system_mutated"] = false,
+            },
+        },
+    };
+
+    private static Dictionary<string, object?> TestEndpointVisibility(bool installed)
+    {
+        Dictionary<string, object?> flowCounts = new()
+        {
+            ["total_count"] = installed ? 4 : 2,
+            ["active_count"] = installed ? 4 : 2,
+            ["disabled_count"] = 0,
+            ["not_present_count"] = 0,
+            ["unplugged_count"] = 0,
+        };
+        Dictionary<string, object?> role = new()
+        {
+            ["candidate_count"] = installed ? 1 : 0,
+            ["classification"] = installed ? "exact_identity" : "absent",
+            ["exact_identity_count"] = installed ? 1 : 0,
+            ["exact_friendly_name_only_count"] = 0,
+            ["composite_friendly_name_only_count"] = 0,
+            ["active_count"] = installed ? 1 : 0,
+            ["disabled_count"] = 0,
+            ["not_present_count"] = 0,
+            ["unplugged_count"] = 0,
+            ["flow_match_count"] = installed ? 1 : 0,
+        };
+        return new Dictionary<string, object?>
+        {
+            ["candidate_count"] = installed ? 4 : 0,
+            ["active_count"] = installed ? 4 : 0,
+            ["disabled_count"] = 0,
+            ["not_present_count"] = 0,
+            ["unplugged_count"] = 0,
+            ["exact_device_description_count"] = installed ? 4 : 0,
+            ["exact_interface_friendly_name_count"] = installed ? 4 : 0,
+            ["exact_friendly_name_count"] = 0,
+            ["composite_friendly_name_count"] = 0,
+            ["flow_match_count"] = installed ? 4 : 0,
+            ["enumerated_endpoints"] = new Dictionary<string, object?>
+            {
+                ["render"] = flowCounts,
+                ["capture"] = flowCounts,
+            },
+            ["roles"] = new Dictionary<string, object?>
+            {
+                ["cable_a_playback"] = role,
+                ["cable_a_recording"] = role,
+                ["cable_b_playback"] = role,
+                ["cable_b_recording"] = role,
+            },
+        };
+    }
+
+    private static JsonElement TestReadinessSample(string phase, bool drift = false)
+    {
+        bool secureBoot = phase is "pre-security" or "bitlocker-suspended" or
+            "testsigning-restored" or "secure-boot-on" or "bitlocker-on";
+        bool testSigning = phase == "testsigning-on";
+        string protection = phase is "pre-security" or "bitlocker-on" ? "On" : "Off";
+        bool bcdPresent = testSigning;
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["code"] = "WVAC_READINESS_V1",
+            ["platformReady"] = true,
+            ["administrator"] = true,
+            ["devgenReady"] = true,
+            ["inf2catReady"] = true,
+            ["signtoolReady"] = true,
+            ["pnputilPresent"] = true,
+            ["toolsReady"] = true,
+            ["packagePresent"] = true,
+            ["packageMatchesX64Build"] = true,
+            ["targetDeviceCount"] = 0,
+            ["targetDriverPackageCount"] = 0,
+            ["targetServiceCount"] = 0,
+            ["targetServiceKeyPresent"] = false,
+            ["targetDriverStoreFolderCount"] = 0,
+            ["targetLegacyDriverBinaryPresent"] = false,
+            ["targetCertificateSelectorKnown"] = false,
+            ["targetCertificateCount"] = null,
+            ["targetCertificatePrivateKeyCount"] = null,
+            ["legacyTestCertificateFamilyReadSucceeded"] = true,
+            ["legacyTestCertificateStoreEntryCount"] = 0,
+            ["legacyTestCertificateUniquePublicCount"] = 0,
+            ["legacyTestCertificatePrivateKeyCount"] = 0,
+            ["secureBootReadSucceeded"] = true,
+            ["secureBoot"] = secureBoot,
+            ["hvciReadSucceeded"] = true,
+            ["hvciConfigured"] = true,
+            ["hvciRunning"] = true,
+            ["virtualizationBasedSecurityStatus"] = 2,
+            ["kernelCodeIntegrityPolicyStatus"] = 2,
+            ["userModeCodeIntegrityPolicyStatus"] = 0,
+            ["codeIntegrityRuntimeReadSucceeded"] = true,
+            ["codeIntegrityRuntimeEnabled"] = true,
+            ["testSigningRuntimeEnabled"] = testSigning,
+            ["hvciKmciRuntimeEnabled"] = true,
+            ["hvciKmciAuditModeEnabled"] = false,
+            ["hvciKmciStrictModeEnabled"] = true,
+            ["bitLockerReadSucceeded"] = true,
+            ["bitLockerProtection"] = protection,
+            ["bitLockerVolumeStatus"] = "FullyEncrypted",
+            ["bitLockerLockStatus"] = "Unlocked",
+            ["bitLockerEncryptionPercentage"] = 100,
+            ["bitLockerRecoveryPasswordProtectorReadSucceeded"] = true,
+            ["bitLockerRecoveryPasswordProtectorCount"] = 1,
+            ["bcdReadSucceeded"] = true,
+            ["bcdTestSigningElementPresent"] = bcdPresent,
+            ["bcdTestSigningValue"] = bcdPresent ? true : null,
+            ["bcdNoIntegrityChecksElementPresent"] = false,
+            ["bcdNoIntegrityChecksValue"] = null,
+            ["cbsPendingRebootReadSucceeded"] = true,
+            ["cbsPendingReboot"] = false,
+            ["windowsUpdatePendingRebootReadSucceeded"] = true,
+            ["windowsUpdatePendingReboot"] = false,
+            ["pendingFileRenameReadSucceeded"] = true,
+            ["pendingFileRenameOperationCount"] = 0,
+            ["pendingFileRenameMentionsTarget"] = false,
+            ["pendingRebootReadSucceeded"] = true,
+            ["pendingReboot"] = drift,
+            ["manualSigningPrechecksPass"] = false,
+            ["installReadinessAsserted"] = false,
+            ["mutatesSystem"] = false,
+        });
+    }
+
+    private static JsonElement TestSnapshotSample(
+        string defaultDigest,
+        string inventoryDigest,
+        JsonElement counts) => StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["status"] = "snapshot_digest",
+            ["defaults_unchanged"] = true,
+            ["details"] = new Dictionary<string, object?>
+            {
+                ["defaultDigest"] = defaultDigest,
+                ["audioInventoryDigest"] = inventoryDigest,
+                ["counts"] = counts,
+            },
+        });
 
     internal static byte[] JsonBytes<T>(T value)
     {
@@ -2936,7 +6261,43 @@ internal static class SelfTests
         }
     }
 
-    private sealed class TempStoreScope : IDisposable
+    internal static SuccessfulSealedStoreScope CreateSuccessfulSealedStoreForOperatorSelfTest()
+    {
+        TempStoreScope scope = new();
+        try
+        {
+            ReceiptOperatorFacade facade = CreateSuccessfulSealedStore(scope);
+            return new SuccessfulSealedStoreScope(scope, facade);
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
+    internal sealed class SuccessfulSealedStoreScope : IDisposable
+    {
+        private readonly TempStoreScope _scope;
+
+        internal SuccessfulSealedStoreScope(
+            TempStoreScope scope,
+            ReceiptOperatorFacade facade)
+        {
+            _scope = scope;
+            Facade = facade;
+        }
+
+        internal ReceiptOperatorFacade Facade { get; }
+
+        internal ReceiptStore Store => _scope.Store;
+
+        internal string RootPath => _scope.RootPath;
+
+        public void Dispose() => _scope.Dispose();
+    }
+
+    internal sealed class TempStoreScope : IDisposable
     {
         private readonly string _top;
 

@@ -33,57 +33,9 @@ internal static class Program
 
             store = ReceiptStore.CreateProduction();
             StoreOutcome outcome;
-            if (args.SequenceEqual(["initialize", "--request-stdin"], StringComparer.Ordinal))
+            if (args.SequenceEqual(["root-absent"], StringComparer.Ordinal))
             {
-                byte[] bytes = StrictJson.ReadBoundedStdin(ContractConstants.InitializeMaximumBytes);
-                try
-                {
-                    InitializeRequest request = InitializeRequest.Parse(bytes);
-                    outcome = store.Initialize(request.Manifest);
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(bytes);
-                }
-            }
-            else if (args.SequenceEqual(["append", "--request-stdin"], StringComparer.Ordinal))
-            {
-                byte[] bytes = StrictJson.ReadBoundedStdin(ContractConstants.AppendMaximumBytes);
-                try
-                {
-                    AppendRequest request = AppendRequest.Parse(bytes);
-                    outcome = store.Append(request);
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(bytes);
-                }
-            }
-            else if (args.SequenceEqual(["verify", "--request-stdin"], StringComparer.Ordinal))
-            {
-                byte[] bytes = StrictJson.ReadBoundedStdin(ContractConstants.RunRequestMaximumBytes);
-                try
-                {
-                    RunRequest request = RunRequest.Parse(bytes);
-                    outcome = store.Verify(request.RunId);
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(bytes);
-                }
-            }
-            else if (args.SequenceEqual(["seal", "--request-stdin"], StringComparer.Ordinal))
-            {
-                byte[] bytes = StrictJson.ReadBoundedStdin(ContractConstants.RunRequestMaximumBytes);
-                try
-                {
-                    RunRequest request = RunRequest.Parse(bytes);
-                    outcome = store.Seal(request.RunId);
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(bytes);
-                }
+                outcome = store.VerifyActive();
             }
             else
             {
@@ -141,20 +93,17 @@ internal static class Program
 
     private static string OperationName(string[] args)
     {
-        if (args.Length == 0)
+        if (args.SequenceEqual(["selftest"], StringComparer.Ordinal))
         {
-            return "invalid";
+            return "selftest";
         }
 
-        return args[0] switch
+        if (args.SequenceEqual(["root-absent"], StringComparer.Ordinal))
         {
-            "selftest" => "selftest",
-            "initialize" => "initialize",
-            "append" => "append",
-            "verify" => "verify",
-            "seal" => "seal",
-            _ => "invalid",
-        };
+            return "root-absent";
+        }
+
+        return "invalid";
     }
 
     private static string ReasonName(Reason reason)

@@ -59,9 +59,20 @@ function Get-FixedOutputClosure {
   param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string[]]$AllowedNames,
-    [Parameter(Mandatory = $true)][string[]]$RuntimeNames
+    [Parameter(Mandatory = $true)][string[]]$RuntimeNames,
+    [Parameter(Mandatory = $true)][string]$ComponentIdPrefix
   )
 
+  if (
+    $ComponentIdPrefix.StartsWith('/') -or
+    $ComponentIdPrefix.EndsWith('/') -or
+    $ComponentIdPrefix.Contains('//') -or
+    $ComponentIdPrefix.Split('/') -contains '.' -or
+    $ComponentIdPrefix.Split('/') -contains '..' -or
+    $ComponentIdPrefix -notmatch '^[A-Za-z0-9.][A-Za-z0-9._/-]*$'
+  ) {
+    throw 'Built output component prefix is invalid.'
+  }
   $rootItem = Get-StrictDirectory -LiteralPath $Root
   $items = @(Get-ChildItem -LiteralPath $rootItem.FullName -Force -ErrorAction Stop)
   if ($items.Count -ne $AllowedNames.Count) {
@@ -79,7 +90,7 @@ function Get-FixedOutputClosure {
   }
   $components = @()
   foreach ($name in $RuntimeNames) {
-    $components += New-ClosureComponent -Id ('output/' + $name) -LiteralPath (Join-Path $rootItem.FullName $name)
+    $components += New-ClosureComponent -Id ($ComponentIdPrefix + '/' + $name) -LiteralPath (Join-Path $rootItem.FullName $name)
   }
   return @($components)
 }
@@ -108,6 +119,104 @@ function Get-DirectoryFileClosure {
     $components += New-ClosureComponent -Id $relative -LiteralPath $file.FullName
   }
   return @($components | Sort-Object -Property id)
+}
+
+function Get-ExactDirectoryMembershipSha256 {
+  param([Parameter(Mandatory = $true)][IO.FileSystemInfo[]]$Items)
+
+  if ($Items.Count -eq 0 -or $Items.Count -gt 512) {
+    throw 'Loader directory membership has an invalid entry count.'
+  }
+  $byName = New-Object 'Collections.Generic.Dictionary[string,IO.FileSystemInfo]' ([StringComparer]::Ordinal)
+  foreach ($item in $Items) {
+    if (
+      (Test-ReparsePoint -Item $item) -or
+      ($item -isnot [IO.FileInfo] -and $item -isnot [IO.DirectoryInfo]) -or
+      [string]::IsNullOrEmpty($item.Name) -or
+      $byName.ContainsKey($item.Name)
+    ) {
+      throw 'Loader directory membership contains an unsupported entry.'
+    }
+    $byName.Add($item.Name, $item)
+  }
+  [string[]]$names = @($byName.Keys)
+  [Array]::Sort($names, [StringComparer]::Ordinal)
+  $stream = New-Object IO.MemoryStream
+  $writer = New-Object IO.BinaryWriter($stream, [Text.UTF8Encoding]::new($false), $true)
+  try {
+    $writer.Write([Text.Encoding]::UTF8.GetBytes("WVAC_LOADER_DIRECTORY_MEMBERSHIP_V1`0"))
+    $writer.Write([int]$names.Count)
+    foreach ($name in $names) {
+      $item = $byName[$name]
+      $writer.Write([byte]$(if ($item.PSIsContainer) { 2 } else { 1 }))
+      $encoded = [Text.Encoding]::UTF8.GetBytes($name)
+      try {
+        $writer.Write([int]$encoded.Length)
+        $writer.Write($encoded)
+      }
+      finally {
+        [Array]::Clear($encoded, 0, $encoded.Length)
+      }
+    }
+    $writer.Flush()
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+      return -join @($sha256.ComputeHash($stream.ToArray()) | ForEach-Object {
+        $_.ToString('x2', [Globalization.CultureInfo]::InvariantCulture)
+      })
+    }
+    finally {
+      $sha256.Dispose()
+    }
+  }
+  finally {
+    $writer.Dispose()
+    $stream.Dispose()
+  }
+}
+
+function Get-LoaderRootClosure {
+  param(
+    [Parameter(Mandatory = $true)][string]$RootId,
+    [Parameter(Mandatory = $true)][string]$Root,
+    [string[]]$PinnedNames = @(),
+    [switch]$PinAdjacentDlls
+  )
+
+  if ($RootId -notmatch '^[A-Za-z0-9.][A-Za-z0-9._/-]*$') {
+    throw 'Loader root identifier is invalid.'
+  }
+  $rootItem = Get-StrictDirectory -LiteralPath $Root
+  $items = @(Get-ChildItem -LiteralPath $rootItem.FullName -Force -ErrorAction Stop)
+  $components = @([pscustomobject][ordered]@{
+    id = 'loader/' + $RootId + '/membership'
+    sha256 = Get-ExactDirectoryMembershipSha256 -Items $items
+  })
+  $pinned = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($name in $PinnedNames) {
+    $item = $items | Where-Object { -not $_.PSIsContainer -and $_.Name -ceq $name }
+    if (@($item).Count -ne 1 -or $pinned.ContainsKey($name)) {
+      throw 'Loader root pinned file is missing or ambiguous.'
+    }
+    $pinned.Add($name, @($item)[0].FullName)
+  }
+  if ($PinAdjacentDlls) {
+    foreach ($item in $items) {
+      if (-not $item.PSIsContainer -and $item.Extension -ieq '.dll') {
+        if (-not $pinned.ContainsKey($item.Name)) {
+          $pinned.Add($item.Name, $item.FullName)
+        }
+      }
+    }
+  }
+  [string[]]$names = @($pinned.Keys)
+  [Array]::Sort($names, [StringComparer]::Ordinal)
+  for ($index = 0; $index -lt $names.Count; $index += 1) {
+    $components += New-ClosureComponent `
+      -Id ('loader/' + $RootId + '/file/' + $index.ToString('D4', [Globalization.CultureInfo]::InvariantCulture)) `
+      -LiteralPath $pinned[$names[$index]]
+  }
+  return @($components)
 }
 
 function Invoke-StrictGit {
@@ -302,9 +411,11 @@ try {
   $programFilesRoot = [Environment]::GetFolderPath('ProgramFiles')
   $systemDirectory = [Environment]::SystemDirectory
   $gitPath = Join-Path $programFilesRoot 'Git\cmd\git.exe'
+  $gitRemoteHttpsPath = Join-Path $programFilesRoot 'Git\mingw64\libexec\git-core\git-remote-https.exe'
   $ghPath = Join-Path $programFilesRoot 'GitHub CLI\gh.exe'
   $nodePath = Join-Path $programFilesRoot 'nodejs\node.exe'
   $windowsPowerShellPath = Join-Path $systemDirectory 'WindowsPowerShell\v1.0\powershell.exe'
+  $cscPath = Join-Path (Split-Path -Parent $systemDirectory) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
   $bcdeditPath = Join-Path $systemDirectory 'bcdedit.exe'
   $pnputilPath = Join-Path $systemDirectory 'pnputil.exe'
   $dotnetRoot = Join-Path $programFilesRoot 'dotnet'
@@ -360,8 +471,12 @@ try {
   $packageRoot = Join-Path $projectRoot 'driver\out\package\Release\Package'
   $liveOutputRoot = Join-Path $projectRoot 'tests\live\Wvac.LiveAudio\bin\Release\net10.0-windows10.0.26100.0\win-x64'
   $receiptsOutputRoot = Join-Path $projectRoot 'tests\live\Wvac.ProtectedReceipts\bin\Release\net10.0-windows10.0.26100.0\win-x64'
+  $operatorOutputRoot = Join-Path $projectRoot 'tests\live\Wvac.ProofOperator\bin\Release\net10.0-windows10.0.26100.0\win-x64'
   $wdkRoot = Join-Path $projectRoot 'packages\Microsoft.Windows.WDK.x64.10.0.26100.6584'
   $sdkRoot = Join-Path $projectRoot 'packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584'
+  $devgenPath = Join-Path $wdkRoot 'c\tools\10.0.26100.0\x64\devgen.exe'
+  $inf2catPath = Join-Path $wdkRoot 'c\bin\10.0.26100.0\x86\Inf2Cat.exe'
+  $signtoolPath = Join-Path $sdkRoot 'c\bin\10.0.26100.0\x64\signtool.exe'
 
   $repositoryCapture = [pscustomobject][ordered]@{
     wvac = Get-RepositoryCapture -GitPath $gitPath -GhPath $ghPath -RepositoryRoot $projectRoot -ExpectedOrigin 'https://github.com/fukamin-lab/windows-virtual-audio-cable.git' -RepositorySlug 'fukamin-lab/windows-virtual-audio-cable'
@@ -398,7 +513,7 @@ try {
     'Wvac.LiveAudio.runtimeconfig.json'
   )
   $liveRuntimeNames = @($liveAllowedNames | Where-Object { $_ -cne 'Wvac.LiveAudio.pdb' })
-  $receiptAllowedNames = @(
+  $protectedReceiptsAllowedNames = @(
     'Microsoft.Windows.SDK.NET.dll',
     'WinRT.Runtime.dll',
     'Wvac.ProtectedReceipts.deps.json',
@@ -407,7 +522,44 @@ try {
     'Wvac.ProtectedReceipts.pdb',
     'Wvac.ProtectedReceipts.runtimeconfig.json'
   )
-  $receiptRuntimeNames = @($receiptAllowedNames | Where-Object { $_ -cne 'Wvac.ProtectedReceipts.pdb' })
+  $protectedReceiptsRuntimeNames = @($protectedReceiptsAllowedNames | Where-Object { $_ -cne 'Wvac.ProtectedReceipts.pdb' })
+  $proofOperatorAllowedNames = @(
+    'Microsoft.Windows.SDK.NET.dll',
+    'WinRT.Runtime.dll',
+    'Wvac.ProofOperator.deps.json',
+    'Wvac.ProofOperator.dll',
+    'Wvac.ProofOperator.exe',
+    'Wvac.ProofOperator.pdb',
+    'Wvac.ProofOperator.runtimeconfig.json',
+    'Wvac.ProtectedReceipts.deps.json',
+    'Wvac.ProtectedReceipts.dll',
+    'Wvac.ProtectedReceipts.exe',
+    'Wvac.ProtectedReceipts.pdb',
+    'Wvac.ProtectedReceipts.runtimeconfig.json'
+  )
+  $proofOperatorRuntimeNames = @($proofOperatorAllowedNames | Where-Object {
+    $_ -cne 'Wvac.ProofOperator.pdb' -and $_ -cne 'Wvac.ProtectedReceipts.pdb'
+  })
+  $loaderSearchComponents = @(
+    Get-LoaderRootClosure -RootId 'output/live-audio' -Root $liveOutputRoot
+    Get-LoaderRootClosure -RootId 'output/protected-receipts' -Root $receiptsOutputRoot
+    Get-LoaderRootClosure -RootId 'output/proof-operator' -Root $operatorOutputRoot
+    Get-LoaderRootClosure -RootId 'dotnet/runtime-parent' -Root (Split-Path -Parent $runtimeDirectory.Item.FullName)
+    Get-LoaderRootClosure -RootId 'dotnet/hostfxr-parent' -Root (Split-Path -Parent $hostFxrDirectory.Item.FullName)
+    Get-LoaderRootClosure -RootId 'dotnet/runtime' -Root $runtimeDirectory.Item.FullName
+    Get-LoaderRootClosure -RootId 'dotnet/hostfxr' -Root $hostFxrDirectory.Item.FullName
+    Get-LoaderRootClosure -RootId 'app/node' -Root (Split-Path -Parent $nodePath) -PinnedNames @('node.exe')
+    Get-LoaderRootClosure -RootId 'app/windows-powershell' -Root (Split-Path -Parent $windowsPowerShellPath) -PinnedNames @('powershell.exe')
+    Get-LoaderRootClosure -RootId 'app/csc' -Root (Split-Path -Parent $cscPath) -PinnedNames @('csc.exe')
+    Get-LoaderRootClosure -RootId 'app/devgen' -Root (Split-Path -Parent $devgenPath) -PinnedNames @('devgen.exe') -PinAdjacentDlls
+    Get-LoaderRootClosure -RootId 'app/inf2cat' -Root (Split-Path -Parent $inf2catPath) -PinnedNames @('Inf2Cat.exe') -PinAdjacentDlls
+    Get-LoaderRootClosure -RootId 'app/signtool' -Root (Split-Path -Parent $signtoolPath) -PinnedNames @('signtool.exe') -PinAdjacentDlls
+    Get-LoaderRootClosure -RootId 'app/git' -Root (Split-Path -Parent $gitPath) -PinnedNames @('git.exe') -PinAdjacentDlls
+    Get-LoaderRootClosure -RootId 'app/git-remote-https' -Root (Split-Path -Parent $gitRemoteHttpsPath) -PinnedNames @('git-remote-https.exe') -PinAdjacentDlls
+    Get-LoaderRootClosure -RootId 'app/gh' -Root (Split-Path -Parent $ghPath) -PinnedNames @('gh.exe') -PinAdjacentDlls
+    Get-LoaderRootClosure -RootId 'cwd/wvac' -Root $projectRoot
+    Get-LoaderRootClosure -RootId 'cwd/observer' -Root $observerRoot
+  )
 
   $capture = [pscustomobject][ordered]@{
     schema = 'WVAC_X64_PIN_CAPTURE_V1'
@@ -421,8 +573,12 @@ try {
     closures = [pscustomobject][ordered]@{
       readiness = @($readinessComponents)
       observer = @($observerComponents)
-      liveHarness = @(Get-FixedOutputClosure -Root $liveOutputRoot -AllowedNames $liveAllowedNames -RuntimeNames $liveRuntimeNames)
-      protectedReceipts = @(Get-FixedOutputClosure -Root $receiptsOutputRoot -AllowedNames $receiptAllowedNames -RuntimeNames $receiptRuntimeNames)
+      liveHarness = @(Get-FixedOutputClosure -Root $liveOutputRoot -AllowedNames $liveAllowedNames -RuntimeNames $liveRuntimeNames -ComponentIdPrefix 'output')
+      protectedReceipts = @(
+        Get-FixedOutputClosure -Root $receiptsOutputRoot -AllowedNames $protectedReceiptsAllowedNames -RuntimeNames $protectedReceiptsRuntimeNames -ComponentIdPrefix 'output/protected-receipts'
+        Get-FixedOutputClosure -Root $operatorOutputRoot -AllowedNames $proofOperatorAllowedNames -RuntimeNames $proofOperatorRuntimeNames -ComponentIdPrefix 'output/proof-operator'
+      )
+      loaderSearch = @($loaderSearchComponents)
     }
     runtimes = [pscustomobject][ordered]@{
       node = [pscustomobject][ordered]@{
@@ -446,9 +602,9 @@ try {
       }
     }
     directTools = [pscustomobject][ordered]@{
-      devgen = Get-StrictSha256 -LiteralPath (Join-Path $wdkRoot 'c\tools\10.0.26100.0\x64\devgen.exe')
-      inf2cat = Get-StrictSha256 -LiteralPath (Join-Path $wdkRoot 'c\bin\10.0.26100.0\x86\Inf2Cat.exe')
-      signtool = Get-StrictSha256 -LiteralPath (Join-Path $sdkRoot 'c\bin\10.0.26100.0\x64\signtool.exe')
+      devgen = Get-StrictSha256 -LiteralPath $devgenPath
+      inf2cat = Get-StrictSha256 -LiteralPath $inf2catPath
+      signtool = Get-StrictSha256 -LiteralPath $signtoolPath
       pnputil = Get-StrictSha256 -LiteralPath $pnputilPath
     }
   }

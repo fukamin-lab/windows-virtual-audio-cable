@@ -23,6 +23,29 @@ export const X64_PROOF_TOOL_PIN_NAMES = Object.freeze([
   "pnputil",
 ]);
 
+const LOADER_ROOT_IDS = Object.freeze([
+  "output/live-audio",
+  "output/protected-receipts",
+  "output/proof-operator",
+  "dotnet/runtime-parent",
+  "dotnet/hostfxr-parent",
+  "dotnet/runtime",
+  "dotnet/hostfxr",
+  "app/node",
+  "app/windows-powershell",
+  "app/csc",
+  "app/devgen",
+  "app/inf2cat",
+  "app/signtool",
+  "app/git",
+  "app/git-remote-https",
+  "app/gh",
+  "cwd/wvac",
+  "cwd/observer",
+]);
+
+const LOADER_FILE_ROOT_IDS = new Set(LOADER_ROOT_IDS.filter((id) => id.startsWith("app/")));
+
 export const X64_PROOF_PIN_COMPONENT_IDS = deepFreeze({
   readiness: [
     "source/tools/Get-WvacV1Readiness.ps1",
@@ -52,12 +75,22 @@ export const X64_PROOF_PIN_COMPONENT_IDS = deepFreeze({
     "output/Wvac.LiveAudio.runtimeconfig.json",
   ],
   protectedReceipts: [
-    "output/Microsoft.Windows.SDK.NET.dll",
-    "output/WinRT.Runtime.dll",
-    "output/Wvac.ProtectedReceipts.deps.json",
-    "output/Wvac.ProtectedReceipts.dll",
-    "output/Wvac.ProtectedReceipts.exe",
-    "output/Wvac.ProtectedReceipts.runtimeconfig.json",
+    "output/protected-receipts/Microsoft.Windows.SDK.NET.dll",
+    "output/protected-receipts/WinRT.Runtime.dll",
+    "output/protected-receipts/Wvac.ProtectedReceipts.deps.json",
+    "output/protected-receipts/Wvac.ProtectedReceipts.dll",
+    "output/protected-receipts/Wvac.ProtectedReceipts.exe",
+    "output/protected-receipts/Wvac.ProtectedReceipts.runtimeconfig.json",
+    "output/proof-operator/Microsoft.Windows.SDK.NET.dll",
+    "output/proof-operator/WinRT.Runtime.dll",
+    "output/proof-operator/Wvac.ProofOperator.deps.json",
+    "output/proof-operator/Wvac.ProofOperator.dll",
+    "output/proof-operator/Wvac.ProofOperator.exe",
+    "output/proof-operator/Wvac.ProofOperator.runtimeconfig.json",
+    "output/proof-operator/Wvac.ProtectedReceipts.deps.json",
+    "output/proof-operator/Wvac.ProtectedReceipts.dll",
+    "output/proof-operator/Wvac.ProtectedReceipts.exe",
+    "output/proof-operator/Wvac.ProtectedReceipts.runtimeconfig.json",
   ],
 });
 
@@ -243,6 +276,41 @@ function normalizeComponents(value, label, expectedIds = null) {
     ) {
       throw new TypeError(`${label} does not match the fixed component policy`);
     }
+  }
+  return components;
+}
+
+function normalizeLoaderSearchComponents(value) {
+  const components = normalizeComponents(value, "Pin capture loader search closure");
+  const ids = new Set(components.map((component) => component.id));
+  const expectedMembershipIds = LOADER_ROOT_IDS.map((root) => `loader/${root}/membership`);
+  if (
+    expectedMembershipIds.some((id) => !ids.has(id)) ||
+    components.filter((component) => component.id.endsWith("/membership")).length !==
+      expectedMembershipIds.length
+  ) {
+    throw new TypeError("Pin capture loader search closure has incomplete root membership");
+  }
+  for (const root of LOADER_ROOT_IDS) {
+    const prefix = `loader/${root}/file/`;
+    const fileIds = components.filter((component) => component.id.startsWith(prefix))
+      .map((component) => component.id)
+      .sort();
+    if (!LOADER_FILE_ROOT_IDS.has(root) && fileIds.length !== 0) {
+      throw new TypeError("Pin capture loader search closure pins an unsupported root file");
+    }
+    if (LOADER_FILE_ROOT_IDS.has(root) && fileIds.length === 0) {
+      throw new TypeError("Pin capture loader search closure omits an application executable");
+    }
+    if (fileIds.some((id, index) => id !== `${prefix}${String(index).padStart(4, "0")}`)) {
+      throw new TypeError("Pin capture loader search closure file indices are not contiguous");
+    }
+  }
+  if (components.some((component) => {
+    if (expectedMembershipIds.includes(component.id)) return false;
+    return !LOADER_ROOT_IDS.some((root) => component.id.startsWith(`loader/${root}/file/`));
+  })) {
+    throw new TypeError("Pin capture loader search closure contains an unknown component");
   }
   return components;
 }
@@ -452,7 +520,7 @@ export function createVerifiedX64ProofPinSet(rawCapture) {
 
   requirePlainObject(
     rawCapture.closures,
-    ["readiness", "observer", "liveHarness", "protectedReceipts"],
+    ["readiness", "observer", "liveHarness", "protectedReceipts", "loaderSearch"],
     "Pin capture closures",
   );
   const closures = Object.fromEntries([
@@ -468,6 +536,7 @@ export function createVerifiedX64ProofPinSet(rawCapture) {
       X64_PROOF_PIN_COMPONENT_IDS[name],
     ),
   ]));
+  closures.loaderSearch = normalizeLoaderSearchComponents(rawCapture.closures.loaderSearch);
 
   const runtimes = normalizeRuntimeFacts(rawCapture.runtimes);
   const directTools = normalizeHashMap(
@@ -494,6 +563,11 @@ export function createVerifiedX64ProofPinSet(rawCapture) {
       version: runtimes.windowsPowerShell.version,
       architecture: runtimes.windowsPowerShell.architecture,
     }),
+  );
+  appendComponent(
+    readinessComponents,
+    "runtime/loader-search-closure",
+    closureSha256("loaderSearch", closures.loaderSearch),
   );
 
   const observerComponents = structuredClone(closures.observer);

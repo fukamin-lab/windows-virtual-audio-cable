@@ -83,6 +83,8 @@ internal static partial class EndpointAttestationSelectorCodec
 {
     public const string Schema = "WVAC_ENDPOINT_ATTESTATION_SELECTOR_V1";
     public const int MaximumInputBytes = 2 * 1024;
+    public const string TargetAbsentSmokeRunId = "12345678-1234-4abc-8def-1234567890ab";
+    public const string TargetAbsentSmokePublishedInf = "oem42.inf";
     private const string DevicePrefix = "ROOT\\FUKAMINVIRTUALAUDIOCABLE\\WVAC_";
 
     [GeneratedRegex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -94,6 +96,11 @@ internal static partial class EndpointAttestationSelectorCodec
 
     public static string DeriveDeviceInstanceId(string runId) =>
         DevicePrefix + runId.Replace("-", string.Empty, StringComparison.Ordinal).ToUpperInvariant();
+
+    public static EndpointAttestationSelector CreateTargetAbsentSmokeSelector() => new(
+        TargetAbsentSmokeRunId,
+        DeriveDeviceInstanceId(TargetAbsentSmokeRunId),
+        TargetAbsentSmokePublishedInf);
 
     public static bool TryReadFromStandardInput(out EndpointAttestationSelector selector,
         out AttestationFailureReason failure)
@@ -742,13 +749,13 @@ internal static class EndpointAttestationSelfTests
 {
     public static EndpointAttestationSelfTestResult Run()
     {
-        const string runId = "12345678-1234-4abc-8def-1234567890ab";
+        const string runId = EndpointAttestationSelectorCodec.TargetAbsentSmokeRunId;
         var selectorJson = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         {
             schema = EndpointAttestationSelectorCodec.Schema,
             runId,
             deviceInstanceId = EndpointAttestationSelectorCodec.DeriveDeviceInstanceId(runId),
-            publishedInf = "oem42.inf"
+            publishedInf = EndpointAttestationSelectorCodec.TargetAbsentSmokePublishedInf
         }));
         var selectorValid = EndpointAttestationSelectorCodec.TryParse(selectorJson,
             out var selector, out _);
