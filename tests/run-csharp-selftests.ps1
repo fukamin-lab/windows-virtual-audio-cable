@@ -1,0 +1,286 @@
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$script:verificationOutputRoot = $null
+$script:verificationTempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+
+function Remove-CSharpVerificationOutput {
+    if ([string]::IsNullOrWhiteSpace($script:verificationOutputRoot)) {
+        return $true
+    }
+
+    try {
+        $outputRoot = [IO.Path]::GetFullPath($script:verificationOutputRoot)
+        $tempRoot = $script:verificationTempRoot.TrimEnd(
+            [IO.Path]::DirectorySeparatorChar,
+            [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        $leafName = [IO.Path]::GetFileName($outputRoot)
+        if (-not $outputRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -or
+            -not $leafName.StartsWith(
+                'wvac-csharp-verification-',
+                [StringComparison]::Ordinal)) {
+            return $false
+        }
+        if ([IO.Directory]::Exists($outputRoot)) {
+            [IO.Directory]::Delete($outputRoot, $true)
+        }
+        $script:verificationOutputRoot = $null
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
+function Stop-CSharpVerification {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Phase,
+        [Parameter(Mandatory = $true)]
+        [string]$Project,
+        [Parameter(Mandatory = $true)]
+        [int]$ExitCode
+    )
+
+    $null = Remove-CSharpVerificationOutput
+    [ordered]@{
+        code = 'WVAC_CSHARP_VERIFICATION_V1'
+        ok = $false
+        configuration = 'Release'
+        scope = 'pure_selftest'
+        failure = [ordered]@{
+            phase = $Phase
+            project = $Project
+            exitCode = $ExitCode
+        }
+    } | ConvertTo-Json -Compress -Depth 4 | Write-Output
+    exit 1
+}
+
+function Test-ExactJsonObjectProperties {
+    param(
+        [AllowNull()]
+        [object]$Value,
+        [Parameter(Mandatory = $true)]
+        [string[]]$ExpectedNames
+    )
+
+    if ($null -eq $Value -or $Value -isnot [pscustomobject]) {
+        return $false
+    }
+    $actualNames = @($Value.PSObject.Properties.Name | Sort-Object)
+    $sortedExpectedNames = @($ExpectedNames | Sort-Object)
+    if ($actualNames.Count -ne $sortedExpectedNames.Count) {
+        return $false
+    }
+    for ($index = 0; $index -lt $actualNames.Count; $index++) {
+        if (-not [string]::Equals(
+                $actualNames[$index],
+                $sortedExpectedNames[$index],
+                [StringComparison]::Ordinal)) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-ExactJsonString {
+    param(
+        [AllowNull()]
+        [object]$Value,
+        [Parameter(Mandatory = $true)]
+        [string]$Expected
+    )
+
+    if ($Value -isnot [string]) {
+        return $false
+    }
+    return [string]::Equals($Value, $Expected, [StringComparison]::Ordinal)
+}
+
+function Test-ExactJsonBoolean {
+    param(
+        [AllowNull()]
+        [object]$Value,
+        [Parameter(Mandatory = $true)]
+        [bool]$Expected
+    )
+
+    if ($Value -isnot [bool]) {
+        return $false
+    }
+    return $Value -eq $Expected
+}
+
+$projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+try {
+    $dotnetPath = (Get-Command 'dotnet.exe' -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+}
+catch {
+    Stop-CSharpVerification -Phase 'discovery' -Project 'dotnet' -ExitCode 1
+}
+
+$targetFramework = 'net10.0-windows10.0.26100.0'
+$runtimeIdentifier = 'win-x64'
+$script:verificationOutputRoot = Join-Path $script:verificationTempRoot (
+    'wvac-csharp-verification-' + [Guid]::NewGuid().ToString('N'))
+try {
+    $null = [IO.Directory]::CreateDirectory($script:verificationOutputRoot)
+}
+catch {
+    Stop-CSharpVerification -Phase 'output-preparation' -Project 'all' -ExitCode 1
+}
+$projects = @(
+    [pscustomobject]@{ Name = 'Wvac.LiveAudio'; LockedRestore = $true },
+    [pscustomobject]@{ Name = 'Wvac.ProtectedReceipts'; LockedRestore = $false },
+    [pscustomobject]@{ Name = 'Wvac.ProofOperator'; LockedRestore = $false }
+) | ForEach-Object {
+    $directory = Join-Path $projectRoot (Join-Path 'tests\live' $_.Name)
+    [pscustomobject]@{
+        Name = $_.Name
+        LockedRestore = $_.LockedRestore
+        ProjectPath = Join-Path $directory ($_.Name + '.csproj')
+        OutputPath = Join-Path $script:verificationOutputRoot $_.Name
+        ExecutablePath = Join-Path (
+            (Join-Path $script:verificationOutputRoot $_.Name)) ($_.Name + '.exe')
+    }
+}
+
+foreach ($project in $projects) {
+    $restoreArguments = @(
+        'restore',
+        $project.ProjectPath,
+        '--runtime',
+        $runtimeIdentifier,
+        '--nologo',
+        '--verbosity',
+        'quiet'
+    )
+    if ($project.LockedRestore) {
+        $restoreArguments += '--locked-mode'
+    }
+    $null = & $dotnetPath @restoreArguments 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Stop-CSharpVerification -Phase 'restore' -Project $project.Name -ExitCode $LASTEXITCODE
+    }
+}
+
+foreach ($project in $projects) {
+    $null = & $dotnetPath build $project.ProjectPath `
+        --configuration Release `
+        --framework $targetFramework `
+        --runtime $runtimeIdentifier `
+        --output $project.OutputPath `
+        --no-restore `
+        --no-incremental `
+        --nologo `
+        --verbosity quiet 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Stop-CSharpVerification -Phase 'build' -Project $project.Name -ExitCode $LASTEXITCODE
+    }
+    if (-not (Test-Path -LiteralPath $project.ExecutablePath -PathType Leaf)) {
+        Stop-CSharpVerification -Phase 'build-output' -Project $project.Name -ExitCode 1
+    }
+}
+
+$results = @()
+foreach ($project in $projects) {
+    $selftestOutput = @(& $project.ExecutablePath selftest 2>$null)
+    $selftestExitCode = $LASTEXITCODE
+    if ($selftestExitCode -ne 0) {
+        Stop-CSharpVerification `
+            -Phase 'selftest' -Project $project.Name -ExitCode $selftestExitCode
+    }
+    $publicLine = (($selftestOutput | ForEach-Object { [string]$_ }) -join "`n").Trim()
+    if ([string]::IsNullOrWhiteSpace($publicLine)) {
+        Stop-CSharpVerification -Phase 'public-output' -Project $project.Name -ExitCode 1
+    }
+    if ($publicLine.Length -lt 2 -or
+        $publicLine[0] -ne '{' -or
+        $publicLine[$publicLine.Length - 1] -ne '}') {
+        Stop-CSharpVerification -Phase 'public-output' -Project $project.Name -ExitCode 1
+    }
+    try {
+        $publicResult = $publicLine | ConvertFrom-Json -ErrorAction Stop
+        $valid = $false
+        $publicMarker = $null
+        if ($project.Name -eq 'Wvac.LiveAudio') {
+            $valid = (Test-ExactJsonObjectProperties $publicResult @(
+                    'status', 'defaults_unchanged', 'details')) -and
+                (Test-ExactJsonString $publicResult.status 'selftest_pass') -and
+                (Test-ExactJsonBoolean $publicResult.defaults_unchanged $false) -and
+                $publicResult.details -is [pscustomobject]
+            $publicMarker = 'selftest_pass'
+        }
+        elseif ($project.Name -eq 'Wvac.ProtectedReceipts') {
+            $valid = (Test-ExactJsonObjectProperties $publicResult @(
+                    'code',
+                    'forward_allowed',
+                    'ok',
+                    'operation',
+                    'reason',
+                    'receipt_store_mutated',
+                    'restoration_required',
+                    'state',
+                    'system_mutated')) -and
+                (Test-ExactJsonString $publicResult.code 'WVAC_PROTECTED_RECEIPTS_V2') -and
+                (Test-ExactJsonString $publicResult.operation 'selftest') -and
+                (Test-ExactJsonBoolean $publicResult.ok $true) -and
+                (Test-ExactJsonBoolean $publicResult.forward_allowed $false) -and
+                (Test-ExactJsonBoolean $publicResult.restoration_required $false) -and
+                (Test-ExactJsonString $publicResult.state 'selftest_pass') -and
+                (Test-ExactJsonString $publicResult.reason 'selftest_pass') -and
+                (Test-ExactJsonBoolean $publicResult.receipt_store_mutated $false) -and
+                (Test-ExactJsonBoolean $publicResult.system_mutated $false)
+            $publicMarker = 'WVAC_PROTECTED_RECEIPTS_V2:selftest_pass'
+        }
+        elseif ($project.Name -eq 'Wvac.ProofOperator') {
+            $valid = (Test-ExactJsonObjectProperties $publicResult @(
+                    'code',
+                    'forwardAllowed',
+                    'gatePassed',
+                    'ok',
+                    'operation',
+                    'reason',
+                    'restorationRequired',
+                    'state',
+                    'systemMutated')) -and
+                (Test-ExactJsonString $publicResult.code 'WVAC_PROOF_OPERATOR_V2') -and
+                (Test-ExactJsonString $publicResult.operation 'selftest') -and
+                (Test-ExactJsonBoolean $publicResult.ok $true) -and
+                (Test-ExactJsonBoolean $publicResult.gatePassed $false) -and
+                (Test-ExactJsonBoolean $publicResult.forwardAllowed $false) -and
+                (Test-ExactJsonBoolean $publicResult.restorationRequired $false) -and
+                (Test-ExactJsonString $publicResult.state 'selftest_pass') -and
+                (Test-ExactJsonString $publicResult.reason 'selftest_pass') -and
+                (Test-ExactJsonBoolean $publicResult.systemMutated $false)
+            $publicMarker = 'WVAC_PROOF_OPERATOR_V2:selftest_pass'
+        }
+    }
+    catch {
+        Stop-CSharpVerification -Phase 'public-output' -Project $project.Name -ExitCode 1
+    }
+    if (-not $valid) {
+        Stop-CSharpVerification -Phase 'public-contract' -Project $project.Name -ExitCode 1
+    }
+
+    $results += [ordered]@{
+        project = $project.Name
+        buildExitCode = 0
+        selftestExitCode = 0
+        publicMarker = $publicMarker
+        status = 'pass'
+    }
+}
+
+$summary = [ordered]@{
+    code = 'WVAC_CSHARP_VERIFICATION_V1'
+    ok = $true
+    configuration = 'Release'
+    scope = 'pure_selftest'
+    projects = $results
+}
+if (-not (Remove-CSharpVerificationOutput)) {
+    Stop-CSharpVerification -Phase 'cleanup' -Project 'all' -ExitCode 1
+}
+$summary | ConvertTo-Json -Compress -Depth 4 | Write-Output

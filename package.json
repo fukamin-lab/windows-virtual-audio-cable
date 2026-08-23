@@ -9,8 +9,9 @@
     "node": "22.x || 24.x"
   },
   "scripts": {
-    "test": "npm run test:core && npm run test:native",
+    "test": "npm run test:core && npm run test:native && npm run test:csharp",
     "test:core": "node --test tests/*.test.mjs",
-    "test:native": "powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/run-native-test.ps1"
+    "test:native": "powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/run-native-test.ps1",
+    "test:csharp": "powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/run-csharp-selftests.ps1"
   }
 }

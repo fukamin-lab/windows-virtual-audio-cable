@@ -40,13 +40,13 @@ Git管理する正規build成果物は未署名のままです。本人承認下
 
 ## ローカル検証
 
-Node.js 22または24 LTSとVisual C++ x64 Build Toolsで実行します。
+Node.js 22または24 LTS、Visual C++ x64 Build Tools、.NET 10 SDKで実行します。
 
 ```powershell
 npm test
 ```
 
-このtestはtransport契約、A/B分離、provenance境界に加え、`tests/native/cable_ring_core_test.cpp`をx64 native codeとしてbuild・実行します。native testはkernel wrapperと同じ`shared/CableRingCore.h`を使いますが、WDK buildや実音声の代替ではありません。
+このtestはtransport契約、A/B分離、provenance境界に加え、`tests/native/cable_ring_core_test.cpp`をx64 native codeとしてbuild・実行し、`Wvac.LiveAudio`、`Wvac.ProtectedReceipts`、`Wvac.ProofOperator`をRelease buildしてpure `selftest`を実行します。C# laneだけを再実行する場合は`npm run test:csharp`を使います。native／C# testはWDK build、driver install、実endpoint、実音声の代替ではありません。
 
 Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で固定するMS-PL本文とSysVAD raw blob、および上流との差分を読みやすく保つSysVAD由来のproduct forkだけは、`.gitattributes`の固定pathで行末空白検査から除外します。新規Cable table、transport、INF、testは例外に含めません。raw snapshotはSHA-256検査でも保護します。
 

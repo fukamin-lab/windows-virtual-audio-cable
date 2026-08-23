@@ -10,10 +10,15 @@ internal static class SelfTests
 {
     private const string TestRunId = "e5075e8b-e606-4f56-9c92-1d879cf36910";
 
-    internal static bool Run()
+    internal static bool Run(
+        IProofWorkflowDriver productionWorkflowDriver,
+        IEphemeralProcessSafetyReader productionProcessSafetyReader)
     {
         try
         {
+            ProductionWiringGuardTests(
+                productionWorkflowDriver,
+                productionProcessSafetyReader);
             StrictCliTests();
             ProcessShapeTests();
             FixedBindingAndNativeSmokePureTests();
@@ -30,6 +35,25 @@ internal static class SelfTests
         {
             return false;
         }
+    }
+
+    private static void ProductionWiringGuardTests(
+        IProofWorkflowDriver productionWorkflowDriver,
+        IEphemeralProcessSafetyReader productionProcessSafetyReader)
+    {
+        ProductionWiringGuard.RequireUnavailable(
+            productionWorkflowDriver,
+            productionProcessSafetyReader);
+        ExpectReason(
+            () => ProductionWiringGuard.RequireUnavailable(
+                new RecordingWorkflowDriver(),
+                new UnavailableEphemeralProcessSafetyReader()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequireUnavailable(
+                new UnavailableProofWorkflowDriver(),
+                SafeEphemeralReader()),
+            OperatorReason.ProcessRejected);
     }
 
     private static void StrictCliTests()
@@ -153,6 +177,29 @@ internal static class SelfTests
             "internal_failure");
         Require(bootstrapFailureDocument.RootElement.GetProperty("restorationRequired").GetBoolean());
         Require(bootstrapFailureDocument.RootElement.GetProperty("systemMutated").GetBoolean());
+
+        Func<bool>[] isolatedSelftestFailures =
+        [
+            static () => false,
+            () => throw new InvalidOperationException(secret),
+        ];
+        foreach (Func<bool> isolatedFailure in isolatedSelftestFailures)
+        {
+            using MemoryStream isolatedOutput = new();
+            int isolatedExit = CommandLineHost.RunIsolatedSelftestAsync(
+                isolatedOutput,
+                isolatedFailure,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(isolatedExit == 1);
+            string isolatedPublic = Encoding.UTF8.GetString(isolatedOutput.ToArray());
+            Require(!isolatedPublic.Contains(secret, StringComparison.Ordinal));
+            using JsonDocument isolatedDocument = JsonDocument.Parse(isolatedPublic);
+            Require(!isolatedDocument.RootElement.GetProperty("ok").GetBoolean());
+            Require(!isolatedDocument.RootElement.GetProperty("restorationRequired").GetBoolean());
+            Require(!isolatedDocument.RootElement.GetProperty("systemMutated").GetBoolean());
+            Require(isolatedDocument.RootElement.GetProperty("reason").GetString() ==
+                "selftest_failed");
+        }
     }
 
     private static void ProcessShapeTests()

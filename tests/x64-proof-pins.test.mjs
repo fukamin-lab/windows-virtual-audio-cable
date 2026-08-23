@@ -282,9 +282,13 @@ test("the loader namespace closure is exact and transitively bound by readiness"
   );
 
   const membershipDrift = rawCapture();
-  membershipDrift.closures.loaderSearch.find(
+  const membership = membershipDrift.closures.loaderSearch.find(
     (component) => component.id === "loader/output/proof-operator/membership",
-  ).sha256 = digest("f");
+  );
+  assert.ok(membership);
+  const driftSha256 = membership.sha256 === digest("0") ? digest("1") : digest("0");
+  assert.notEqual(driftSha256, membership.sha256);
+  membership.sha256 = driftSha256;
   const repinned = createVerifiedX64ProofPinSet(membershipDrift);
   assert.notEqual(repinned.toolPins.readiness, baseline.toolPins.readiness);
   assert.notEqual(repinned.pinSetSha256, baseline.pinSetSha256);

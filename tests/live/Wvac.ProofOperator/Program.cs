@@ -20,15 +20,26 @@ internal static class Program
         Func<bool> runSelftests;
         try
         {
+            (IProofWorkflowDriver workflowDriver,
+                IEphemeralProcessSafetyReader processSafetyReader) =
+                CreateProductionFailClosedWiring();
+            if (args.SequenceEqual(["selftest"], StringComparer.Ordinal))
+            {
+                return await CommandLineHost.RunIsolatedSelftestAsync(
+                    Console.OpenStandardOutput(),
+                    () => SelfTests.Run(workflowDriver, processSafetyReader),
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+
             (PinBoundProcessBindingController controller, FixedProcessRunner runner) =
                 ProductionProcessBindings.CreateBootstrap();
             proofOperator = new ProofOperatorService(
                 ReceiptOperatorFacade.CreateProduction(),
                 new ProductionPreflightEvidenceCollector(
                     new ProductionPreflightPinBoundProcessSessionFactory(controller, runner)),
-                new UnavailableProofWorkflowDriver(),
-                new UnavailableEphemeralProcessSafetyReader());
-            runSelftests = SelfTests.Run;
+                workflowDriver,
+                processSafetyReader);
+            runSelftests = () => SelfTests.Run(workflowDriver, processSafetyReader);
         }
         catch
         {
@@ -44,6 +55,17 @@ internal static class Program
             runSelftests,
             requireWindows: true,
             CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private static (
+        IProofWorkflowDriver WorkflowDriver,
+        IEphemeralProcessSafetyReader ProcessSafetyReader) CreateProductionFailClosedWiring()
+    {
+        IProofWorkflowDriver workflowDriver = new UnavailableProofWorkflowDriver();
+        IEphemeralProcessSafetyReader processSafetyReader =
+            new UnavailableEphemeralProcessSafetyReader();
+        ProductionWiringGuard.RequireUnavailable(workflowDriver, processSafetyReader);
+        return (workflowDriver, processSafetyReader);
     }
 }
 

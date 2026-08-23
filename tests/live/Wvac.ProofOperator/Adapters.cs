@@ -185,6 +185,22 @@ internal sealed class UnavailableProofWorkflowDriver : IProofWorkflowDriver
     }
 }
 
+internal static class ProductionWiringGuard
+{
+    internal static void RequireUnavailable(
+        IProofWorkflowDriver workflowDriver,
+        IEphemeralProcessSafetyReader processSafetyReader)
+    {
+        ArgumentNullException.ThrowIfNull(workflowDriver);
+        ArgumentNullException.ThrowIfNull(processSafetyReader);
+        if (workflowDriver.GetType() != typeof(UnavailableProofWorkflowDriver) ||
+            processSafetyReader.GetType() != typeof(UnavailableEphemeralProcessSafetyReader))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+    }
+}
+
 internal sealed record CertificateSnapshot(
     bool ReadSucceeded,
     int StoreEntryCount,

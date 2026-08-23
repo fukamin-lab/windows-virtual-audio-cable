@@ -30,6 +30,37 @@ function pinComponents(ids, character) {
   return ids.map((id) => ({ id, sha256: digest(character) }));
 }
 
+function loaderSearchComponents() {
+  const roots = [
+    "output/live-audio",
+    "output/protected-receipts",
+    "output/proof-operator",
+    "dotnet/runtime-parent",
+    "dotnet/hostfxr-parent",
+    "dotnet/runtime",
+    "dotnet/hostfxr",
+    "app/node",
+    "app/windows-powershell",
+    "app/csc",
+    "app/devgen",
+    "app/inf2cat",
+    "app/signtool",
+    "app/git",
+    "app/git-remote-https",
+    "app/gh",
+    "cwd/wvac",
+    "cwd/observer",
+  ];
+  return [
+    ...pinComponents(roots.map((root) => `loader/${root}/membership`), "5"),
+    ...pinComponents(
+      roots.filter((root) => root.startsWith("app/"))
+        .map((root) => `loader/${root}/file/0000`),
+      "6",
+    ),
+  ];
+}
+
 function pinRepository(head, tree) {
   return {
     branch: "main",
@@ -61,6 +92,7 @@ function pinSet() {
         X64_PROOF_PIN_COMPONENT_IDS.protectedReceipts,
         "4",
       ),
+      loaderSearch: loaderSearchComponents(),
     },
     runtimes: {
       node: { version: "22.14.0", architecture: "x64", sha256: digest("5") },

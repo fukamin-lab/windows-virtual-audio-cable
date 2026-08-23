@@ -18,22 +18,10 @@ internal static class CommandLineHost
         {
             if (args.Length == 1 && string.Equals(args[0], "selftest", StringComparison.Ordinal))
             {
-                bool passed = runSelftests();
-                FailureSafetyState safety = ReadFailureSafetyState(proofOperator);
-                await WriteResultAsync(
+                return await RunIsolatedSelftestAsync(
                     output,
-                    new OperatorPublicResult(
-                        OperatorContract.PublicCode,
-                        "selftest",
-                        passed,
-                        GatePassed: false,
-                        ForwardAllowed: false,
-                        safety.RestorationRequiredConservatively,
-                        passed ? "selftest_pass" : "selftest_failed",
-                        passed ? "selftest_pass" : "selftest_failed",
-                        SystemMutated: safety.MutationMayHaveOccurred),
+                    runSelftests,
                     cancellationToken).ConfigureAwait(false);
-                return passed ? 0 : 1;
             }
 
             if (requireWindows && !OperatingSystem.IsWindows())
@@ -123,6 +111,39 @@ internal static class CommandLineHost
             await WriteResultAsync(output, result, CancellationToken.None).ConfigureAwait(false);
             return 4;
         }
+    }
+
+    internal static async Task<int> RunIsolatedSelftestAsync(
+        Stream output,
+        Func<bool> runSelftests,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(runSelftests);
+        bool passed;
+        try
+        {
+            passed = runSelftests();
+        }
+        catch
+        {
+            passed = false;
+        }
+
+        await WriteResultAsync(
+            output,
+            new OperatorPublicResult(
+                OperatorContract.PublicCode,
+                "selftest",
+                passed,
+                GatePassed: false,
+                ForwardAllowed: false,
+                RestorationRequired: false,
+                passed ? "selftest_pass" : "selftest_failed",
+                passed ? "selftest_pass" : "selftest_failed",
+                SystemMutated: false),
+            cancellationToken).ConfigureAwait(false);
+        return passed ? 0 : 1;
     }
 
     private static string OperationName(string[] args)

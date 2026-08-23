@@ -88,3 +88,15 @@ Compare this Codex implementation with the Station 2 result before deciding whic
 - Do not operate a real Zoom/Voice AI account or transmit real/private/meeting audio.
 - Do not merge Station/prep branches automatically.
 - Do not describe missing, failed, detached, or unexecuted verification as PASS.
+
+## 2026-08-23 Control Tower correction
+
+This append-only correction preserves the 2026-08-22 handoff as historical evidence. For work resumed from exact pause SHA `ca5e7f587648dedb2d0b3a636108eac4fb74b83c`, it supersedes only Incomplete item 1, the loader-related Current blocker, Exact next action item 2, and any reading of the Tests count or PASS lines as fresh current-tree verification.
+
+- At the exact pause SHA, `src/reference/x64-proof-pins.mjs` already appended `runtime/loader-search-closure`, derived from normalized `closures.loaderSearch`, to `readinessComponents`. The product binding was present and was not redesigned in the resumed candidate.
+- The loader test failure was a negative-fixture no-op: `loader/output/proof-operator/membership` already had `f` x 64 while the mutation assigned `digest("f")`. The candidate changes only the fixture, explicitly proves the replacement digest differs, and retains the existing product-level readiness and whole-pin-set drift assertions.
+- The proof-plan cascade came from its valid-pin fixture omitting the now-required `closures.loaderSearch`; the candidate adds the minimal fixed loader-search closure without relaxing product validation.
+- `57/58 PASS` remains only a dated run note, not the current tree's test count or status. On the resumed candidate, the focused pin/plan command passed 26/26 and `npm run test:core` passed 113/113. The Release build and `git diff --check` PASS labels above likewise remain historical pre-final-document observations; the detached selftests whose exact output was not captured remain uncaptured.
+- The candidate's corrected `npm run test:csharp` lane Release-built all three C# projects and received exit 0 with `selftest_pass` from LiveAudio, ProtectedReceipts, and ProofOperator. Its first wrapper run had already received exit 0 from LiveAudio and ProtectedReceipts but then failed on an incorrect camelCase check for ProtectedReceipts' snake_case public fields; after correcting that wrapper defect, the complete lane reran successfully. This is software-only evidence and does not initialize production preflight or prove any device/audio behavior.
+- `npm run test:native` passed the portable `cable_ring_core_test.cpp` lane. It is not the opt-in ProofOperator native process smoke, production preflight, driver, endpoint, or real-audio proof; those were not run.
+- No other dated incomplete item or device-only finding is adjudicated by this correction.
