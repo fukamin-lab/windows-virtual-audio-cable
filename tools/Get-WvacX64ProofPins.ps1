@@ -226,11 +226,119 @@ function Invoke-StrictGit {
     [Parameter(Mandatory = $true)][string[]]$Arguments
   )
 
-  $output = @(& $GitPath '-C' $RepositoryRoot @Arguments 2>$null)
-  if ($LASTEXITCODE -ne 0) {
+  $result = Invoke-BoundedProcess `
+    -FilePath $GitPath `
+    -Arguments (@('-C', $RepositoryRoot) + $Arguments) `
+    -TimeoutMilliseconds 120000
+  if ($result.ExitCode -ne 0) {
     throw 'Git read-back failed.'
   }
-  return @($output)
+  return @($result.StdoutLines)
+}
+
+function ConvertTo-StrictProcessArguments {
+  param([Parameter(Mandatory = $true)][string[]]$Values)
+
+  $quoted = @()
+  foreach ($value in $Values) {
+    if (
+      $null -eq $value -or
+      $value.Contains('"') -or
+      $value.Contains("`r") -or
+      $value.Contains("`n") -or
+      $value.EndsWith('\')
+    ) {
+      throw 'Bounded process argument is not representable.'
+    }
+    $quoted += '"' + $value + '"'
+  }
+  return [string]::Join(' ', $quoted)
+}
+
+function Invoke-BoundedProcess {
+  param(
+    [Parameter(Mandatory = $true)][string]$FilePath,
+    [Parameter(Mandatory = $true)][string[]]$Arguments,
+    [int]$TimeoutMilliseconds = 30000,
+    [string]$StandardInput = '',
+    [int]$MaximumOutputCharacters = 1048576
+  )
+
+  if ($TimeoutMilliseconds -le 0 -or $MaximumOutputCharacters -le 0) {
+    throw 'Bounded process policy is invalid.'
+  }
+  $leaf = Get-StrictLeaf -LiteralPath $FilePath
+  $startInfo = New-Object Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $leaf.FullName
+  $startInfo.Arguments = ConvertTo-StrictProcessArguments -Values $Arguments
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardInput = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  foreach ($name in @($startInfo.EnvironmentVariables.Keys)) {
+    if ([string]$name -like 'NODE_*') {
+      [void]$startInfo.EnvironmentVariables.Remove([string]$name)
+    }
+  }
+  $process = New-Object Diagnostics.Process
+  $process.StartInfo = $startInfo
+  $originalInputEncoding = [Console]::InputEncoding
+  try {
+    # Windows PowerShell 5.1 derives redirected StandardInput from this
+    # setting and otherwise may prefix UTF-8 input with a BOM.
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+    if (-not $process.Start()) {
+      throw 'Bounded process start failed.'
+    }
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $stdinTask = $process.StandardInput.WriteAsync($StandardInput)
+    if (-not $stdinTask.Wait([Math]::Min($TimeoutMilliseconds, 30000))) {
+      try { $process.Kill() } catch { }
+      throw 'Bounded process stdin timed out.'
+    }
+    $process.StandardInput.Close()
+    if (-not $process.WaitForExit($TimeoutMilliseconds)) {
+      try { $process.Kill() } catch { }
+      [void]$process.WaitForExit(5000)
+      throw 'Bounded process timed out.'
+    }
+    # The process is already exited; this parameterless call only drains the
+    # asynchronous pipe completion notifications and cannot wait on child work.
+    $process.WaitForExit()
+    if (-not $stdoutTask.Wait(5000) -or -not $stderrTask.Wait(5000)) {
+      throw 'Bounded process output drain failed.'
+    }
+    $stdout = [string]$stdoutTask.Result
+    $stderr = [string]$stderrTask.Result
+    if (
+      $stdout.Length -gt $MaximumOutputCharacters -or
+      $stderr.Length -gt $MaximumOutputCharacters
+    ) {
+      throw 'Bounded process output limit exceeded.'
+    }
+    $trimmed = $stdout.TrimEnd("`r", "`n")
+    $lines = if ([string]::IsNullOrEmpty($trimmed)) {
+      @()
+    }
+    else {
+      @($trimmed -split "`r?`n")
+    }
+    return [pscustomobject][ordered]@{
+      ExitCode = $process.ExitCode
+      Stdout = $stdout
+      StdoutLines = $lines
+    }
+  }
+  finally {
+    try {
+      $process.Dispose()
+    }
+    finally {
+      [Console]::InputEncoding = $originalInputEncoding
+    }
+  }
 }
 
 function Get-RepositoryCapture {
@@ -249,12 +357,20 @@ function Get-RepositoryCapture {
   $trackingHead = [string](@(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('rev-parse', 'refs/remotes/origin/main'))[0])
   $origin = [string](@(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('remote', 'get-url', 'origin'))[0])
   $status = @(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('status', '--porcelain=v1', '--untracked-files=all'))
+  $indexFlags = @(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('ls-files', '-v'))
+  if (@($indexFlags | Where-Object { $_ -cmatch '^(?:[a-z]|S) ' }).Count -ne 0) {
+    throw 'Git index contains a hidden-worktree flag.'
+  }
   $remoteLines = @(Invoke-StrictGit -GitPath $GitPath -RepositoryRoot $root.FullName -Arguments @('ls-remote', '--refs', 'origin', 'refs/heads/main'))
   if ($remoteLines.Count -ne 1 -or $remoteLines[0] -notmatch '^(?<sha>[a-f0-9]{40})\s+refs/heads/main$') {
     throw 'Git live remote read-back was not exact.'
   }
-  $remoteMetadataLines = @(& $GhPath 'repo' 'view' $RepositorySlug '--json' 'nameWithOwner,isPrivate,isArchived' 2>$null)
-  if ($LASTEXITCODE -ne 0 -or $remoteMetadataLines.Count -ne 1) {
+  $remoteMetadataResult = Invoke-BoundedProcess `
+    -FilePath $GhPath `
+    -Arguments @('repo', 'view', $RepositorySlug, '--json', 'nameWithOwner,isPrivate,isArchived') `
+    -TimeoutMilliseconds 120000
+  $remoteMetadataLines = @($remoteMetadataResult.StdoutLines)
+  if ($remoteMetadataResult.ExitCode -ne 0 -or $remoteMetadataLines.Count -ne 1) {
     throw 'Private repository metadata read-back failed.'
   }
   $remoteMetadata = $remoteMetadataLines[0] | ConvertFrom-Json -ErrorAction Stop
@@ -311,61 +427,21 @@ function Invoke-VerifiedPinCanonicalizer {
     [string]$ExpectedSha256
   )
 
-  if ($NodePath.Contains('"') -or $VerifierPath.Contains('"')) {
-    throw 'Pin verifier launch path is invalid.'
-  }
-  $arguments = '"' + $VerifierPath + '" verify'
+  $arguments = @($VerifierPath, 'verify')
   if (-not [string]::IsNullOrEmpty($ExpectedSha256)) {
-    $arguments += ' --expected-pin-set-sha256 ' + $ExpectedSha256.ToLowerInvariant()
+    $arguments += @('--expected-pin-set-sha256', $ExpectedSha256.ToLowerInvariant())
   }
-  $originalInputEncoding = [Console]::InputEncoding
-  $process = $null
-  try {
-    # Windows PowerShell 5.1 otherwise prefixes redirected stdin with its UTF-8 BOM.
-    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
-    $startInfo = New-Object Diagnostics.ProcessStartInfo
-    $startInfo.FileName = $NodePath
-    $startInfo.Arguments = $arguments
-    $startInfo.UseShellExecute = $false
-    $startInfo.CreateNoWindow = $true
-    $startInfo.RedirectStandardInput = $true
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    foreach ($name in @($startInfo.EnvironmentVariables.Keys)) {
-      if ([string]$name -like 'NODE_*') {
-        [void]$startInfo.EnvironmentVariables.Remove([string]$name)
-      }
-    }
-
-    $process = New-Object Diagnostics.Process
-    $process.StartInfo = $startInfo
-    if (-not $process.Start()) {
-      throw 'Pin verifier could not start.'
-    }
-    $process.StandardInput.Write($CaptureJson)
-    $process.StandardInput.Close()
-    $stdout = $process.StandardOutput.ReadToEnd()
-    [void]$process.StandardError.ReadToEnd()
-    $process.WaitForExit()
-    if ($process.ExitCode -ne 0) {
-      throw 'Pin verifier rejected the capture.'
-    }
-    $trimmed = $stdout.TrimEnd("`r", "`n")
-    if ([string]::IsNullOrEmpty($trimmed) -or $trimmed.Contains("`r") -or $trimmed.Contains("`n")) {
-      throw 'Pin verifier output was not one line.'
-    }
-    return $trimmed
+  $result = Invoke-BoundedProcess `
+    -FilePath $NodePath `
+    -Arguments $arguments `
+    -TimeoutMilliseconds 30000 `
+    -StandardInput $CaptureJson
+  if ($result.ExitCode -ne 0 -or $result.StdoutLines.Count -ne 1) {
+    throw 'Pin verifier rejected the capture.'
   }
-  finally {
-    try {
-      if ($null -ne $process) {
-        $process.Dispose()
-      }
-    }
-    finally {
-      [Console]::InputEncoding = $originalInputEncoding
-    }
-  }
+  # PowerShell unwraps a one-element array stored on a PSCustomObject. Re-wrap
+  # before indexing so the first result is the line, not its first character.
+  return [string]@($result.StdoutLines)[0]
 }
 
 try {

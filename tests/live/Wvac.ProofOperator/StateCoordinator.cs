@@ -20,24 +20,48 @@ internal interface IProofOperator
         CancellationToken cancellationToken);
 }
 
+internal interface IApprovalAuthority
+{
+    ApprovalGrantV2? TryIssue(ManifestV2.ValidatedPreflightV2 validatedPreflight);
+}
+
+internal sealed class UnavailableApprovalAuthority : IApprovalAuthority
+{
+    internal static readonly UnavailableApprovalAuthority Instance = new();
+
+    private UnavailableApprovalAuthority()
+    {
+    }
+
+    public ApprovalGrantV2? TryIssue(
+        ManifestV2.ValidatedPreflightV2 validatedPreflight)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        return null;
+    }
+}
+
 internal sealed class ProofOperatorService : IProofOperator
 {
     private readonly ReceiptOperatorFacade _receiptAuthority;
     private readonly IPreflightEvidenceCollector _preflightCollector;
     private readonly IProofWorkflowDriver _workflowDriver;
     private readonly IEphemeralProcessSafetyReader _processSafety;
+    private readonly IApprovalAuthority _approvalAuthority;
 
     internal ProofOperatorService(
         ReceiptOperatorFacade receiptAuthority,
         IPreflightEvidenceCollector preflightCollector,
         IProofWorkflowDriver workflowDriver,
-        IEphemeralProcessSafetyReader processSafety)
+        IEphemeralProcessSafetyReader processSafety,
+        IApprovalAuthority? approvalAuthority = null)
     {
         _receiptAuthority = receiptAuthority ?? throw new ArgumentNullException(nameof(receiptAuthority));
         _preflightCollector = preflightCollector ??
             throw new ArgumentNullException(nameof(preflightCollector));
         _workflowDriver = workflowDriver ?? throw new ArgumentNullException(nameof(workflowDriver));
         _processSafety = processSafety ?? throw new ArgumentNullException(nameof(processSafety));
+        _approvalAuthority = approvalAuthority ?? UnavailableApprovalAuthority.Instance;
     }
 
     public FailureSafetyState ReadFailureSafetyState()
@@ -147,12 +171,30 @@ internal sealed class ProofOperatorService : IProofOperator
                     OperatorReason.PinGateFailed);
             }
 
+            ApprovalGrantV2? approval;
+            try
+            {
+                approval = _approvalAuthority.TryIssue(validated);
+            }
+            catch
+            {
+                approval = null;
+            }
+            if (approval is null || !approval.TryActivate(validated))
+            {
+                return Failure(
+                    "preflight",
+                    gatePassed: false,
+                    state: "approval_required",
+                    OperatorReason.ApprovalRequired);
+            }
+
             RecoverySnapshot initialized;
             try
             {
                 try
                 {
-                    initialized = _receiptAuthority.RecoverInitializationV2(validated);
+                    initialized = _receiptAuthority.RecoverInitializationV2(validated, approval);
                 }
                 catch (Exception recoveryException) when (
                     recoveryException is DirectoryNotFoundException ||
@@ -176,7 +218,8 @@ internal sealed class ProofOperatorService : IProofOperator
                     {
                         initialized = _receiptAuthority.InitializeV2(
                             validated,
-                            collection.PrivacyDigestKey);
+                            collection.PrivacyDigestKey,
+                            approval);
                     }
                     catch (ReceiptException cleanupException)
                     {
@@ -453,14 +496,12 @@ internal sealed class ProofOperatorService : IProofOperator
             }
 
             PrivacySafeFinalEvidence cleaned = _receiptAuthority.CleanupSealedRun();
-            PrivacySafeFinalEvidence marker =
-                _receiptAuthority.ReadPrivacySafeFinalEvidence();
-            if (before != cleaned || cleaned != marker ||
-                !FinalEvidenceMatches(marker, expectedPinSetSha256))
+            if (before != cleaned ||
+                !FinalEvidenceMatches(cleaned, expectedPinSetSha256))
             {
                 return FinalEvidenceUnavailable(operation, gatePassed: true);
             }
-            return CompletedCleanup(operation, marker);
+            return CompletedCleanup(operation, cleaned);
         }
         catch
         {
@@ -475,11 +516,12 @@ internal sealed class ProofOperatorService : IProofOperator
     {
         try
         {
-            PrivacySafeFinalEvidence marker =
+            PrivacySafeFinalEvidence activeEvidence =
                 _receiptAuthority.ReadPrivacySafeFinalEvidence();
-            return FinalEvidenceMatches(marker, expectedPinSetSha256)
-                ? CompletedCleanup(operation, marker)
-                : FinalEvidenceBindingFailure(operation, marker, expectedPinSetSha256);
+            return FinalEvidenceMatches(activeEvidence, expectedPinSetSha256)
+                ? FinalEvidenceUnavailable(operation, gatePassed: true)
+                : FinalEvidenceBindingFailure(
+                    operation, activeEvidence, expectedPinSetSha256);
         }
         catch (ReceiptException exception) when (
             exception.Reason == Wvac.ProtectedReceipts.Reason.RunNotFound)
@@ -501,13 +543,12 @@ internal sealed class ProofOperatorService : IProofOperator
         try
         {
             PrivacySafeFinalEvidence cleaned = _receiptAuthority.CleanupSealedRun();
-            PrivacySafeFinalEvidence marker =
-                _receiptAuthority.ReadPrivacySafeFinalEvidence();
-            if (cleaned != marker || !FinalEvidenceMatches(marker, expectedPinSetSha256))
+            if (!FinalEvidenceMatches(cleaned, expectedPinSetSha256))
             {
-                return FinalEvidenceBindingFailure(operation, marker, expectedPinSetSha256);
+                return FinalEvidenceBindingFailure(
+                    operation, cleaned, expectedPinSetSha256);
             }
-            return CompletedCleanup(operation, marker);
+            return CompletedCleanup(operation, cleaned);
         }
         catch
         {
@@ -760,6 +801,7 @@ internal sealed class ProofOperatorService : IProofOperator
         OperatorReason.UnsupportedCommand => "unsupported_command",
         OperatorReason.UnsupportedPlatform => "unsupported_platform",
         OperatorReason.PreflightRequired => "preflight_required",
+        OperatorReason.ApprovalRequired => "approval_required",
         OperatorReason.PinGateFailed => "pin_gate_failed",
         OperatorReason.ReadinessGateFailed => "readiness_gate_failed",
         OperatorReason.EvidenceGateFailed => "evidence_gate_failed",

@@ -64,9 +64,22 @@ internal static class ManifestV2
         {
             ApprovedPinSetSha256 = approvedPinSetSha256;
             _result = result;
+            ApprovalBindingSha256 = DomainSha256(
+                "WVAC_PROTECTED_APPROVAL_BINDING_V1",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["approvedPinSetSha256"] = approvedPinSetSha256,
+                    ["machineBaselineSha256"] = result.BaselineSha256,
+                    ["proofOperationsSha256"] = TrialMatrix.CanonicalSha256,
+                }));
         }
 
         internal string ApprovedPinSetSha256 { get; }
+
+        // Binds approval to the exact repository/package pin, observed machine
+        // baseline, and fixed proof operation set. It is derived only after the
+        // complete read-only preflight evidence has passed strict validation.
+        internal string ApprovalBindingSha256 { get; }
 
         internal static ValidatedPreflightV2 Parse(JsonElement element)
         {
@@ -179,7 +192,7 @@ internal static class ManifestV2
         "windowsUpdatePendingRebootReadSucceeded", "windowsUpdatePendingReboot",
         "pendingFileRenameReadSucceeded", "pendingFileRenameOperationCount",
         "pendingFileRenameMentionsTarget", "pendingRebootReadSucceeded", "pendingReboot",
-        "manualSigningPrechecksPass", "installReadinessAsserted", "mutatesSystem",
+        "manualSigningPrechecksStatus", "installReadinessStatus", "mutatesSystem",
     ];
 
     private static readonly Regex IsoUtcPattern = new(
@@ -907,6 +920,9 @@ internal static class ManifestV2
             {
                 throw new ReceiptException(invalidReason);
             }
+            _ = RequireOneOf(value["manualSigningPrechecksStatus"], 64,
+                "pass", "fail", "unknown", "not_executed_missing_certificate_selector");
+            _ = RequireOneOf(value["installReadinessStatus"], "not_executed");
 
             JsonElement canonical = StrictJson.ToElement(ReadinessNames.ToDictionary(
                 static name => name,
@@ -1638,9 +1654,15 @@ internal static class ManifestV2
         _ => throw new ReceiptException(Reason.InvalidRequest),
     };
 
-    private static string RequireOneOf(JsonElement element, params string[] values)
+    private static string RequireOneOf(JsonElement element, params string[] values) =>
+        RequireOneOf(element, 32, values);
+
+    private static string RequireOneOf(
+        JsonElement element,
+        int maximumLength,
+        params string[] values)
     {
-        string value = StrictJson.RequireString(element, 32);
+        string value = StrictJson.RequireString(element, maximumLength);
         if (!values.Contains(value, StringComparer.Ordinal))
         {
             throw new ReceiptException(Reason.InvalidRequest);

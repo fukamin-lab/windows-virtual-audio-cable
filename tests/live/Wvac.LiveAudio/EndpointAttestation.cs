@@ -449,8 +449,7 @@ internal static class EndpointAttestationValidator
                 endpoint.ConnectorCount == 1 && endpoint.ConnectorConnected &&
                 endpoint.InterfaceClassGuid.Value == EndpointAttestationContract.KsCategoryAudio &&
                 endpoint.Flow == expected.Flow &&
-                endpoint.ConnectorSubtype == expected.ConnectorSubtype &&
-                StringComparer.Ordinal.Equals(endpoint.FriendlyName, expected.FriendlyName);
+                endpoint.ConnectorSubtype == expected.ConnectorSubtype;
         }) && targets.Select(endpoint => endpoint.ReferenceString.Value)
             .Order(StringComparer.Ordinal).SequenceEqual(
                 roles.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal);
@@ -615,7 +614,9 @@ internal static class EndpointAttestationEvidence
             AppendUInt32(hmac, endpoint.ConnectorCount);
             AppendInt32(hmac, endpoint.ConnectorConnected ? 1 : 0);
             AppendGuid(hmac, endpoint.ConnectorSubtype);
-            AppendString(hmac, endpoint.FriendlyName);
+            // FriendlyName is localized/composited UI text. It is retained only
+            // in the private snapshot for diagnostics and is deliberately absent
+            // from the authoritative stable-identity HMAC.
             AppendProperty(hmac, endpoint.NeverDefaultPolicy);
             AppendProperty(hmac, endpoint.EventDrivenPolicy);
             AppendInt32(hmac, endpoint.FormatSupported ? 1 : 0);
@@ -819,6 +820,29 @@ internal static class EndpointAttestationSelfTests
         };
         var decoyIgnored = EndpointAttestationValidator.Validate(selector, root,
             [decoy, .. endpoints]).Passed;
+        var nameOnlyImpostors = endpoints.Select((endpoint, index) => endpoint with
+        {
+            EndpointId = $"impostor-endpoint-{index}",
+            FilterId = $"impostor-filter-{index}",
+            EndpointContainerId = StrictProperty<Guid>.Exact(
+                new Guid("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")),
+            FilterContainerId = StrictProperty<Guid>.Exact(
+                new Guid("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")),
+        }).ToArray();
+        var nameOnlyImpostorsRejected = Rejects(selector, root, nameOnlyImpostors,
+            AttestationFailureReason.TargetEndpointCountInvalid);
+        var compositeNames = endpoints.Select((endpoint, index) => endpoint with
+        {
+            FriendlyName = $"{index + 2} - {endpoint.FriendlyName}"
+        }).ToArray();
+        var compositeNamesAccepted =
+            EndpointAttestationValidator.Validate(selector, root, compositeNames).Passed;
+        var localizedNames = endpoints.Select((endpoint, index) => endpoint with
+        {
+            FriendlyName = $"ローカライズ済みエンドポイント {index + 1}"
+        }).ToArray();
+        var localizedNamesAccepted =
+            EndpointAttestationValidator.Validate(selector, root, localizedNames).Passed;
         var unreadableContainer = decoy with
         {
             EndpointContainerId = StrictProperty<Guid>.Missing()
@@ -880,6 +904,12 @@ internal static class EndpointAttestationSelfTests
         var hmacDeterministic = StringComparer.Ordinal.Equals(hmacA, hmacB);
         var churnDetected = !StringComparer.Ordinal.Equals(
             initialIdentityHmac, churnedIdentityHmac);
+        var localizedEvaluation = EndpointAttestationValidator.Validate(
+            selector, root, localizedNames);
+        var localizedIdentityHmac = EndpointAttestationEvidence.CreateIdentityHmac(
+            selector, root, localizedEvaluation, key);
+        var friendlyNameIsDiagnosticOnly = StringComparer.Ordinal.Equals(
+            initialIdentityHmac, localizedIdentityHmac);
         var identityFailureEnvelopeBound = !StringComparer.Ordinal.Equals(
             stableRevalidationEnvelope, identityFailureEnvelope);
         var rawDeviceToken = selector.DeviceInstanceId.Replace("\\", string.Empty,
@@ -913,6 +943,10 @@ internal static class EndpointAttestationSelfTests
             ["five_endpoints_rejected"] = fiveEndpoints,
             ["nonactive_target_rejected"] = nonActiveRejected,
             ["same_name_decoy_other_container_ignored"] = decoyIgnored,
+            ["name_only_impostors_rejected"] = nameOnlyImpostorsRejected,
+            ["composite_friendly_names_accepted"] = compositeNamesAccepted,
+            ["localized_friendly_names_accepted"] = localizedNamesAccepted,
+            ["friendly_name_excluded_from_identity_hmac"] = friendlyNameIsDiagnosticOnly,
             ["unreadable_endpoint_container_rejected"] = unreadableContainerRejected,
             ["duplicate_endpoint_rejected"] = duplicateEndpointRejected,
             ["duplicate_filter_rejected"] = duplicateFilterRejected,

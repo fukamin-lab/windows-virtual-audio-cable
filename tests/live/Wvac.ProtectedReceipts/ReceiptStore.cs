@@ -53,7 +53,6 @@ internal enum SealedCleanupCrashPoint
 {
     None,
     AfterIntent,
-    AfterFinalEvidenceMarker,
     AfterRootTombstoneRename,
     AfterJournalDeletion,
 }
@@ -89,7 +88,6 @@ internal sealed class ReceiptStore
     private const string CleanupIntentName = "cleanup-intent.v2.json";
     private const string CleanupIntentSchema = "WVAC_PROTECTED_SEALED_CLEANUP_INTENT_V2";
     private const string RootCleanupTombstoneSuffix = ".cleanup-v2";
-    private const string FinalEvidenceMarkerSuffix = ".final-evidence.v2.json";
     private const string IncompleteInitializationTombstoneSuffix = ".init-cleanup-v2";
     private const string AppendIntentKind = "append-intent";
     private const string AppendCommitKind = "append-commit";
@@ -540,28 +538,23 @@ internal sealed class ReceiptStore
             throw new ReceiptException(Reason.UnsafeStorage);
         }
 
-        string markerPath = FinalEvidenceMarkerPath();
-        if (!File.Exists(markerPath) || Directory.Exists(markerPath))
-        {
-            throw new ReceiptException(Reason.RunNotFound);
-        }
-        return ReadFinalEvidenceMarker(markerPath);
+        // PASS authority exists only while the authenticated journal is active.
+        // A standalone post-cleanup file is caller-writable evidence, not a trust
+        // anchor, and therefore can never resurrect a completed PASS.
+        throw new ReceiptException(Reason.RunNotFound);
     }
 
     internal PrivacySafeFinalEvidence CleanupSealedRun()
     {
         ValidateProductionRoot();
         string tombstonePath = RootCleanupTombstonePath();
-        string markerPath = FinalEvidenceMarkerPath();
         if ((Directory.Exists(_root) || File.Exists(_root)) &&
             (Directory.Exists(tombstonePath) || File.Exists(tombstonePath)))
         {
             throw new ReceiptException(Reason.UnsafeStorage);
         }
 
-        PrivacySafeFinalEvidence? markerEvidence = File.Exists(markerPath)
-            ? ReadFinalEvidenceMarker(markerPath)
-            : null;
+        PrivacySafeFinalEvidence? authenticatedEvidence = null;
         if (Directory.Exists(_root))
         {
             string intentPath = Path.Combine(_root, CleanupIntentName);
@@ -580,17 +573,10 @@ internal sealed class ReceiptStore
                 intent = ReadCleanupIntent(_root, verifyCompleteJournal: true);
             }
 
-            RequireSameFinalEvidence(markerEvidence, intent.FinalEvidence);
-            markerEvidence ??= intent.FinalEvidence;
-            WriteOrVerifyFinalEvidenceMarker(markerEvidence);
-            if (CleanupCrashPoint == SealedCleanupCrashPoint.AfterFinalEvidenceMarker)
-            {
-                CleanupCrashPoint = SealedCleanupCrashPoint.None;
-                throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
-            }
+            authenticatedEvidence = intent.FinalEvidence;
 
             intent = ReadCleanupIntent(_root, verifyCompleteJournal: true);
-            RequireSameFinalEvidence(markerEvidence, intent.FinalEvidence);
+            RequireSameFinalEvidence(authenticatedEvidence, intent.FinalEvidence);
             if (File.Exists(tombstonePath) || Directory.Exists(tombstonePath))
             {
                 throw new ReceiptException(Reason.UnsafeStorage);
@@ -611,12 +597,29 @@ internal sealed class ReceiptStore
 
         if (Directory.Exists(tombstonePath))
         {
-            CleanupIntent intent = ReadCleanupIntent(
-                tombstonePath,
-                verifyCompleteJournal: false);
-            RequireSameFinalEvidence(markerEvidence, intent.FinalEvidence);
-            markerEvidence ??= intent.FinalEvidence;
-            WriteOrVerifyFinalEvidenceMarker(markerEvidence);
+            CleanupIntent intent;
+            if (authenticatedEvidence is null)
+            {
+                // First validate the fixed cleanup layout without treating the
+                // unauthenticated intent as PASS authority. The presence of the
+                // exact run directory then selects whether a complete journal
+                // is still available for authentication.
+                intent = ReadCleanupIntent(tombstonePath, verifyCompleteJournal: false);
+                if (Directory.Exists(Path.Combine(tombstonePath, intent.RunId)))
+                {
+                    // A crash immediately after rename still has a complete,
+                    // authenticated journal and may safely resume with PASS.
+                    intent = ReadCleanupIntent(tombstonePath, verifyCompleteJournal: true);
+                    authenticatedEvidence = intent.FinalEvidence;
+                }
+                // Once journal deletion has begun, the remaining intent is
+                // cleanup guidance only; its self-hash cannot authorize PASS.
+            }
+            else
+            {
+                intent = ReadCleanupIntent(tombstonePath, verifyCompleteJournal: false);
+                RequireSameFinalEvidence(authenticatedEvidence, intent.FinalEvidence);
+            }
             DeleteCleanupTombstone(tombstonePath, intent);
         }
         else if (File.Exists(tombstonePath))
@@ -626,13 +629,11 @@ internal sealed class ReceiptStore
 
         if (Directory.Exists(_root) || File.Exists(_root) ||
             Directory.Exists(tombstonePath) || File.Exists(tombstonePath) ||
-            markerEvidence is null)
+            authenticatedEvidence is null)
         {
-            throw new ReceiptException(Reason.StorageFailure, receiptStoreMutated: true);
+            throw new ReceiptException(Reason.RunNotFound, receiptStoreMutated: true);
         }
-        PrivacySafeFinalEvidence finalMarker = ReadFinalEvidenceMarker(markerPath);
-        RequireSameFinalEvidence(markerEvidence, finalMarker);
-        return finalMarker;
+        return authenticatedEvidence;
     }
 
     internal void CleanupIncompleteInitialization()
@@ -2071,110 +2072,6 @@ internal sealed class ReceiptStore
             ["finalEvidence"] = FinalEvidenceCodec.ToJsonElement(intent.FinalEvidence),
         });
 
-    private void WriteOrVerifyFinalEvidenceMarker(PrivacySafeFinalEvidence evidence)
-    {
-        string path = FinalEvidenceMarkerPath();
-        string tempPath = path + ".tmp";
-        string? parent = Path.GetDirectoryName(path);
-        if (parent is null || !Directory.Exists(parent))
-        {
-            throw new ReceiptException(Reason.UnsafeStorage);
-        }
-        PathGuard.RequireNoReparseComponents(parent);
-        ProtectedAcl.VerifyDirectory(parent);
-        if (File.Exists(path))
-        {
-            if (Directory.Exists(path))
-            {
-                throw new ReceiptException(Reason.UnsafeStorage);
-            }
-            RequireSameFinalEvidence(evidence, ReadFinalEvidenceMarker(path));
-            if (File.Exists(tempPath) || Directory.Exists(tempPath))
-            {
-                throw new ReceiptException(Reason.UnsafeStorage);
-            }
-            return;
-        }
-        if (Directory.Exists(path))
-        {
-            throw new ReceiptException(Reason.UnsafeStorage);
-        }
-
-        byte[] expected = StrictJson.Canonicalize(FinalEvidenceCodec.ToJsonElement(evidence));
-        try
-        {
-            if (File.Exists(tempPath))
-            {
-                PathGuard.RequireNoReparse(tempPath);
-                ProtectedAcl.VerifyFile(tempPath);
-                byte[] existing = ReadBounded(tempPath, CleanupIntentMaximumBytes);
-                try
-                {
-                    if (!existing.AsSpan().SequenceEqual(expected))
-                    {
-                        throw new ReceiptException(Reason.UnsafeStorage);
-                    }
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(existing);
-                }
-            }
-            else
-            {
-                if (Directory.Exists(tempPath))
-                {
-                    throw new ReceiptException(Reason.UnsafeStorage);
-                }
-                WriteTemp(tempPath, expected);
-            }
-            AtomicFile.MoveNoReplaceWriteThrough(tempPath, path);
-            PathGuard.RequireNoReparse(path);
-            ProtectedAcl.VerifyFile(path);
-            RequireSameFinalEvidence(evidence, ReadFinalEvidenceMarker(path));
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(expected);
-        }
-    }
-
-    private static PrivacySafeFinalEvidence ReadFinalEvidenceMarker(string path)
-    {
-        if (!File.Exists(path) || Directory.Exists(path))
-        {
-            throw new ReceiptException(Reason.UnsafeStorage);
-        }
-        PathGuard.RequireNoReparse(path);
-        ProtectedAcl.VerifyFile(path);
-        byte[] bytes = ReadBounded(path, CleanupIntentMaximumBytes);
-        try
-        {
-            using JsonDocument document = StrictJson.Parse(bytes);
-            byte[] canonical = StrictJson.Canonicalize(document.RootElement);
-            try
-            {
-                if (!bytes.AsSpan().SequenceEqual(canonical))
-                {
-                    throw new ReceiptException(Reason.JournalInvalid);
-                }
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(canonical);
-            }
-            return FinalEvidenceCodec.Parse(document.RootElement);
-        }
-        catch (ReceiptException exception) when (exception.Reason == Reason.InvalidRequest)
-        {
-            throw new ReceiptException(Reason.JournalInvalid);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(bytes);
-        }
-    }
-
     private void DeleteCleanupTombstone(string tombstonePath, CleanupIntent intent)
     {
         ValidateCleanupRootEntries(tombstonePath, intent.RunId, allowMissingRun: true);
@@ -2494,9 +2391,6 @@ internal sealed class ReceiptStore
 
     private string RootCleanupTombstonePath() =>
         Path.GetFullPath(_root + RootCleanupTombstoneSuffix);
-
-    private string FinalEvidenceMarkerPath() =>
-        Path.GetFullPath(_root + FinalEvidenceMarkerSuffix);
 
     private string IncompleteInitializationTombstonePath() =>
         Path.GetFullPath(_root + IncompleteInitializationTombstoneSuffix);
@@ -3996,16 +3890,9 @@ internal sealed class ReceiptStore
 
         string cleanupTombstone = RootCleanupTombstonePath();
         string incompleteInitializationTombstone = IncompleteInitializationTombstonePath();
-        string finalEvidenceMarker = FinalEvidenceMarkerPath();
         if (File.Exists(cleanupTombstone) || Directory.Exists(cleanupTombstone) ||
             File.Exists(incompleteInitializationTombstone) ||
-            Directory.Exists(incompleteInitializationTombstone) ||
-            File.Exists(finalEvidenceMarker) || Directory.Exists(finalEvidenceMarker))
-        {
-            throw new ReceiptException(Reason.RunAlreadyExists);
-        }
-        string finalEvidenceTemp = finalEvidenceMarker + ".tmp";
-        if (File.Exists(finalEvidenceTemp) || Directory.Exists(finalEvidenceTemp))
+            Directory.Exists(incompleteInitializationTombstone))
         {
             throw new ReceiptException(Reason.RunAlreadyExists);
         }

@@ -291,7 +291,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         "windowsUpdatePendingRebootReadSucceeded", "windowsUpdatePendingReboot",
         "pendingFileRenameReadSucceeded", "pendingFileRenameOperationCount",
         "pendingFileRenameMentionsTarget", "pendingRebootReadSucceeded", "pendingReboot",
-        "manualSigningPrechecksPass", "installReadinessAsserted", "mutatesSystem",
+        "manualSigningPrechecksStatus", "installReadinessStatus", "mutatesSystem",
     ];
 
     private readonly IPreflightPinBoundProcessSessionFactory _sessionFactory;
@@ -897,13 +897,20 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
             "hvciKmciAuditModeEnabled", "bcdTestSigningElementPresent",
             "bcdNoIntegrityChecksElementPresent", "cbsPendingReboot",
             "windowsUpdatePendingReboot", "pendingFileRenameMentionsTarget", "pendingReboot",
-            "manualSigningPrechecksPass", "installReadinessAsserted", "mutatesSystem",
+            "mutatesSystem",
         })
         {
             if (StrictJson.RequireBoolean(value[name]))
             {
                 throw new OperatorException(OperatorReason.ReadinessGateFailed);
             }
+        }
+        if (StrictJson.RequireString(value["manualSigningPrechecksStatus"], 64) !=
+                "not_executed_missing_certificate_selector" ||
+            StrictJson.RequireString(value["installReadinessStatus"], 32) !=
+                "not_executed")
+        {
+            throw new OperatorException(OperatorReason.ReadinessGateFailed);
         }
         foreach (string name in new[]
         {

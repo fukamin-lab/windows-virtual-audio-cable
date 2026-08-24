@@ -425,10 +425,10 @@ $hvciKmciStrictModeEnabled = if ($codeIntegrityRuntimeReadSucceeded) {
 $bcdLines = @(& $bcdedit '/enum' '{current}' 2>&1)
 $bcdExitCode = $LASTEXITCODE
 $bcdText = $bcdLines -join [Environment]::NewLine
-$bcdReadSucceeded = [bool](
+$bcdCommandReadSucceeded = [bool](
   $bcdExitCode -eq 0 -and $bcdText -match '(?im)\{current\}'
 )
-$bcdTestSigningElement = if ($bcdReadSucceeded) {
+$bcdTestSigningElement = if ($bcdCommandReadSucceeded) {
   Get-BcdBooleanElement -Text $bcdText -Name 'testsigning'
 } else {
   $null
@@ -443,7 +443,7 @@ $bcdTestSigningValue = if ($null -ne $bcdTestSigningElement) {
 } else {
   $null
 }
-$bcdNoIntegrityChecksElement = if ($bcdReadSucceeded) {
+$bcdNoIntegrityChecksElement = if ($bcdCommandReadSucceeded) {
   Get-BcdBooleanElement -Text $bcdText -Name 'nointegritychecks'
 } else {
   $null
@@ -457,6 +457,23 @@ $bcdNoIntegrityChecksValue = if ($null -ne $bcdNoIntegrityChecksElement) {
   $bcdNoIntegrityChecksElement.Value
 } else {
   $null
+}
+$bcdReadSucceeded = [bool](
+  $bcdCommandReadSucceeded -and
+  -not (
+    $bcdTestSigningElementPresent -eq $true -and
+    $null -eq $bcdTestSigningValue
+  ) -and
+  -not (
+    $bcdNoIntegrityChecksElementPresent -eq $true -and
+    $null -eq $bcdNoIntegrityChecksValue
+  )
+)
+if (-not $bcdReadSucceeded) {
+  $bcdTestSigningElementPresent = $null
+  $bcdTestSigningValue = $null
+  $bcdNoIntegrityChecksElementPresent = $null
+  $bcdNoIntegrityChecksValue = $null
 }
 
 $sessionManager = Get-NullableCheck {
@@ -609,14 +626,30 @@ $cleanTarget = [bool](
   $targetCertificateCount -eq 0 -and
   $targetCertificatePrivateKeyCount -eq 0
 )
-$manualSigningPrechecksPass = [bool](
+$manualSigningPrechecksStatus = if (-not $targetCertificateSelectorKnown) {
+  'not_executed_missing_certificate_selector'
+} elseif (
+  $null -eq $pendingReboot -or
+  $null -eq $targetDeviceCount -or
+  $null -eq $targetDriverPackageCount -or
+  $null -eq $targetServiceCount -or
+  $null -eq $targetServiceKeyPresent -or
+  $null -eq $targetDriverStoreFolderCount -or
+  $null -eq $targetLegacyDriverBinaryPresent
+) {
+  'unknown'
+} elseif (
   $platformReady -and
   $isAdministrator -and
   $toolsReady -and
   $packageMatchesX64Build -and
   $cleanTarget -and
   $pendingReboot -eq $false
-)
+) {
+  'pass'
+} else {
+  'fail'
+}
 
 [ordered]@{
   code = 'WVAC_READINESS_V1'
@@ -677,7 +710,7 @@ $manualSigningPrechecksPass = [bool](
   pendingFileRenameMentionsTarget = $pendingFileRenameMentionsTarget
   pendingRebootReadSucceeded = $pendingRebootReadSucceeded
   pendingReboot = $pendingReboot
-  manualSigningPrechecksPass = $manualSigningPrechecksPass
-  installReadinessAsserted = $false
+  manualSigningPrechecksStatus = $manualSigningPrechecksStatus
+  installReadinessStatus = 'not_executed'
   mutatesSystem = $false
 } | ConvertTo-Json -Compress

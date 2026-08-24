@@ -391,6 +391,8 @@ test("collector and verifier source fix the reviewed closures and expose no muta
   assert.match(collectorSource, /nameWithOwner,isPrivate,isArchived/u);
   assert.match(collectorSource, /ls-remote.*refs\/heads\/main/isu);
   assert.match(collectorSource, /status.*--porcelain=v1.*--untracked-files=all/isu);
+  assert.match(collectorSource, /ls-files.*-v/isu);
+  assert.match(collectorSource, /hidden-worktree flag/u);
   assert.match(collectorSource, /ConvertTo-Json -Compress/u);
   assert.match(collectorSource, /mutatesSystem = \$false/u);
   assert.match(collectorSource, /DOTNET_ROOT_X64/u);
@@ -402,18 +404,11 @@ test("collector and verifier source fix the reviewed closures and expose no muta
   assert.match(collectorSource, /registeredInstallRootMatches = \$true/u);
   assert.match(collectorSource, /EnvironmentVariables\.Remove/u);
   assert.match(collectorSource, /\[string\]\$environmentName -like 'NODE_\*'/u);
-  const bomlessInputIndex = collectorSource.indexOf(
-    "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)",
-  );
-  const verifierInputWriteIndex = collectorSource.indexOf(
-    "$process.StandardInput.Write($CaptureJson)",
-  );
-  const inputEncodingRestoreIndex = collectorSource.indexOf(
-    "[Console]::InputEncoding = $originalInputEncoding",
-  );
-  assert.ok(bomlessInputIndex >= 0);
-  assert.ok(verifierInputWriteIndex > bomlessInputIndex);
-  assert.ok(inputEncodingRestoreIndex > verifierInputWriteIndex);
+  assert.match(collectorSource, /ReadToEndAsync/u);
+  assert.doesNotMatch(collectorSource, /\.ReadToEnd\(\)/u);
+  assert.match(collectorSource, /WaitForExit\(\$TimeoutMilliseconds\)/u);
+  assert.match(collectorSource, /MaximumOutputCharacters/u);
+  assert.match(collectorSource, /\.Kill\(\)/u);
   assert.match(collectorSource, /Invoke-VerifiedPinCanonicalizer/u);
   assert.match(collectorSource, /WVAC_LOADER_DIRECTORY_MEMBERSHIP_V1/u);
   assert.match(collectorSource, /Get-LoaderRootClosure/u);
@@ -537,7 +532,7 @@ test("collector and verifier have the same exact two-root protected output polic
   assert.ok(proofOperatorAllowedNames.includes("Wvac.ProtectedReceipts.runtimeconfig.json"));
 });
 
-test("Windows PowerShell sends verifier JSON without a BOM and restores its input encoding", {
+test("Windows PowerShell sends verifier JSON through the bounded concurrent runner", {
   skip: process.platform !== "win32",
 }, async () => {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "wvac-pin-stdin-"));
@@ -568,9 +563,12 @@ test("Windows PowerShell sends verifier JSON without a BOM and restores its inpu
       "$errors = $null",
       "$ast = [Management.Automation.Language.Parser]::ParseFile($collectorPath, [ref]$tokens, [ref]$errors)",
       "if ($errors.Count -ne 0) { throw 'Collector parse failed.' }",
-      "$definition = $ast.Find({ param($candidate) $candidate -is [Management.Automation.Language.FunctionDefinitionAst] -and $candidate.Name -ceq 'Invoke-VerifiedPinCanonicalizer' }, $true)",
-      "if ($null -eq $definition) { throw 'Collector function is missing.' }",
-      "Invoke-Expression $definition.Extent.Text",
+      "$requiredFunctions = @('Test-ReparsePoint', 'Get-StrictLeaf', 'ConvertTo-StrictProcessArguments', 'Invoke-BoundedProcess', 'Invoke-VerifiedPinCanonicalizer')",
+      "foreach ($functionName in $requiredFunctions) {",
+      "  $definition = $ast.Find({ param($candidate) $candidate -is [Management.Automation.Language.FunctionDefinitionAst] -and $candidate.Name -ceq $functionName }, $true)",
+      "  if ($null -eq $definition) { throw 'Collector function is missing.' }",
+      "  Invoke-Expression $definition.Extent.Text",
+      "}",
       "$originalEncoding = [Console]::InputEncoding",
       "try {",
       "  [Console]::InputEncoding = [Text.UTF8Encoding]::new($true)",
@@ -606,7 +604,7 @@ test("Windows PowerShell sends verifier JSON without a BOM and restores its inpu
     assert.equal(probe.afterSuccess, probe.before);
     assert.equal(probe.afterFailure, probe.before);
     assert.equal(probe.failureCaught, true);
-    assert.equal(JSON.parse(probe.success).firstByte, 0x7b);
+    assert.equal(probe.success, '{"firstByte":123}');
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
   }

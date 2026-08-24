@@ -2528,6 +2528,7 @@ internal static class SelfTests
     private static void ReceiptAuthorityTests()
     {
         PreflightPinMismatchDoesNotInitializeReceipt();
+        PreflightRequiresTrustedApprovalBeforeMutation();
         PreflightRecoversOrCleansIncompleteInitializationExactlyOnce();
         PreflightNeverCleansAuthenticatedActiveRun();
         SnapshotStatePrioritizesRequiredSecurityReadback();
@@ -2535,6 +2536,31 @@ internal static class SelfTests
         SealedPassCleanupIsAdvanceOwnedAndCrashRecoverable();
         ConservativeFailureSafetyCombinesReceiptAndEphemeralState();
         ServiceFailuresDoNotExposeRawPrivateValues();
+    }
+
+    private static void PreflightRequiresTrustedApprovalBeforeMutation()
+    {
+        using TempReceiptScope scope = new();
+        JsonElement validationRequest = ValidPreflightValidationRequest(out string approvedPin);
+        byte[] key = Enumerable.Repeat((byte)0x2a, 32).ToArray();
+        FakeRawPreflightCollector collector = new(validationRequest, key);
+        ProofOperatorService service = new(
+            scope.Facade,
+            collector,
+            new RecordingWorkflowDriver(),
+            SafeEphemeralReader(),
+            UnavailableApprovalAuthority.Instance);
+
+        OperatorPublicResult result = service.PreflightAsync(
+            new PreflightRequest(approvedPin),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!result.Ok && !result.GatePassed && !result.ForwardAllowed);
+        Require(result.State == "approval_required");
+        Require(result.Reason == "approval_required");
+        Require(!result.SystemMutated);
+        Require(!Directory.Exists(scope.RootPath));
+        Require(collector.CallCount == 1);
+        Require(collector.KeyReference.All(static value => value == 0));
     }
 
     private static void PreflightPinMismatchDoesNotInitializeReceipt()
@@ -2583,7 +2609,8 @@ internal static class SelfTests
             {
                 recoverable.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterAtomicRename;
                 ExpectReceiptReason(
-                    () => recoverable.Facade.InitializeV2(validated, persistedKey),
+                    () => recoverable.Facade.InitializeV2(
+                        validated, persistedKey, ActivatedApproval(validated)),
                     Wvac.ProtectedReceipts.Reason.StorageFailure);
                 string runPath = Directory.GetDirectories(recoverable.RootPath).Single();
                 string incompleteRunId = Path.GetFileName(runPath);
@@ -2594,7 +2621,8 @@ internal static class SelfTests
                     recoverable.Facade,
                     collector,
                     new RecordingWorkflowDriver(),
-                    SafeEphemeralReader());
+                    SafeEphemeralReader(),
+                    TrustedSelfTestApprovalAuthority.Instance);
                 OperatorPublicResult result = service.PreflightAsync(
                     new PreflightRequest(approvedPin),
                     CancellationToken.None).GetAwaiter().GetResult();
@@ -2633,14 +2661,16 @@ internal static class SelfTests
             {
                 unrecoverable.Store.AssetCrashPoint = AtomicAssetCrashPoint.BeforeTempCreate;
                 ExpectReceiptReason(
-                    () => unrecoverable.Facade.InitializeV2(validated, persistedKey),
+                    () => unrecoverable.Facade.InitializeV2(
+                        validated, persistedKey, ActivatedApproval(validated)),
                     Wvac.ProtectedReceipts.Reason.StorageFailure);
                 FakeRawPreflightCollector collector = new(validationRequest, collectorKey);
                 ProofOperatorService service = new(
                     unrecoverable.Facade,
                     collector,
                     new RecordingWorkflowDriver(),
-                    SafeEphemeralReader());
+                    SafeEphemeralReader(),
+                    TrustedSelfTestApprovalAuthority.Instance);
                 OperatorPublicResult result = service.PreflightAsync(
                     new PreflightRequest(approvedPin),
                     CancellationToken.None).GetAwaiter().GetResult();
@@ -2669,7 +2699,8 @@ internal static class SelfTests
             {
                 cleanupPending.Store.AssetCrashPoint = AtomicAssetCrashPoint.BeforeTempCreate;
                 ExpectReceiptReason(
-                    () => cleanupPending.Facade.InitializeV2(validated, persistedKey),
+                    () => cleanupPending.Facade.InitializeV2(
+                        validated, persistedKey, ActivatedApproval(validated)),
                     Wvac.ProtectedReceipts.Reason.StorageFailure);
                 cleanupPending.Store.IncompleteInitializationCleanupCrashPoint =
                     IncompleteInitializationCleanupCrashPoint.AfterRootTombstoneRename;
@@ -2684,7 +2715,8 @@ internal static class SelfTests
                     cleanupPending.Facade,
                     collector,
                     new RecordingWorkflowDriver(),
-                    SafeEphemeralReader());
+                    SafeEphemeralReader(),
+                    TrustedSelfTestApprovalAuthority.Instance);
                 OperatorPublicResult result = service.PreflightAsync(
                     new PreflightRequest(approvedPin),
                     CancellationToken.None).GetAwaiter().GetResult();
@@ -2713,7 +2745,8 @@ internal static class SelfTests
         byte[] collectorKey = Enumerable.Repeat((byte)0x32, 32).ToArray();
         try
         {
-            RecoverySnapshot existing = scope.Facade.InitializeV2(validated, persistedKey);
+            RecoverySnapshot existing = scope.Facade.InitializeV2(
+                validated, persistedKey, ActivatedApproval(validated));
             FakeRawPreflightCollector collector = new(validationRequest, collectorKey);
             ProofOperatorService service = new(
                 scope.Facade,
@@ -2773,7 +2806,8 @@ internal static class SelfTests
             scope.Facade,
             collector,
             noMutationDriver,
-            SafeEphemeralReader());
+            SafeEphemeralReader(),
+            TrustedSelfTestApprovalAuthority.Instance);
         OperatorPublicResult initialized = initializeService.PreflightAsync(
             new PreflightRequest(approvedPin),
             CancellationToken.None).GetAwaiter().GetResult();
@@ -2972,22 +3006,22 @@ internal static class SelfTests
             Require(!completed.RestorationRequired && !completed.SystemMutated);
             Require(completed.State == "cleanup_complete");
             Require(!Directory.Exists(scope.RootPath));
-            Require(scope.Facade.ReadPrivacySafeFinalEvidence() == evidence);
+            ExpectReceiptReason(
+                () => scope.Facade.ReadPrivacySafeFinalEvidence(),
+                Wvac.ProtectedReceipts.Reason.RunNotFound);
             Require(driver.CallCount == 0);
 
             OperatorPublicResult repeatedStatus = service.StatusAsync(
                 new StatusRequest(evidence.ApprovedPinSetSha256),
                 CancellationToken.None).GetAwaiter().GetResult();
-            Require(repeatedStatus.Ok && repeatedStatus.State == "cleanup_complete");
+            Require(!repeatedStatus.Ok && repeatedStatus.State == "not_found");
+            Require(repeatedStatus.Reason == "preflight_required");
             OperatorPublicResult repeatedAdvance = service.AdvanceAsync(
                 new AdvanceRequest(evidence.ApprovedPinSetSha256),
                 CancellationToken.None).GetAwaiter().GetResult();
-            Require(repeatedAdvance.Ok && repeatedAdvance.State == "cleanup_complete");
-            OperatorPublicResult wrongPin = service.StatusAsync(
-                new StatusRequest(DifferentDigest(evidence.ApprovedPinSetSha256)),
-                CancellationToken.None).GetAwaiter().GetResult();
-            Require(!wrongPin.Ok && !wrongPin.GatePassed);
-            Require(wrongPin.Reason == "binding_mismatch");
+            Require(!repeatedAdvance.Ok &&
+                repeatedAdvance.State == "preflight_required");
+            Require(repeatedAdvance.Reason == "preflight_required");
         }
 
         using (Wvac.ProtectedReceipts.SelfTests.SuccessfulSealedStoreScope crash =
@@ -3022,7 +3056,9 @@ internal static class SelfTests
                 CancellationToken.None).GetAwaiter().GetResult();
             Require(resumed.Ok && resumed.State == "cleanup_complete");
             Require(!Directory.Exists(tombstone));
-            Require(crash.Facade.ReadPrivacySafeFinalEvidence() == evidence);
+            ExpectReceiptReason(
+                () => crash.Facade.ReadPrivacySafeFinalEvidence(),
+                Wvac.ProtectedReceipts.Reason.RunNotFound);
         }
     }
 
@@ -3068,7 +3104,8 @@ internal static class SelfTests
             scope.Facade,
             collector,
             new RecordingWorkflowDriver(),
-            SafeEphemeralReader());
+            SafeEphemeralReader(),
+            TrustedSelfTestApprovalAuthority.Instance);
         OperatorPublicResult initialized = service.PreflightAsync(
             new PreflightRequest(approvedPin),
             CancellationToken.None).GetAwaiter().GetResult();
@@ -4043,6 +4080,28 @@ internal static class SelfTests
         PreflightProcessStep Step,
         int KeyLength,
         bool MatchedExpectedKey);
+
+    private sealed class TrustedSelfTestApprovalAuthority : IApprovalAuthority
+    {
+        internal static readonly TrustedSelfTestApprovalAuthority Instance = new();
+
+        private TrustedSelfTestApprovalAuthority()
+        {
+        }
+
+        public ApprovalGrantV2 TryIssue(
+            ManifestV2.ValidatedPreflightV2 validatedPreflight) =>
+            ApprovalGrantV2.IssueForTrustedSelfTestAuthority(validatedPreflight);
+    }
+
+    private static ApprovalGrantV2 ActivatedApproval(
+        ManifestV2.ValidatedPreflightV2 validated)
+    {
+        ApprovalGrantV2 approval =
+            ApprovalGrantV2.IssueForTrustedSelfTestAuthority(validated);
+        Require(approval.TryActivate(validated));
+        return approval;
+    }
 
     private sealed class CollectorFixture
     {

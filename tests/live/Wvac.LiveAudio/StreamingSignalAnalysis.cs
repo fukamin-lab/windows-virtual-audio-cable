@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace Wvac.LiveAudio;
@@ -1586,6 +1587,7 @@ internal static class StreamingSelfTests
             CaptureSession.MaximumQueuedPcmBytes + CaptureSession.MaximumQueueMetadataBytes) <=
             StreamingSignalAnalysis.RetainedPcmLimitBytes;
         var pipeline = TestPooledCapturePipeline();
+        var playbackDeadlineBounded = TestPlaybackDeadline();
 
         var legacy = DeterministicSignal.Create(1, EndpointSet.SampleRate * 3);
         var randomAccess = new byte[257 * EndpointSet.BytesPerFrame];
@@ -1639,6 +1641,7 @@ internal static class StreamingSelfTests
                 MaximumSelfCorrelation: >= 0.90 } &&
             transientLeak && inactiveEarlyCompletion && missingSequence && overflow &&
             earlyElapsedDetected && retainedBound && pipeline.Passed &&
+            playbackDeadlineBounded &&
             legacyParity && legacyMetricParity && providerChunkSplit;
         return new StreamingSelfTestResult(passed, new
         {
@@ -1756,6 +1759,8 @@ internal static class StreamingSelfTests
                 pipeline.ProductionConstantsDrained,
             streaming_pipeline_sequence_exact_once = pipeline.SequenceExactOnce,
             streaming_pipeline_buffers_zeroized = pipeline.BuffersZeroized,
+            streaming_pipeline_dispose_bounded = pipeline.DisposeBounded,
+            streaming_playback_timeout_typed_and_bounded = playbackDeadlineBounded,
             streaming_retained_bound = retainedBound,
             streaming_early_elapsed_detected = earlyElapsedDetected,
             streaming_legacy_parity = legacyParity,
@@ -1800,7 +1805,31 @@ internal static class StreamingSelfTests
         bool ItemOverflowDrained, bool ByteOverflowDrained,
         bool WriterCompletionRaceDrained, bool AnalysisThrowDrained,
         bool CompletionFirstRejected, bool ProductionConstantsDrained,
-        bool SequenceExactOnce, bool BuffersZeroized);
+        bool SequenceExactOnce, bool BuffersZeroized, bool DisposeBounded);
+
+    private static bool TestPlaybackDeadline()
+    {
+        if (LiveAudioRunner.PlaybackDeadline(10) != TimeSpan.FromSeconds(25) ||
+            LiveAudioRunner.PlaybackDeadline(1_800) != TimeSpan.FromSeconds(1_890))
+        {
+            return false;
+        }
+
+        var never = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            LiveAudioRunner.WaitForPlaybackCompletionAsync(
+                [never], 10, CancellationToken.None,
+                TimeSpan.FromMilliseconds(40)).GetAwaiter().GetResult();
+            return false;
+        }
+        catch (TimeoutException)
+        {
+            return Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(1);
+        }
+    }
 
     private static PipelineSelfTestResult TestPooledCapturePipeline()
     {
@@ -1812,15 +1841,56 @@ internal static class StreamingSelfTests
         var throwing = RunAnalysisThrowDrain();
         var completionFirst = RunCompletionFirstRejection();
         var production = RunProductionConstantsPipeline();
+        var disposeBounded = RunBoundedDispose();
         var zeroized = item.BuffersZeroized && bytes.BuffersZeroized &&
             writer.BuffersZeroized && throwing.BuffersZeroized &&
             completionFirst.BuffersZeroized && production.BuffersZeroized;
         var passed = item.Passed && bytes.Passed && writer.Passed && throwing.Passed &&
             completionFirst.Passed && production.Passed && throwing.SequenceExactOnce &&
-            production.SequenceExactOnce && zeroized;
+            production.SequenceExactOnce && zeroized && disposeBounded;
         return new PipelineSelfTestResult(passed, item.Passed, bytes.Passed, writer.Passed,
             throwing.Passed, completionFirst.Passed, production.Passed,
-            throwing.SequenceExactOnce && production.SequenceExactOnce, zeroized);
+            throwing.SequenceExactOnce && production.SequenceExactOnce, zeroized,
+            disposeBounded);
+    }
+
+    private static bool RunBoundedDispose()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var pool = new InspectablePcmBufferPool();
+        var pipeline = new PooledCapturePipeline(_ =>
+        {
+            entered.Set();
+            release.Wait();
+        }, maximumItems: 2, maximumQueuedBytes: 16, maximumBlockBytes: 8, pool,
+            disposeTimeout: TimeSpan.FromMilliseconds(50));
+        var source = new byte[8];
+        source.AsSpan().Fill(0x6a);
+        try
+        {
+            if (!pipeline.TrySubmit(source, source.Length) ||
+                !entered.Wait(TimeSpan.FromSeconds(2)))
+            {
+                return false;
+            }
+            var started = Stopwatch.GetTimestamp();
+            pipeline.Dispose();
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            var bounded = elapsed < TimeSpan.FromSeconds(1) &&
+                pipeline.DisposeTimedOut && pipeline.Failed;
+            release.Set();
+            pipeline.CompleteAsync(CancellationToken.None).GetAwaiter().GetResult();
+            return bounded && pipeline.OutstandingBytes == 0 &&
+                pipeline.OutstandingItems == 0 && pool.AllReturnedZero &&
+                pool.RentedCount == pool.ReturnedCount;
+        }
+        finally
+        {
+            release.Set();
+            pipeline.Dispose();
+            CryptographicOperations.ZeroMemory(source);
+        }
     }
 
     private readonly record struct PipelineFixtureResult(bool Passed,

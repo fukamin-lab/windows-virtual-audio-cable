@@ -89,7 +89,8 @@ test("readiness distinguishes unknown security state from false", () => {
   assert.match(source, /pendingRebootReadSucceeded/);
   assert.doesNotMatch(source, /Get-ItemPropertyValue|ErrorAction SilentlyContinue/);
   assert.doesNotMatch(source, /readyForInstall|testSigningBooted/);
-  assert.match(source, /installReadinessAsserted\s*=\s*\$false/);
+  assert.match(source, /installReadinessStatus\s*=\s*'not_executed'/);
+  assert.match(source, /manualSigningPrechecksStatus\s*=\s*if/);
 });
 
 test("readiness uses exact bounded security and residue readbacks", () => {
@@ -176,7 +177,7 @@ test("readiness uses exact bounded security and residue readbacks", () => {
   );
   const cleanTargetSource = source.slice(
     source.indexOf("$cleanTarget ="),
-    source.indexOf("$manualSigningPrechecksPass ="),
+    source.indexOf("$manualSigningPrechecksStatus ="),
   );
   assert.doesNotMatch(cleanTargetSource, /legacyTestCertificate/);
   assert.match(source, /\$targetServiceCount -eq 0/);
@@ -282,8 +283,8 @@ test(
       "pendingFileRenameMentionsTarget",
       "pendingRebootReadSucceeded",
       "pendingReboot",
-      "manualSigningPrechecksPass",
-      "installReadinessAsserted",
+      "manualSigningPrechecksStatus",
+      "installReadinessStatus",
       "mutatesSystem",
     ]);
     for (const value of Object.values(report)) {
@@ -349,7 +350,12 @@ test(
       assert.equal(report.pendingFileRenameOperationCount, null);
       assert.equal(report.pendingFileRenameMentionsTarget, null);
     }
-    assert.equal(report.installReadinessAsserted, false);
+    assert.equal(report.installReadinessStatus, "not_executed");
+    assert.equal(
+      ["pass", "fail", "unknown", "not_executed_missing_certificate_selector"]
+        .includes(report.manualSigningPrechecksStatus),
+      true,
+    );
     assert.equal(report.mutatesSystem, false);
     assert.doesNotMatch(
       JSON.stringify(report),

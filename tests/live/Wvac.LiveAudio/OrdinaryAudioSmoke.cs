@@ -7,6 +7,7 @@ namespace Wvac.LiveAudio;
 internal enum OrdinaryAudioSmokeFailure
 {
     None,
+    ExplicitSelectorAndApprovalRequired,
     TargetEndpointsPresent,
     DefaultRenderMissing,
     DefaultCaptureMissing,
@@ -21,6 +22,8 @@ internal static class OrdinaryAudioSmokeFailureExtensions
     public static string ToPublicValue(this OrdinaryAudioSmokeFailure failure) => failure switch
     {
         OrdinaryAudioSmokeFailure.None => "none",
+        OrdinaryAudioSmokeFailure.ExplicitSelectorAndApprovalRequired =>
+            "explicit_selector_and_approval_required",
         OrdinaryAudioSmokeFailure.TargetEndpointsPresent => "target_endpoints_present",
         OrdinaryAudioSmokeFailure.DefaultRenderMissing => "default_render_missing",
         OrdinaryAudioSmokeFailure.DefaultCaptureMissing => "default_capture_missing",
@@ -81,6 +84,15 @@ internal sealed record OrdinaryAudioSmokeReport(
         false,
         false,
         false);
+
+    public static OrdinaryAudioSmokeReport AuthorizationRequired() => new(
+        OrdinaryAudioSmokeFailure.ExplicitSelectorAndApprovalRequired,
+        null,
+        false,
+        false,
+        false,
+        false,
+        true);
 }
 
 // Deliberately exposes initialization only: the runner cannot start a stream or access a buffer.
@@ -100,16 +112,10 @@ internal static class OrdinaryAudioSmokeRunner
 {
     public static OrdinaryAudioSmokeReport RunProduction()
     {
-        try
-        {
-            using var backend = new WindowsOrdinaryAudioSmokeBackend();
-            return Run(backend);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            // COM errors can contain endpoint identity. Only the fixed public failure is returned.
-            return OrdinaryAudioSmokeReport.RuntimeFailure();
-        }
+        // The standard software path has neither a stable endpoint selector nor
+        // externally authenticated device-access approval. Return before the
+        // Windows backend can enumerate/open a default microphone or speaker.
+        return OrdinaryAudioSmokeReport.AuthorizationRequired();
     }
 
     internal static OrdinaryAudioSmokeReport Run(IOrdinaryAudioSmokeBackend backend)
@@ -447,6 +453,15 @@ internal static class OrdinaryAudioSmokeSelfTests
             successBackend.Render.InitializeCalls == 1 &&
             successBackend.Capture.InitializeCalls == 1 && publicContractPass;
 
+        var productionDenied = OrdinaryAudioSmokeRunner.RunProduction();
+        var productionAuthorizationGuard = productionDenied.Failure ==
+                OrdinaryAudioSmokeFailure.ExplicitSelectorAndApprovalRequired &&
+            productionDenied.ExitCode == ExitCode.PrerequisiteFailure &&
+            productionDenied.TargetEndpointCount is null &&
+            !productionDenied.DefaultRenderPresent && !productionDenied.DefaultCapturePresent &&
+            !productionDenied.RenderClientInitialized &&
+            !productionDenied.CaptureClientInitialized;
+
         var targetBackend = FakeBackend.Create(targetEndpointCount: 4);
         var target = OrdinaryAudioSmokeRunner.Run(targetBackend);
         var targetGuardPass = target.Failure ==
@@ -512,6 +527,7 @@ internal static class OrdinaryAudioSmokeSelfTests
                 "default_capture_missing",
                 "default_render_missing",
                 "defaults_changed",
+                "explicit_selector_and_approval_required",
                 "none",
                 "render_client_initialization_failed",
                 "runtime_failure",
@@ -520,10 +536,13 @@ internal static class OrdinaryAudioSmokeSelfTests
 
         var passed = successPass && targetGuardPass && missingRenderPass && missingCapturePass &&
             renderFailurePass && captureFailurePass && defaultsChangedPass &&
-            runtimeRedactionPass && initializationOnlyApi && fixedFailureEnum;
+            runtimeRedactionPass && initializationOnlyApi && fixedFailureEnum &&
+            productionAuthorizationGuard;
         return new OrdinaryAudioSmokeSelfTestResult(passed, new
         {
             pass_path = successPass,
+            production_requires_explicit_selector_and_approval =
+                productionAuthorizationGuard,
             target_endpoint_guard = targetGuardPass,
             missing_defaults_fail_closed = missingRenderPass && missingCapturePass,
             initialization_failure_classification = renderFailurePass && captureFailurePass,

@@ -485,11 +485,19 @@ internal static class SelfTests
         ExpectReason(() => facade.ValidatePreflightV2(withRunId), Reason.InvalidRequest);
         Require(!Directory.Exists(scope.RootPath));
 
+        ApprovalGrantV2 oneUse =
+            ApprovalGrantV2.IssueForTrustedSelfTestAuthority(validated);
+        Require(oneUse.TryActivate(validated));
+        Require(!oneUse.TryActivate(validated));
+        oneUse.ConsumeForMutation(validated);
+        ExpectReason(() => oneUse.ConsumeForMutation(validated), Reason.InvalidRequest);
+
         byte[] key = Enumerable.Range(0, 32).Select(static value => (byte)value).ToArray();
         byte[] expected = key.ToArray();
         try
         {
-            RecoverySnapshot initialized = facade.InitializeV2(validated, key);
+            RecoverySnapshot initialized = facade.InitializeV2(
+                validated, key, ActivatedApproval(validated));
             Require(ContractPatterns.IsUuidV4(initialized.RunId));
             Require(initialized.RunId != TestRunId);
             Require(initialized.DigestKeyAssetPresent &&
@@ -506,7 +514,7 @@ internal static class SelfTests
                 manifest.ToolPins,
                 manifest.TargetScopeSha256));
             ExpectReason(
-                () => facade.InitializeV2(validated, key),
+                () => facade.InitializeV2(validated, key, ActivatedApproval(validated)),
                 Reason.RunAlreadyExists);
             ExpectReason(
                 () => facade.CleanupIncompleteInitialization(),
@@ -530,7 +538,8 @@ internal static class SelfTests
                     ReceiptOperatorFacade.CreateForSelfTest(staging.Store);
                 staging.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterTempFlush;
                 ExpectReason(
-                    () => stagingFacade.InitializeV2(validated, recoveryKey),
+                    () => stagingFacade.InitializeV2(
+                        validated, recoveryKey, ActivatedApproval(validated)),
                     Reason.StorageFailure);
                 string incompleteRun = Directory.GetDirectories(staging.RootPath).Single();
                 Require(File.Exists(Path.Combine(
@@ -558,7 +567,8 @@ internal static class SelfTests
                 ReceiptOperatorFacade restartedFacade =
                     ReceiptOperatorFacade.CreateForSelfTest(staging.Store);
                 RecoverySnapshot recovered =
-                    restartedFacade.RecoverInitializationV2(validated);
+                    restartedFacade.RecoverInitializationV2(
+                        validated, ActivatedApproval(validated));
                 Require(recovered.DigestKeyAssetPresent &&
                     recovered.DigestKeyAssetState == "present");
                 byte[] recoveredKey = restartedFacade.ReadDigestKey();
@@ -571,7 +581,8 @@ internal static class SelfTests
                     CryptographicOperations.ZeroMemory(recoveredKey);
                 }
                 ExpectReason(
-                    () => restartedFacade.InitializeV2(validated, recoveryKey),
+                    () => restartedFacade.InitializeV2(
+                        validated, recoveryKey, ActivatedApproval(validated)),
                     Reason.RunAlreadyExists);
             }
 
@@ -581,13 +592,15 @@ internal static class SelfTests
                     ReceiptOperatorFacade.CreateForSelfTest(renamed.Store);
                 renamed.Store.AssetCrashPoint = AtomicAssetCrashPoint.AfterAtomicRename;
                 ExpectReason(
-                    () => renamedFacade.InitializeV2(validated, recoveryKey),
+                    () => renamedFacade.InitializeV2(
+                        validated, recoveryKey, ActivatedApproval(validated)),
                     Reason.StorageFailure);
                 ExpectReason(
                     () => renamedFacade.ReadRecoverySnapshot(),
                     Reason.JournalInvalid);
                 RecoverySnapshot recovered =
-                    renamedFacade.RecoverInitializationV2(validated);
+                    renamedFacade.RecoverInitializationV2(
+                        validated, ActivatedApproval(validated));
                 Require(recovered.DigestKeyAssetPresent &&
                     recovered.DigestKeyAssetState == "present");
                 byte[] readback = renamedFacade.ReadDigestKey();
@@ -607,7 +620,8 @@ internal static class SelfTests
                     ReceiptOperatorFacade.CreateForSelfTest(beforeBlob.Store);
                 beforeBlob.Store.AssetCrashPoint = AtomicAssetCrashPoint.BeforeTempCreate;
                 ExpectReason(
-                    () => beforeBlobFacade.InitializeV2(validated, recoveryKey),
+                    () => beforeBlobFacade.InitializeV2(
+                        validated, recoveryKey, ActivatedApproval(validated)),
                     Reason.StorageFailure);
                 string incompleteRun = Directory.GetDirectories(beforeBlob.RootPath).Single();
                 Require(File.Exists(Path.Combine(incompleteRun, "manifest.v1.json")));
@@ -618,10 +632,12 @@ internal static class SelfTests
                 Require(Directory.GetFileSystemEntries(
                     Path.Combine(incompleteRun, "records")).Length == 0);
                 ExpectReason(
-                    () => beforeBlobFacade.RecoverInitializationV2(validated),
+                    () => beforeBlobFacade.RecoverInitializationV2(
+                        validated, ActivatedApproval(validated)),
                     Reason.StorageFailure);
                 ExpectReason(
-                    () => beforeBlobFacade.InitializeV2(validated, recoveryKey),
+                    () => beforeBlobFacade.InitializeV2(
+                        validated, recoveryKey, ActivatedApproval(validated)),
                     Reason.RunAlreadyExists);
 
                 string manifestPath = Path.Combine(incompleteRun, "manifest.v1.json");
@@ -655,7 +671,8 @@ internal static class SelfTests
                 Require(!Directory.Exists(beforeBlob.RootPath + ".init-cleanup-v2"));
 
                 RecoverySnapshot fresh =
-                    beforeBlobFacade.InitializeV2(validated, recoveryKey);
+                    beforeBlobFacade.InitializeV2(
+                        validated, recoveryKey, ActivatedApproval(validated));
                 Require(fresh.DigestKeyAssetPresent);
             }
         }
@@ -3912,72 +3929,79 @@ internal static class SelfTests
 
     private static void TestPrivacySafeFinalEvidenceAndSealedCleanupCrashRecovery()
     {
-        using TempStoreScope scope = new();
-        ReceiptOperatorFacade facade = CreateSuccessfulSealedStore(scope);
-        PrivacySafeFinalEvidence before = facade.ReadPrivacySafeFinalEvidence();
-        Require(before.Schema == PrivacySafeFinalEvidence.EvidenceSchema);
-        Require(before.ProofComplete && before.RestorationVerified &&
-            before.ReceiptIndexVerified && before.Sealed && before.SealPassed);
-        Require(before.TrialCount == TrialMatrix.All.Count);
-        Require(before.RecordCount == ContractConstants.MaximumSuccessfulLifecycleRecords);
-        Require(before.JournalHeadSha256 == before.SealRecordSha256);
-        Require(ContractPatterns.IsSha256(before.FinalEvidenceSha256));
-        string publicJson = Encoding.UTF8.GetString(
-            StrictJson.Canonicalize(before.CloneJsonElement()));
-        Require(!publicJson.Contains(TestRunId, StringComparison.OrdinalIgnoreCase));
-        Require(!publicJson.Contains("ROOT\\", StringComparison.OrdinalIgnoreCase));
-        Require(!publicJson.Contains("oem", StringComparison.OrdinalIgnoreCase));
-        Require(before.ToString() == nameof(PrivacySafeFinalEvidence));
-
-        scope.Store.CleanupCrashPoint = SealedCleanupCrashPoint.AfterIntent;
-        ExpectReason(() => facade.CleanupSealedRun(), Reason.StorageFailure);
-        Require(File.Exists(Path.Combine(scope.RootPath, "cleanup-intent.v2.json")));
-        ExpectReason(() => facade.ReadRecoverySnapshot(), Reason.UnsafeStorage);
-
-        string marker = scope.RootPath + ".final-evidence.v2.json";
-        scope.Store.CleanupCrashPoint = SealedCleanupCrashPoint.AfterFinalEvidenceMarker;
-        ExpectReason(() => facade.CleanupSealedRun(), Reason.StorageFailure);
-        Require(File.Exists(marker));
-        ProtectedAcl.VerifyFile(marker);
-
-        string tombstone = scope.RootPath + ".cleanup-v2";
-        scope.Store.CleanupCrashPoint = SealedCleanupCrashPoint.AfterRootTombstoneRename;
-        ExpectReason(() => facade.CleanupSealedRun(), Reason.StorageFailure);
-        Require(!Directory.Exists(scope.RootPath) && Directory.Exists(tombstone));
-
-        scope.Store.CleanupCrashPoint = SealedCleanupCrashPoint.AfterJournalDeletion;
-        ExpectReason(() => facade.CleanupSealedRun(), Reason.StorageFailure);
-        Require(Directory.Exists(tombstone));
-        Require(!Directory.Exists(Path.Combine(tombstone, TestRunId)));
-        Require(File.Exists(Path.Combine(tombstone, "cleanup-intent.v2.json")));
-
-        PrivacySafeFinalEvidence after = facade.CleanupSealedRun();
-        Require(after == before);
-        Require(facade.ReadPrivacySafeFinalEvidence() == before);
-        Require(!Directory.Exists(scope.RootPath) && !File.Exists(scope.RootPath));
-        Require(!Directory.Exists(tombstone) && !File.Exists(tombstone));
-        Require(File.Exists(marker));
-        byte[] markerBytes = File.ReadAllBytes(marker);
-        try
+        using (TempStoreScope scope = new())
         {
-            string markerJson = Encoding.UTF8.GetString(markerBytes);
-            Require(!markerJson.Contains(TestRunId, StringComparison.OrdinalIgnoreCase));
-            Require(facade.CleanupSealedRun() == before);
-            ExpectReason(
-                () => scope.Store.Initialize(TestManifestInput()),
-                Reason.RunAlreadyExists);
+            ReceiptOperatorFacade facade = CreateSuccessfulSealedStore(scope);
+            PrivacySafeFinalEvidence before = facade.ReadPrivacySafeFinalEvidence();
+            Require(before.Schema == PrivacySafeFinalEvidence.EvidenceSchema);
+            Require(before.ProofComplete && before.RestorationVerified &&
+                before.ReceiptIndexVerified && before.Sealed && before.SealPassed);
+            Require(before.TrialCount == TrialMatrix.All.Count);
+            Require(before.RecordCount == ContractConstants.MaximumSuccessfulLifecycleRecords);
+            Require(before.JournalHeadSha256 == before.SealRecordSha256);
+            Require(ContractPatterns.IsSha256(before.FinalEvidenceSha256));
+            string publicJson = Encoding.UTF8.GetString(
+                StrictJson.Canonicalize(before.CloneJsonElement()));
+            Require(!publicJson.Contains(TestRunId, StringComparison.OrdinalIgnoreCase));
+            Require(!publicJson.Contains("ROOT\\", StringComparison.OrdinalIgnoreCase));
+            Require(!publicJson.Contains("oem", StringComparison.OrdinalIgnoreCase));
+            Require(before.ToString() == nameof(PrivacySafeFinalEvidence));
 
-            markerBytes[^1] ^= 1;
-            File.WriteAllBytes(marker, markerBytes);
-            ProtectedAcl.ProtectFile(marker);
-            ExpectAnyReason(
-                () => facade.CleanupSealedRun(),
-                Reason.InvalidRequest,
-                Reason.JournalInvalid);
+            PrivacySafeFinalEvidence after = facade.CleanupSealedRun();
+            Require(after == before);
+            ExpectReason(() => facade.ReadPrivacySafeFinalEvidence(), Reason.RunNotFound);
+            ExpectReason(() => facade.CleanupSealedRun(), Reason.RunNotFound);
+            Require(!File.Exists(scope.RootPath + ".final-evidence.v2.json"));
+
+            // A forged legacy marker beside an absent root is never PASS authority
+            // and does not block a fresh authenticated initialization.
+            string forgedMarker = scope.RootPath + ".final-evidence.v2.json";
+            File.WriteAllBytes(
+                forgedMarker,
+                StrictJson.Canonicalize(before.CloneJsonElement()));
+            ProtectedAcl.ProtectFile(forgedMarker);
+            ExpectReason(() => facade.ReadPrivacySafeFinalEvidence(), Reason.RunNotFound);
+            ExpectReason(() => facade.CleanupSealedRun(), Reason.RunNotFound);
+            StoreOutcome fresh = scope.Store.Initialize(TestManifestInput());
+            Require(fresh.Mutated && Directory.Exists(scope.RootPath));
         }
-        finally
+
+        foreach (SealedCleanupCrashPoint crashPoint in new[]
+                 {
+                     SealedCleanupCrashPoint.AfterIntent,
+                     SealedCleanupCrashPoint.AfterRootTombstoneRename,
+                 })
         {
-            CryptographicOperations.ZeroMemory(markerBytes);
+            using TempStoreScope crashScope = new();
+            ReceiptOperatorFacade crashFacade = CreateSuccessfulSealedStore(crashScope);
+            PrivacySafeFinalEvidence expected =
+                crashFacade.ReadPrivacySafeFinalEvidence();
+            crashScope.Store.CleanupCrashPoint = crashPoint;
+            ExpectReason(() => crashFacade.CleanupSealedRun(), Reason.StorageFailure);
+            PrivacySafeFinalEvidence resumed = crashFacade.CleanupSealedRun();
+            Require(resumed == expected);
+            ExpectReason(
+                () => crashFacade.ReadPrivacySafeFinalEvidence(),
+                Reason.RunNotFound);
+        }
+
+        using (TempStoreScope partialScope = new())
+        {
+            ReceiptOperatorFacade partialFacade = CreateSuccessfulSealedStore(partialScope);
+            partialScope.Store.CleanupCrashPoint =
+                SealedCleanupCrashPoint.AfterJournalDeletion;
+            ExpectReason(() => partialFacade.CleanupSealedRun(), Reason.StorageFailure);
+            string tombstone = partialScope.RootPath + ".cleanup-v2";
+            Require(Directory.Exists(tombstone));
+            Require(!Directory.Exists(Path.Combine(tombstone, TestRunId)));
+
+            // With authenticated journal bytes gone, cleanup may finish but it
+            // must not convert the standalone intent into a replayable PASS.
+            ExpectReason(() => partialFacade.CleanupSealedRun(), Reason.RunNotFound);
+            Require(!Directory.Exists(tombstone) && !File.Exists(tombstone));
+            ExpectReason(
+                () => partialFacade.ReadPrivacySafeFinalEvidence(),
+                Reason.RunNotFound);
         }
     }
 
@@ -6184,8 +6208,9 @@ internal static class SelfTests
             ["pendingFileRenameMentionsTarget"] = false,
             ["pendingRebootReadSucceeded"] = true,
             ["pendingReboot"] = drift,
-            ["manualSigningPrechecksPass"] = false,
-            ["installReadinessAsserted"] = false,
+            ["manualSigningPrechecksStatus"] =
+                "not_executed_missing_certificate_selector",
+            ["installReadinessStatus"] = "not_executed",
             ["mutatesSystem"] = false,
         });
     }
@@ -6371,6 +6396,15 @@ internal static class SelfTests
             Directory.Delete(full, recursive: true);
             Require(!Directory.Exists(full));
         }
+    }
+
+    private static ApprovalGrantV2 ActivatedApproval(
+        ManifestV2.ValidatedPreflightV2 validated)
+    {
+        ApprovalGrantV2 approval =
+            ApprovalGrantV2.IssueForTrustedSelfTestAuthority(validated);
+        Require(approval.TryActivate(validated));
+        return approval;
     }
 
     internal const string TestRunId = "e5075e8b-e606-4f56-9c92-1d879cf36910";

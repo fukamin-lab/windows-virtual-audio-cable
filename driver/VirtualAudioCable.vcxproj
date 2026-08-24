@@ -16,7 +16,7 @@
     <KMDF_VERSION_MAJOR>1</KMDF_VERSION_MAJOR>
     <SupportsPackaging>false</SupportsPackaging>
     <RequiresPackageProject>true</RequiresPackageProject>
-    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
     <Platform Condition="'$(Platform)' == ''">x64</Platform>
     <SampleGuid>{252CA066-8E37-410F-85DE-63790925C26E}</SampleGuid>
   </PropertyGroup>
@@ -38,14 +38,13 @@
     <ConfigurationType>Driver</ConfigurationType>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
-  <ImportGroup Label="PropertySheets">
-    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
-  </ImportGroup>
+  <ImportGroup Label="PropertySheets" />
   <PropertyGroup>
     <TargetName>wvac</TargetName>
     <OutDir>$(SolutionDir)out\driver\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)out\obj\$(MSBuildProjectName)\$(Configuration)\</IntDir>
     <SignMode>Off</SignMode>
+    <Deterministic>true</Deterministic>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -55,9 +54,11 @@
       <TreatWarningAsError>true</TreatWarningAsError>
       <WarningLevel>Level4</WarningLevel>
       <ExceptionHandling>false</ExceptionHandling>
+      <AdditionalOptions>/Brepro %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <AdditionalDependencies>$(DDK_LIB_PATH)\portcls.lib;$(DDK_LIB_PATH)\stdunk.lib;$(DDK_LIB_PATH)\libcntpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalOptions>/Brepro %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
@@ -79,7 +80,12 @@
     <ClCompile Include="transport\VirtualCableTransport.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <Inf Exclude="@(Inx)" Include="Package\VirtualAudioCable.inx" />
+    <Inf Exclude="@(Inx)" Include="Package\VirtualAudioCable.inx">
+      <SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate>
+      <DateStamp>08/20/2026</DateStamp>
+      <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
+      <TimeStamp>0.1.0.0</TimeStamp>
+    </Inf>
     <FilesToPackage Include="$(TargetPath)" Condition="'$(ConfigurationType)'=='Driver'" />
   </ItemGroup>
   <ItemGroup>

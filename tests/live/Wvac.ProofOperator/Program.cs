@@ -38,7 +38,8 @@ internal static class Program
                 new ProductionPreflightEvidenceCollector(
                     new ProductionPreflightPinBoundProcessSessionFactory(controller, runner)),
                 workflowDriver,
-                processSafetyReader);
+                processSafetyReader,
+                UnavailableApprovalAuthority.Instance);
             runSelftests = () => SelfTests.Run(workflowDriver, processSafetyReader);
         }
         catch

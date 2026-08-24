@@ -323,6 +323,8 @@ test('verify uses procedural playback and a bounded zeroized streaming capture e
   assert.match(runnerSource, /OutstandingBytes/);
   assert.match(runnerSource, /OutstandingItems/);
   assert.match(runnerSource, /Volatile\.Read\(ref _stopStarted\) == 0/);
+  assert.match(runnerSource, /_pipeline\.CompleteAsync\(cancellationToken\)[\s\S]*?\.WaitAsync\(TimeSpan\.FromSeconds\(5\), cancellationToken\)/);
+  assert.match(runnerSource, /catch \(TimeoutException\)[\s\S]*?MarkFailed\(\);[\s\S]*?throw;/);
   assert.match(runnerSource, /CryptographicOperations\.ZeroMemory\(block\.Buffer\)/);
   assert.match(runnerSource, /ArrayPool<byte>\.Shared\.Return\(buffer, clearArray: true\)/);
   assert.match(streamingSource, /RetainedPcmLimitBytes = 32L \* 1024 \* 1024/);

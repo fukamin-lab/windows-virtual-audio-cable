@@ -33,8 +33,25 @@ internal static class LiveAudioRunner
             {
                 return AttestationFailure(options, results);
             }
-            var result = await RunCaseAsync(endpoints, options, requestedCase, cancellationToken)
-                .ConfigureAwait(false);
+            LiveAudioReport result;
+            try
+            {
+                result = await RunCaseAsync(
+                    endpoints, options, requestedCase, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                return new LiveAudioReport(ExitCode.RuntimeFailure, "playback_timeout", new
+                {
+                    mode = options.Mode,
+                    seconds = options.Seconds,
+                    requested_seconds = options.Seconds,
+                    streaming = true,
+                    timed_out_case = requestedCase,
+                    playback_deadline_seconds = PlaybackDeadline(options.Seconds).TotalSeconds,
+                    cases = results
+                });
+            }
             results.Add(result.PublicDetails);
             if (endpointAttestationGuard is not null && !endpointAttestationGuard())
             {
@@ -115,9 +132,8 @@ internal static class LiveAudioRunner
         playbackB?.Start();
         var playbacks = new[] { playbackA?.Completion, playbackB?.Completion }
             .Where(task => task is not null).Cast<Task>().ToArray();
-        await Task.WhenAll(playbacks)
-            .WaitAsync(TimeSpan.FromSeconds(options.Seconds + 8), cancellationToken)
-            .ConfigureAwait(false);
+        await WaitForPlaybackCompletionAsync(
+            playbacks, options.Seconds, cancellationToken).ConfigureAwait(false);
         await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken).ConfigureAwait(false);
         await captureA.StopAsync(cancellationToken).ConfigureAwait(false);
         await captureB.StopAsync(cancellationToken).ConfigureAwait(false);
@@ -155,6 +171,28 @@ internal static class LiveAudioRunner
             duration, expectedFrames, processedFrames, windowCount,
             expectedWindowCount, peakRetainedBytes, playbackCompleted,
             playbackFramesA, playbackFramesB);
+    }
+
+    internal static TimeSpan PlaybackDeadline(int requestedSeconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestedSeconds);
+        var proportionalMargin = Math.Max(15, (int)Math.Ceiling(requestedSeconds * 0.05));
+        return TimeSpan.FromSeconds(checked(requestedSeconds + proportionalMargin));
+    }
+
+    internal static Task WaitForPlaybackCompletionAsync(
+        IReadOnlyList<Task> playbacks,
+        int requestedSeconds,
+        CancellationToken cancellationToken,
+        TimeSpan? testDeadline = null)
+    {
+        ArgumentNullException.ThrowIfNull(playbacks);
+        var deadline = testDeadline ?? PlaybackDeadline(requestedSeconds);
+        if (deadline <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(testDeadline));
+        }
+        return Task.WhenAll(playbacks).WaitAsync(deadline, cancellationToken);
     }
 
     private static LiveAudioReport Evaluate(string requestedCase, VerifyOptions options,
@@ -567,21 +605,28 @@ internal sealed class PooledCapturePipeline : IDisposable
     private readonly BoundedPcmQueueGuard _queueGuard;
     private readonly CaptureSequenceGuard _sequenceGuard = new();
     private readonly Task _consumer;
+    private readonly TimeSpan _disposeTimeout;
     private long _nextSequence;
     private int _failed;
     private int _completionStarted;
     private bool _disposed;
 
     public PooledCapturePipeline(PcmBlockProcessor processor, int maximumItems,
-        int maximumQueuedBytes, int maximumBlockBytes, IPcmBufferPool? pool = null)
+        int maximumQueuedBytes, int maximumBlockBytes, IPcmBufferPool? pool = null,
+        TimeSpan? disposeTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(processor);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumItems);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumQueuedBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBlockBytes);
+        if (disposeTimeout is { } configuredTimeout && configuredTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(disposeTimeout));
+        }
         _processor = processor;
         _pool = pool ?? SharedPcmBufferPool.Instance;
         _maximumBlockBytes = maximumBlockBytes;
+        _disposeTimeout = disposeTimeout ?? TimeSpan.FromSeconds(5);
         _queueGuard = new BoundedPcmQueueGuard(maximumItems, maximumQueuedBytes);
         _queue = Channel.CreateBounded<CapturedBlock>(new BoundedChannelOptions(maximumItems)
         {
@@ -598,6 +643,7 @@ internal sealed class PooledCapturePipeline : IDisposable
     public long PeakRetainedPcmBytes => _queueGuard.PeakBytes;
     public long OutstandingBytes => _queueGuard.OutstandingBytes;
     public int OutstandingItems => _queueGuard.OutstandingItems;
+    public bool DisposeTimedOut { get; private set; }
 
     public bool TrySubmit(byte[] source, int count)
     {
@@ -705,7 +751,14 @@ internal sealed class PooledCapturePipeline : IDisposable
         if (_disposed) return;
         _disposed = true;
         CompleteWriter();
-        try { _consumer.GetAwaiter().GetResult(); }
+        try
+        {
+            if (!_consumer.Wait(_disposeTimeout))
+            {
+                DisposeTimedOut = true;
+                MarkFailed();
+            }
+        }
         catch { MarkFailed(); }
     }
 
@@ -764,11 +817,21 @@ internal sealed class CaptureSession : IDisposable
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _stopStarted, 1) == 0)
-            _capture.StopRecording();
-        await _stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
-            .ConfigureAwait(false);
-        await _pipeline.CompleteAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (Interlocked.Exchange(ref _stopStarted, 1) == 0)
+                _capture.StopRecording();
+            await _stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                .ConfigureAwait(false);
+            await _pipeline.CompleteAsync(cancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            MarkFailed();
+            throw;
+        }
     }
 
     private void OnDataAvailable(object? sender, WaveInEventArgs args)

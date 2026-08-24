@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Wvac.ProtectedReceipts;
@@ -728,6 +729,56 @@ internal sealed class ExactRollbackSelector
 }
 
 /// <summary>
+/// Opaque, in-process approval capability. It cannot be parsed from JSON, argv,
+/// environment variables, or caller-supplied booleans. A trusted authority must
+/// issue it for the exact validated pin/machine/operation binding, and a service
+/// invocation must activate it exactly once before any receipt-store mutation.
+/// Production intentionally has no issuing authority in this software-only pack.
+/// </summary>
+internal sealed class ApprovalGrantV2
+{
+    private readonly string _bindingSha256;
+    // 0 = issued, 1 = activated by the service, 2 = consumed immediately
+    // before the one permitted initialization mutation.
+    private int _state;
+
+    private ApprovalGrantV2(string bindingSha256)
+    {
+        _bindingSha256 = bindingSha256;
+    }
+
+    internal static ApprovalGrantV2 IssueForTrustedSelfTestAuthority(
+        ManifestV2.ValidatedPreflightV2 validatedPreflight)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        return new ApprovalGrantV2(validatedPreflight.ApprovalBindingSha256);
+    }
+
+    internal bool TryActivate(ManifestV2.ValidatedPreflightV2 validatedPreflight)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        return CryptographicOperations.FixedTimeEquals(
+                Convert.FromHexString(_bindingSha256),
+                Convert.FromHexString(validatedPreflight.ApprovalBindingSha256)) &&
+            Interlocked.CompareExchange(ref _state, 1, 0) == 0;
+    }
+
+    internal void ConsumeForMutation(ManifestV2.ValidatedPreflightV2 validatedPreflight)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        if (!CryptographicOperations.FixedTimeEquals(
+                Convert.FromHexString(_bindingSha256),
+                Convert.FromHexString(validatedPreflight.ApprovalBindingSha256)) ||
+            Interlocked.CompareExchange(ref _state, 2, 1) != 1)
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+    }
+
+    public override string ToString() => nameof(ApprovalGrantV2);
+}
+
+/// <summary>
 /// In-process-only bridge for Wvac.ProofOperator. It deliberately has no stdout,
 /// argv or arbitrary-root surface. ReceiptStore verifies the complete journal
 /// before every discovery, asset operation, snapshot or selector read.
@@ -754,9 +805,12 @@ internal sealed class ReceiptOperatorFacade
 
     internal RecoverySnapshot InitializeV2(
         ManifestV2.ValidatedPreflightV2 validatedPreflight,
-        ReadOnlySpan<byte> privacyDigestKey)
+        ReadOnlySpan<byte> privacyDigestKey,
+        ApprovalGrantV2 approval)
     {
         ArgumentNullException.ThrowIfNull(validatedPreflight);
+        ArgumentNullException.ThrowIfNull(approval);
+        approval.ConsumeForMutation(validatedPreflight);
         string runId = Guid.NewGuid().ToString("D");
         ManifestInput manifest = validatedPreflight.Materialize(runId);
         _ = _store.InitializeWithDigestKey(manifest, privacyDigestKey);
@@ -764,11 +818,14 @@ internal sealed class ReceiptOperatorFacade
     }
 
     internal RecoverySnapshot RecoverInitializationV2(
-        ManifestV2.ValidatedPreflightV2 validatedPreflight)
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ApprovalGrantV2 approval)
     {
         ArgumentNullException.ThrowIfNull(validatedPreflight);
+        ArgumentNullException.ThrowIfNull(approval);
         string runId = _store.DiscoverIncompleteInitializationRunId();
         ManifestInput manifest = validatedPreflight.Materialize(runId);
+        approval.ConsumeForMutation(validatedPreflight);
         _ = _store.RecoverIncompleteInitialization(manifest);
         return _store.ReadRecoverySnapshot();
     }

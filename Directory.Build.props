@@ -4,6 +4,9 @@
     <PinnedWdkProps>$(MSBuildThisFileDirectory)packages\Microsoft.Windows.WDK.x64.$(PinnedWdkVersion)\build\native\Microsoft.Windows.WDK.x64.props</PinnedWdkProps>
     <PinnedSdkX64Props>$(MSBuildThisFileDirectory)packages\Microsoft.Windows.SDK.CPP.x64.$(PinnedWdkVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props</PinnedSdkX64Props>
     <PinnedSdkProps>$(MSBuildThisFileDirectory)packages\Microsoft.Windows.SDK.CPP.$(PinnedWdkVersion)\build\native\Microsoft.Windows.SDK.cpp.props</PinnedSdkProps>
+    <ContinuousIntegrationBuild Condition="'$(MSBuildProjectExtension)' == '.csproj'">true</ContinuousIntegrationBuild>
+    <Deterministic Condition="'$(MSBuildProjectExtension)' == '.csproj'">true</Deterministic>
+    <PathMap Condition="'$(MSBuildProjectExtension)' == '.csproj'">$(MSBuildThisFileDirectory)=/_/wvac/</PathMap>
   </PropertyGroup>
 
   <Target Name="RequirePinnedWdkNuGetPackages" BeforeTargets="PrepareForBuild" Condition="'$(Platform)' == 'x64'">
