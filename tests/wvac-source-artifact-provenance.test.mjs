@@ -119,6 +119,15 @@ test("tracked policy never embeds the final WVAC commit", () => {
   assert.equal(canonicalJson(record).includes("finalTree"), false);
 });
 
+test("exact-binary selftests retain a finite bound above the measured protected suite", () => {
+  const source = readFileSync(
+    new URL("../tools/WvacSourceArtifactProvenance.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /SELFTEST_TIMEOUT_MILLISECONDS = 10 \* 60 \* 1000/u);
+  assert.match(source, /timeout: SELFTEST_TIMEOUT_MILLISECONDS/u);
+});
+
 test("generation atomically publishes one external canonical record without overwrite", () => {
   const temporary = mkdtempSync(join(tmpdir(), "wvac-provenance-test-"));
   try {

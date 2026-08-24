@@ -148,7 +148,10 @@ const SHA256 = /^[a-f0-9]{64}$/u;
 const GIT_OBJECT = /^[a-f0-9]{40}$/u;
 const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/u;
 const MAX_SELFTEST_OUTPUT_BYTES = 1024 * 1024;
-const SELFTEST_TIMEOUT_MILLISECONDS = 5 * 60 * 1000;
+// ProtectedReceipts exercises the complete software receipt state machine and
+// takes about six minutes on the pinned Windows build host. Keep the child
+// bounded while allowing the measured suite to finish.
+const SELFTEST_TIMEOUT_MILLISECONDS = 10 * 60 * 1000;
 
 function fail(message) {
   throw new Error(message);
