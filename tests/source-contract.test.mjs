@@ -138,6 +138,7 @@ test("driver project is x64-only and builds the closed product source set", asyn
   assert.match(project, /stdunk\.lib/);
   assert.match(project, /libcntpr\.lib/);
   assert.match(project, /<SignMode>Off<\/SignMode>/);
+  assert.match(project, /\/Brepro \/PDBALTPATH:%_PDB%/);
   assert.match(packageProject, /<SignMode>Off<\/SignMode>/);
   assert.doesNotMatch(
     project,
