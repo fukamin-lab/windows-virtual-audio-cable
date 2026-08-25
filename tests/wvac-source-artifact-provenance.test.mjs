@@ -134,6 +134,18 @@ function fixture() {
   });
 }
 
+function resealUnchecked(record) {
+  const unsigned = structuredClone(record);
+  delete unsigned.recordSha256;
+  return {
+    ...unsigned,
+    recordSha256: createHash("sha256").update(
+      `${PROVENANCE_DOMAIN}record\0${canonicalJson(unsigned)}`,
+      "utf8",
+    ).digest("hex"),
+  };
+}
+
 test("external provenance record is canonical, domain-bound, and exact", () => {
   const record = fixture();
   assert.deepEqual(validateProvenanceRecord(record), record);
@@ -152,6 +164,37 @@ test("source, clean-build, and record mutations are rejected", () => {
     build: { ...record.build, csharpRuntimeBytesEqual: false },
   }));
   assert.throws(() => validateProvenanceRecord({ ...record, recordSha256: sha("0") }));
+});
+
+test("A/B snapshots remain equivalent after a mutated record digest is recomputed", () => {
+  const cases = [
+    {
+      mutate(record) {
+        record.build.snapshots.buildB.preTrackedSnapshotSha256 = sha("5");
+      },
+      expected: /build\.snapshots\.buildB is not a stable controlled snapshot/u,
+    },
+    {
+      mutate(record) {
+        record.build.snapshots.buildB.trackedFileCount += 1;
+      },
+      expected: /build A\/B snapshots are not equivalent/u,
+    },
+    {
+      mutate(record) {
+        record.build.snapshots.buildB.preTrackedSnapshotSha256 = sha("6");
+        record.build.snapshots.buildB.postTrackedSnapshotSha256 = sha("6");
+      },
+      expected: /build A\/B snapshots are not equivalent/u,
+    },
+  ];
+  for (const { mutate, expected } of cases) {
+    const record = structuredClone(fixture());
+    mutate(record);
+    const resealed = resealUnchecked(record);
+    assert.notEqual(resealed.recordSha256, record.recordSha256);
+    assert.throws(() => validateProvenanceRecord(resealed), expected);
+  }
 });
 
 test("V1 records and overbroad authority scope are rejected", () => {
@@ -239,6 +282,24 @@ test("a different or modified selftested binary is rejected", () => {
   const failed = structuredClone(record);
   failed.selftests.buildA["Wvac.ProofOperator"].exitCode = 1;
   assert.throws(() => finalizeProvenanceRecord((({ recordSha256: _, ...value }) => value)(failed)));
+});
+
+test("each selftest marker is an exact project-specific value", () => {
+  const cases = [
+    ["Wvac.LiveAudio", ""],
+    ["Wvac.ProtectedReceipts", markers["Wvac.LiveAudio"]],
+    ["Wvac.ProofOperator", "WVAC_PROOF_OPERATOR_V2:selftest_pass_like"],
+  ];
+  for (const [project, marker] of cases) {
+    const record = structuredClone(fixture());
+    record.selftests.buildA[project].marker = marker;
+    const resealed = resealUnchecked(record);
+    assert.notEqual(resealed.recordSha256, record.recordSha256);
+    assert.throws(
+      () => validateProvenanceRecord(resealed),
+      new RegExp(`selftests\\.buildA\\.${project} is not exact-binary PASS`, "u"),
+    );
+  }
 });
 
 test("tracked policy never embeds the final WVAC commit", () => {

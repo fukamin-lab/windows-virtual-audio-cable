@@ -54,6 +54,11 @@ const CSHARP_PROJECTS = Object.freeze([
   "Wvac.ProtectedReceipts",
   "Wvac.ProofOperator",
 ]);
+const EXPECTED_SELFTEST_MARKERS = Object.freeze({
+  "Wvac.LiveAudio": "selftest_pass",
+  "Wvac.ProtectedReceipts": "WVAC_PROTECTED_RECEIPTS_V2:selftest_pass",
+  "Wvac.ProofOperator": "WVAC_PROOF_OPERATOR_V2:selftest_pass",
+});
 export const PROVENANCE_CSHARP_RUNTIME_FILES = Object.freeze({
   "Wvac.LiveAudio": Object.freeze([
     "Microsoft.Windows.SDK.NET.dll",
@@ -412,7 +417,7 @@ function parseSelftest(project, stdout) {
     exactKeys(value, ["status", "defaults_unchanged", "details"], "LiveAudio selftest");
     if (value.status !== "selftest_pass" || value.defaults_unchanged !== false ||
         value.details === null || typeof value.details !== "object") fail("LiveAudio selftest rejected");
-    return "selftest_pass";
+    return EXPECTED_SELFTEST_MARKERS[project];
   }
   if (project === "Wvac.ProtectedReceipts") {
     exactKeys(value, ["code", "operation", "ok", "forward_allowed", "restoration_required",
@@ -422,7 +427,7 @@ function parseSelftest(project, stdout) {
         value.restoration_required !== false || value.state !== "selftest_pass" ||
         value.reason !== "selftest_pass" || value.receipt_store_mutated !== false ||
         value.system_mutated !== false) fail("ProtectedReceipts selftest rejected");
-    return "WVAC_PROTECTED_RECEIPTS_V2:selftest_pass";
+    return EXPECTED_SELFTEST_MARKERS[project];
   }
   exactKeys(value, ["code", "operation", "ok", "gatePassed", "forwardAllowed",
     "restorationRequired", "state", "reason", "systemMutated"], "ProofOperator selftest");
@@ -432,7 +437,7 @@ function parseSelftest(project, stdout) {
       value.reason !== "selftest_pass" || value.systemMutated !== false) {
     fail("ProofOperator selftest rejected");
   }
-  return "WVAC_PROOF_OPERATOR_V2:selftest_pass";
+  return EXPECTED_SELFTEST_MARKERS[project];
 }
 
 function inspectSoftwareBuild(buildRoot) {
@@ -538,7 +543,7 @@ function validateSelftestMap(value, expectedRuntime, label) {
     if (item.exitCode !== 0 || item.sameRuntimeBundle !== true ||
         item.preSelftestBundleSha256 !== item.postSelftestBundleSha256 ||
         item.preSelftestBundleSha256 !== expectedBundle ||
-        typeof item.marker !== "string" || item.marker.length > 64) {
+        item.marker !== EXPECTED_SELFTEST_MARKERS[project]) {
       fail(`${label}.${project} is not exact-binary PASS`);
     }
   }
@@ -587,6 +592,14 @@ function validateSnapshot(value, source, label) {
   requireSha(value.postTrackedSnapshotSha256, `${label}.postTrackedSnapshotSha256`);
 }
 
+function validateSnapshotEquivalence(buildA, buildB) {
+  if (buildA.trackedFileCount !== buildB.trackedFileCount ||
+      buildA.preTrackedSnapshotSha256 !== buildB.preTrackedSnapshotSha256 ||
+      buildA.postTrackedSnapshotSha256 !== buildB.postTrackedSnapshotSha256) {
+    fail("build A/B snapshots are not equivalent");
+  }
+}
+
 function validateAuthorityScope(value) {
   exactKeys(value, Object.keys(PROVENANCE_AUTHORITY_SCOPE), "authorityScope");
   if (canonicalJson(value) !== canonicalJson(PROVENANCE_AUTHORITY_SCOPE)) {
@@ -623,6 +636,7 @@ function validateUnsigned(value) {
   exactKeys(value.build.snapshots, ["buildA", "buildB"], "build.snapshots");
   validateSnapshot(value.build.snapshots.buildA, value.source, "build.snapshots.buildA");
   validateSnapshot(value.build.snapshots.buildB, value.source, "build.snapshots.buildB");
+  validateSnapshotEquivalence(value.build.snapshots.buildA, value.build.snapshots.buildB);
   exactKeys(value.toolchain, ["dotnet", "msbuild", "wdkNugetVersion"], "toolchain");
   for (const name of ["dotnet", "msbuild"]) {
     exactKeys(value.toolchain[name], ["version", "sha256"], `toolchain.${name}`);
