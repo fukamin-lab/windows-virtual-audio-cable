@@ -85,9 +85,18 @@ try {
         'Microsoft.Windows.WDK.x64.10.0.26100.6584'
     )
     $null = New-Item -ItemType Directory -Path $snapshotPackages
+    $robocopy = Resolve-RegularFile -Path (
+        Join-Path $env:SystemRoot 'System32\robocopy.exe')
     foreach ($name in $expectedPackages) {
         $package = Resolve-RegularDirectory -Path (Join-Path $resolvedWdkRoot $name)
-        Copy-Item -LiteralPath $package -Destination (Join-Path $snapshotPackages $name) -Recurse
+        $destination = Join-Path $snapshotPackages $name
+        $copyOutput = @(& $robocopy $package $destination `
+            /E /COPY:DAT /DCOPY:DAT /R:0 /W:0 /XJ /NFL /NDL /NJH /NJS /NP 2>&1)
+        $copyExit = $LASTEXITCODE
+        Append-BoundedLog (($copyOutput | ForEach-Object { [string]$_ }) -join [Environment]::NewLine)
+        if ($copyExit -lt 0 -or $copyExit -gt 7) {
+            throw 'Fixed local WDK package copy failed.'
+        }
     }
 
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
