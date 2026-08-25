@@ -1,3 +1,10 @@
+param(
+    [string]$DotnetPath = '',
+    [string]$OutputRoot = '',
+    [switch]$RetainOutput,
+    [switch]$OfflineRestore
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:verificationOutputRoot = $null
@@ -5,6 +12,9 @@ $script:verificationTempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 
 function Remove-CSharpVerificationOutput {
     if ([string]::IsNullOrWhiteSpace($script:verificationOutputRoot)) {
+        return $true
+    }
+    if ($RetainOutput) {
         return $true
     }
 
@@ -113,8 +123,18 @@ function Test-ExactJsonBoolean {
 
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 try {
-    $dotnetPath = (Get-Command 'dotnet.exe' -CommandType Application -ErrorAction Stop |
-        Select-Object -First 1).Source
+    if ([string]::IsNullOrWhiteSpace($DotnetPath)) {
+        $dotnetPath = (Get-Command 'dotnet.exe' -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+    }
+    else {
+        $dotnetItem = Get-Item -LiteralPath $DotnetPath -Force -ErrorAction Stop
+        if ($dotnetItem.PSIsContainer -or
+            ($dotnetItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Supplied dotnet executable is invalid.'
+        }
+        $dotnetPath = $dotnetItem.FullName
+    }
 }
 catch {
     Stop-CSharpVerification -Phase 'discovery' -Project 'dotnet' -ExitCode 1
@@ -122,13 +142,58 @@ catch {
 
 $targetFramework = 'net10.0-windows10.0.26100.0'
 $runtimeIdentifier = 'win-x64'
-$script:verificationOutputRoot = Join-Path $script:verificationTempRoot (
-    'wvac-csharp-verification-' + [Guid]::NewGuid().ToString('N'))
+$fixedProvenanceOutput = [IO.Path]::GetFullPath((
+    Join-Path $projectRoot 'out\software\Release'))
+if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
+    if ($RetainOutput -or $OfflineRestore) {
+        Stop-CSharpVerification -Phase 'output-policy' -Project 'all' -ExitCode 1
+    }
+    $script:verificationOutputRoot = Join-Path $script:verificationTempRoot (
+        'wvac-csharp-verification-' + [Guid]::NewGuid().ToString('N'))
+}
+else {
+    $requestedOutput = [IO.Path]::GetFullPath($OutputRoot)
+    if (-not [string]::Equals(
+            $requestedOutput,
+            $fixedProvenanceOutput,
+            [StringComparison]::OrdinalIgnoreCase) -or
+        -not $RetainOutput -or -not $OfflineRestore -or
+        [IO.Directory]::Exists($requestedOutput) -or [IO.File]::Exists($requestedOutput)) {
+        Stop-CSharpVerification -Phase 'output-policy' -Project 'all' -ExitCode 1
+    }
+    $script:verificationOutputRoot = $requestedOutput
+}
 try {
     $null = [IO.Directory]::CreateDirectory($script:verificationOutputRoot)
 }
 catch {
     Stop-CSharpVerification -Phase 'output-preparation' -Project 'all' -ExitCode 1
+}
+
+$offlineConfig = $null
+if ($OfflineRestore) {
+    $globalPackages = [IO.Path]::GetFullPath((
+        Join-Path ([Environment]::GetFolderPath('UserProfile')) '.nuget\packages'))
+    foreach ($package in @('naudio.core\2.3.0', 'naudio.wasapi\2.3.0')) {
+        $packageRoot = Join-Path $globalPackages $package
+        if (-not (Test-Path -LiteralPath $packageRoot -PathType Container)) {
+            Stop-CSharpVerification -Phase 'offline-dependency' -Project $package -ExitCode 1
+        }
+    }
+    $offlineConfig = Join-Path $script:verificationOutputRoot 'NuGet.offline.config'
+    $escapedPackages = [Security.SecurityElement]::Escape($globalPackages)
+    $offlineXml = @"
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources><clear /></packageSources>
+  <config><add key="globalPackagesFolder" value="$escapedPackages" /></config>
+</configuration>
+"@
+    [IO.File]::WriteAllText($offlineConfig, $offlineXml, [Text.UTF8Encoding]::new($false))
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
+    $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = '1'
+    $env:NUGET_CERT_REVOCATION_MODE = 'offline'
 }
 $projects = @(
     [pscustomobject]@{ Name = 'Wvac.LiveAudio'; LockedRestore = $true },
@@ -158,6 +223,14 @@ foreach ($project in $projects) {
     )
     if ($project.LockedRestore) {
         $restoreArguments += '--locked-mode'
+    }
+    if ($OfflineRestore) {
+        $restoreArguments += @(
+            '--configfile',
+            $offlineConfig,
+            '-p:NuGetAudit=false',
+            '-p:RestoreIgnoreFailedSources=true'
+        )
     }
     $null = & $dotnetPath @restoreArguments 2>$null
     if ($LASTEXITCODE -ne 0) {

@@ -1,0 +1,21 @@
+{
+  "schema": "WVAC_SOURCE_POLICY_GOLDEN_V1",
+  "domain": "WVAC_SOURCE_POLICY_V2",
+  "entries": [
+    {
+      "path": "alpha.txt",
+      "mode": "100644",
+      "objectType": "blob",
+      "blobOid": "1111111111111111111111111111111111111111",
+      "rawBlobSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "path": "nested/beta.bin",
+      "mode": "100644",
+      "objectType": "blob",
+      "blobOid": "2222222222222222222222222222222222222222",
+      "rawBlobSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "expectedPolicySha256": "c661e8f117efc84e63cf10789a26866e56f7047f66d1cc57d8ba2cd044828f08"
+}

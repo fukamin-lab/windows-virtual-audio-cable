@@ -50,6 +50,12 @@ npm test
 
 Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で固定するMS-PL本文とSysVAD raw blob、および上流との差分を読みやすく保つSysVAD由来のproduct forkだけは、`.gitattributes`の固定pathで行末空白検査から除外します。新規Cable table、transport、INF、testは例外に含めません。raw snapshotはSHA-256検査でも保護します。
 
+### Source-artifact provenance V2
+
+`tools/WvacSourceArtifactProvenance.mjs`のV2 recordは、Git commit/treeと固定policy pathのraw Git blobをsource authorityとします。checkoutのLF/CRLF bytesはauthorityへ使いません。fresh A/B snapshotについては、既存のsolutionとC# selftest entrypointを固定adapterから呼び、build前後のtracked working bytesが同一であること、保持artifactのdigest、実行したexact selftest binaryの前後digestだけをprocess evidenceとして記録します。
+
+このrecordはcompilerが実際に読んだ全file、transient mutationの不存在、hermetic/reproducible build、repository外inputの完全closure、external trust、hardware/driver/device/audio、real operation、Private Alpha readinessを証明しません。V1 recordはauthorityとして受理せず、V2へのhash-only変換も行いません。
+
 ## Buildと実機検証のgate
 
 対象toolchainは、Visual Studio 2022用WDK 10.0.26100.6584です。`packages.config`と`Directory.Build.props`でWDK／SDKの3 packageを同じ版へ固定し、復元したNuGet packageのMicrosoft署名とNuGet.org連署を検証しています。生成物の署名は既定で`Off`です。driver install、test signing、HVCI設定変更、再起動は別の明示確認後に実施します。

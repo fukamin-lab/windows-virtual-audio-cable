@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,8 +10,13 @@ import {
   PROVENANCE_DOMAIN,
   PROVENANCE_CSHARP_RUNTIME_FILES,
   PROVENANCE_POLICY_PATHS,
+  PROVENANCE_AUTHORITY_SCOPE,
+  PROVENANCE_BUILD_ENTRYPOINTS,
+  PROVENANCE_CLAIM_LIMITATIONS,
   canonicalJson,
+  deriveSourcePolicySha256,
   finalizeProvenanceRecord,
+  sourcePolicyFromGit,
   validateProvenanceRecord,
   writeProvenanceRecordAtomic,
 } from "../tools/WvacSourceArtifactProvenance.mjs";
@@ -23,6 +29,27 @@ const markers = {
   "Wvac.ProtectedReceipts": "WVAC_PROTECTED_RECEIPTS_V2:selftest_pass",
   "Wvac.ProofOperator": "WVAC_PROOF_OPERATOR_V2:selftest_pass",
 };
+
+function syntheticCommit(repository, entries) {
+  execFileSync("git", ["init", "-q", repository]);
+  execFileSync("git", ["-C", repository, "config", "user.name", "WVAC Test"]);
+  execFileSync("git", ["-C", repository, "config", "user.email", "wvac-test.invalid"]);
+  const lines = entries.map(({ mode, path, bytes }) => {
+    const oid = execFileSync("git", ["-C", repository, "hash-object", "-w", "--stdin"], {
+      input: bytes,
+      encoding: "utf8",
+    }).trim();
+    return `${mode} blob ${oid}\t${path}`;
+  }).join("\n") + "\n";
+  const tree = execFileSync("git", ["-C", repository, "mktree"], {
+    input: lines,
+    encoding: "utf8",
+  }).trim();
+  const commit = execFileSync("git", ["-C", repository, "commit-tree", tree, "-m", "fixture"], {
+    encoding: "utf8",
+  }).trim();
+  return { commit, tree };
+}
 
 function fixture() {
   const runtimes = Object.fromEntries(projects.map((project, projectIndex) => [
@@ -43,14 +70,32 @@ function fixture() {
     ).digest("hex"),
     sameRuntimeBundle: true,
   }]));
+  const policyEntries = PROVENANCE_POLICY_PATHS.map((path) => ({
+    path,
+    mode: "100644",
+    objectType: "blob",
+    blobOid: createHash("sha1").update(`blob:${path}`).digest("hex"),
+    rawBlobSha256: createHash("sha256").update(`raw:${path}`).digest("hex"),
+  }));
+  const snapshot = {
+    sourceCommit: git("a"),
+    sourceTree: git("b"),
+    trackedFileCount: 142,
+    preTrackedSnapshotSha256: sha("4"),
+    postTrackedSnapshotSha256: sha("4"),
+    persistentTrackedChange: false,
+    fixedBuildEntrypoints: true,
+  };
   return finalizeProvenanceRecord({
     schema: PROVENANCE_SCHEMA,
-    source: { commit: git("a"), tree: git("b"), clean: true },
+    source: { commit: git("a"), tree: git("b") },
     build: {
       configuration: "Release",
       platform: "x64",
       cleanBuildCount: 2,
       sourceRootsDistinct: true,
+      fixedBuildEntrypoints: [...PROVENANCE_BUILD_ENTRYPOINTS],
+      snapshots: { buildA: structuredClone(snapshot), buildB: structuredClone(snapshot) },
       artifactPathsFixed: true,
       deterministicPackageNames: ["VirtualAudioCable.inf", "wvac.sys"],
       nondeterministicPackageNames: ["wvac.cat"],
@@ -64,8 +109,10 @@ function fixture() {
       wdkNugetVersion: "10.0.26100.6584",
     },
     policy: {
-      paths: [...PROVENANCE_POLICY_PATHS],
-      sha256: sha("e"),
+      algorithm: "SHA-256",
+      domain: "WVAC_SOURCE_POLICY_V2\0",
+      entries: policyEntries,
+      sha256: deriveSourcePolicySha256(policyEntries),
     },
     artifacts: {
       packageBuildASha256: {
@@ -82,6 +129,8 @@ function fixture() {
       csharpBuildBRuntimeSha256: structuredClone(runtimes),
     },
     selftests: { buildA: structuredClone(selftests), buildB: structuredClone(selftests) },
+    authorityScope: { ...PROVENANCE_AUTHORITY_SCOPE },
+    claimLimitations: [...PROVENANCE_CLAIM_LIMITATIONS],
   });
 }
 
@@ -94,12 +143,91 @@ test("external provenance record is canonical, domain-bound, and exact", () => {
 
 test("source, clean-build, and record mutations are rejected", () => {
   const record = fixture();
-  assert.throws(() => validateProvenanceRecord({ ...record, source: { ...record.source, clean: false } }));
+  assert.throws(() => validateProvenanceRecord({
+    ...record,
+    source: { ...record.source, tree: "not-a-tree" },
+  }));
   assert.throws(() => validateProvenanceRecord({
     ...record,
     build: { ...record.build, csharpRuntimeBytesEqual: false },
   }));
   assert.throws(() => validateProvenanceRecord({ ...record, recordSha256: sha("0") }));
+});
+
+test("V1 records and overbroad authority scope are rejected", () => {
+  const record = fixture();
+  assert.throws(() => validateProvenanceRecord({
+    ...record,
+    schema: "WVAC_SOURCE_ARTIFACT_PROVENANCE_V1",
+  }), /schema mismatch/u);
+  assert.throws(() => finalizeProvenanceRecord({
+    ...((({ recordSha256: _, ...value }) => value)(record)),
+    authorityScope: { ...record.authorityScope, hardware: "VERIFIED" },
+  }), /authority scope/u);
+});
+
+test("static golden source-policy vector has a fixed independent digest", () => {
+  const golden = JSON.parse(readFileSync(
+    new URL("./fixtures/wvac-source-policy-v2-golden.json", import.meta.url),
+    "utf8",
+  ));
+  assert.equal(golden.schema, "WVAC_SOURCE_POLICY_GOLDEN_V1");
+  assert.equal(golden.domain, "WVAC_SOURCE_POLICY_V2");
+  assert.equal(golden.expectedPolicySha256,
+    "c661e8f117efc84e63cf10789a26866e56f7047f66d1cc57d8ba2cd044828f08");
+  assert.equal(deriveSourcePolicySha256(golden.entries), golden.expectedPolicySha256);
+});
+
+test("Git-object policy is independent of checkout line endings", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "wvac-policy-git-test-"));
+  try {
+    execFileSync("git", ["init", "-q", temporary]);
+    execFileSync("git", ["-C", temporary, "config", "user.name", "WVAC Test"]);
+    execFileSync("git", ["-C", temporary, "config", "user.email", "wvac-test.invalid"]);
+    for (const path of PROVENANCE_POLICY_PATHS) {
+      const absolute = join(temporary, path);
+      mkdirSync(join(absolute, ".."), { recursive: true });
+      writeFileSync(absolute, `fixture:${path}\n`, "utf8");
+    }
+    execFileSync("git", ["-C", temporary, "add", "."]);
+    execFileSync("git", ["-C", temporary, "commit", "-q", "-m", "fixture"]);
+    const commit = execFileSync("git", ["-C", temporary, "rev-parse", "HEAD"],
+      { encoding: "utf8" }).trim();
+    const tree = execFileSync("git", ["-C", temporary, "rev-parse", "HEAD^{tree}"],
+      { encoding: "utf8" }).trim();
+    const before = sourcePolicyFromGit(temporary, { commit, tree });
+    const changedPath = join(temporary, PROVENANCE_POLICY_PATHS[0]);
+    writeFileSync(changedPath, readFileSync(changedPath, "utf8").replaceAll("\n", "\r\n"),
+      "utf8");
+    const after = sourcePolicyFromGit(temporary, { commit, tree });
+    assert.deepEqual(after, before);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("Git-object authority fails closed on aliases, modes, and LFS pointers", () => {
+  const cases = [
+    [
+      { mode: "100644", path: "Case.txt", bytes: "one\n" },
+      { mode: "100644", path: "case.txt", bytes: "two\n" },
+    ],
+    [{ mode: "100755", path: "executable.txt", bytes: "x\n" }],
+    [{
+      mode: "100644",
+      path: "pointer.txt",
+      bytes: "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0".repeat(64) + "\nsize 1\n",
+    }],
+  ];
+  for (const entries of cases) {
+    const temporary = mkdtempSync(join(tmpdir(), "wvac-policy-reject-test-"));
+    try {
+      const identity = syntheticCommit(temporary, entries);
+      assert.throws(() => sourcePolicyFromGit(temporary, identity));
+    } finally {
+      rmSync(temporary, { recursive: true, force: true });
+    }
+  }
 });
 
 test("a different or modified selftested binary is rejected", () => {
@@ -135,7 +263,7 @@ test("generation atomically publishes one external canonical record without over
     const external = join(temporary, "evidence");
     mkdirSync(repository);
     mkdirSync(external);
-    const output = join(external, "wvac-source-artifact-provenance-v1.json");
+    const output = join(external, "wvac-source-artifact-provenance-v2.json");
     const record = fixture();
     assert.equal(writeProvenanceRecordAtomic(output, repository, record), output);
     assert.equal(readFileSync(output, "utf8"), `${canonicalJson(record)}\n`);

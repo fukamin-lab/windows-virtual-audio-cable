@@ -16,8 +16,33 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const PROVENANCE_SCHEMA = "WVAC_SOURCE_ARTIFACT_PROVENANCE_V1";
-export const PROVENANCE_DOMAIN = "WVAC_SOURCE_ARTIFACT_PROVENANCE_V1\0";
+export const PROVENANCE_SCHEMA = "WVAC_SOURCE_ARTIFACT_PROVENANCE_V2";
+export const PROVENANCE_DOMAIN = "WVAC_SOURCE_ARTIFACT_PROVENANCE_V2\0";
+export const PROVENANCE_POLICY_DOMAIN = "WVAC_SOURCE_POLICY_V2\0";
+export const PROVENANCE_SNAPSHOT_DOMAIN = "WVAC_CONTROLLED_SNAPSHOT_V1\0";
+
+export const PROVENANCE_AUTHORITY_SCOPE = Object.freeze({
+  exactSourceTree: "VERIFIED",
+  controlledSnapshotToFixedBuild: "PROCESS_ATTESTED",
+  artifactEvidence: "VERIFIED",
+  external: "NOT_PROVEN",
+  hardware: "NOT_PROVEN",
+  realOperations: "NOT_PROVEN",
+});
+
+export const PROVENANCE_CLAIM_LIMITATIONS = Object.freeze([
+  "COMPILER_READ_SET_NOT_PROVEN",
+  "TRANSIENT_MUTATION_ABSENCE_NOT_PROVEN",
+  "HERMETIC_BUILD_NOT_PROVEN",
+  "REPRODUCIBLE_BUILD_NOT_PROVEN",
+  "EXTERNAL_INPUT_TRANSITIVE_CLOSURE_NOT_PROVEN",
+  "MALICIOUS_PEER_ABSENCE_NOT_PROVEN",
+]);
+
+export const PROVENANCE_BUILD_ENTRYPOINTS = Object.freeze([
+  "driver/VirtualAudioCable.sln#Package",
+  "tests/run-csharp-selftests.ps1",
+]);
 
 const PACKAGE_NAMES = Object.freeze([
   "VirtualAudioCable.inf",
@@ -64,6 +89,7 @@ export const PROVENANCE_CSHARP_RUNTIME_FILES = Object.freeze({
 export const PROVENANCE_POLICY_PATHS = Object.freeze([
   "Directory.Build.props",
   "packages.config",
+  "driver/VirtualAudioCable.sln",
   "driver/VirtualAudioCable.vcxproj",
   "driver/Package/Package.vcxproj",
   "driver/Package/VirtualAudioCable.inx",
@@ -115,6 +141,7 @@ export const PROVENANCE_POLICY_PATHS = Object.freeze([
   "tests/live/Wvac.LiveAudio/TargetAbsentAttestorSmoke.cs",
   "tests/live/Wvac.LiveAudio/WindowsEndpointAttestationCollector.cs",
   "tests/live/Wvac.LiveAudio/Wvac.LiveAudio.csproj",
+  "tests/live/Wvac.LiveAudio/packages.lock.json",
   "tests/live/Wvac.ProtectedReceipts/AssemblyInfo.cs",
   "tests/live/Wvac.ProtectedReceipts/Contracts.cs",
   "tests/live/Wvac.ProtectedReceipts/ManifestV2.cs",
@@ -142,8 +169,9 @@ export const PROVENANCE_POLICY_PATHS = Object.freeze([
   "tests/live/Wvac.ProofOperator/StrictJson.cs",
   "tests/live/Wvac.ProofOperator/Wvac.ProofOperator.csproj",
   "tests/run-csharp-selftests.ps1",
+  "tools/Invoke-WvacProvenanceBuild.ps1",
   "tools/WvacSourceArtifactProvenance.mjs",
-]);
+].sort());
 const SHA256 = /^[a-f0-9]{64}$/u;
 const GIT_OBJECT = /^[a-f0-9]{40}$/u;
 const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/u;
@@ -244,6 +272,16 @@ function git(repository, args) {
   }).trim();
 }
 
+function gitBytes(repository, args, maxBuffer = 64 * 1024 * 1024) {
+  return execFileSync("git", ["-C", repository, ...args], {
+    encoding: null,
+    timeout: 30_000,
+    maxBuffer,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
 function repositoryIdentity(repository) {
   const root = realpathSync(resolve(repository));
   const commit = git(root, ["rev-parse", "HEAD"]);
@@ -255,6 +293,88 @@ function repositoryIdentity(repository) {
   return { commit, tree, clean: true };
 }
 
+function parseTreeEntries(repository, tree) {
+  const fields = gitBytes(repository, ["ls-tree", "-r", "-z", "--full-tree", tree])
+    .toString("utf8").split("\0");
+  fields.pop();
+  const entries = fields.map((field) => {
+    const match = /^([0-9]{6}) ([a-z]+) ([a-f0-9]{40})\t(.+)$/u.exec(field);
+    if (!match) fail("git tree entry is not canonical");
+    return { mode: match[1], objectType: match[2], blobOid: match[3], path: match[4] };
+  });
+  const aliases = new Map();
+  for (const entry of entries) {
+    const alias = entry.path.toLowerCase();
+    if (aliases.has(alias)) fail("git tree contains a case-fold path collision");
+    aliases.set(alias, entry.path);
+    if (entry.mode !== "100644" || entry.objectType !== "blob") {
+      fail("git tree contains an unsupported mode or object type");
+    }
+    const prefix = gitBytes(repository, ["cat-file", "blob", entry.blobOid], 128 * 1024 * 1024)
+      .subarray(0, 256).toString("utf8");
+    if (prefix.startsWith("version https://git-lfs.github.com/spec/v1\n") ||
+        prefix.startsWith("version https://git-lfs.github.com/spec/v1\r\n")) {
+      fail("git tree contains a Git LFS pointer");
+    }
+  }
+  return entries;
+}
+
+export function deriveSourcePolicySha256(entries) {
+  return sha256Bytes(Buffer.from(
+    `${PROVENANCE_POLICY_DOMAIN}entries\0${canonicalJson(entries)}`,
+    "utf8",
+  ));
+}
+
+export function sourcePolicyFromGit(repository, expectedIdentity = undefined) {
+  const root = realpathSync(resolve(repository));
+  const identity = expectedIdentity || repositoryIdentity(root);
+  const observedTree = git(root, ["rev-parse", `${identity.commit}^{tree}`]);
+  if (observedTree !== identity.tree) fail("commit and tree identity mismatch");
+  const treeEntries = parseTreeEntries(root, identity.tree);
+  const byPath = new Map(treeEntries.map((entry) => [entry.path, entry]));
+  const entries = PROVENANCE_POLICY_PATHS.map((path) => {
+    const entry = byPath.get(path);
+    if (!entry) fail("policy path is missing from the pinned git tree");
+    const bytes = gitBytes(root, ["cat-file", "blob", entry.blobOid], 128 * 1024 * 1024);
+    return {
+      path,
+      mode: entry.mode,
+      objectType: entry.objectType,
+      blobOid: entry.blobOid,
+      rawBlobSha256: sha256Bytes(bytes),
+    };
+  });
+  return {
+    algorithm: "SHA-256",
+    domain: PROVENANCE_POLICY_DOMAIN,
+    entries,
+    sha256: deriveSourcePolicySha256(entries),
+  };
+}
+
+export function trackedSnapshotState(repository) {
+  const root = realpathSync(resolve(repository));
+  const identity = repositoryIdentity(root);
+  const fields = gitBytes(root, ["ls-files", "-z"]).toString("utf8").split("\0");
+  fields.pop();
+  fields.sort();
+  const entries = fields.map((path) => ({
+    path,
+    rawWorkingFileSha256: sha256File(join(root, path)),
+  }));
+  return {
+    commit: identity.commit,
+    tree: identity.tree,
+    trackedFileCount: entries.length,
+    trackedSnapshotSha256: sha256Bytes(Buffer.from(
+      `${PROVENANCE_SNAPSHOT_DOMAIN}entries\0${canonicalJson(entries)}`,
+      "utf8",
+    )),
+  };
+}
+
 function exactBuildPath(sourceRoot, suppliedPath, relativePath, label) {
   const supplied = realpathSync(resolve(suppliedPath));
   const expected = realpathSync(join(sourceRoot, relativePath));
@@ -262,17 +382,6 @@ function exactBuildPath(sourceRoot, suppliedPath, relativePath, label) {
     fail(`${label} is not the fixed source-local build path`);
   }
   return supplied;
-}
-
-function policyDigest(repository) {
-  const entries = PROVENANCE_POLICY_PATHS.map((path) => ({
-    path,
-    sha256: sha256File(join(repository, path)),
-  }));
-  return {
-    paths: entries.map(({ path }) => path),
-    sha256: sha256Bytes(Buffer.from(`${PROVENANCE_DOMAIN}policy\0${canonicalJson(entries)}`, "utf8")),
-  };
 }
 
 function hashExactDirectory(directory, names) {
@@ -435,20 +544,71 @@ function validateSelftestMap(value, expectedRuntime, label) {
   }
 }
 
+function validatePolicy(value) {
+  exactKeys(value, ["algorithm", "domain", "entries", "sha256"], "policy");
+  if (value.algorithm !== "SHA-256" || value.domain !== PROVENANCE_POLICY_DOMAIN ||
+      !Array.isArray(value.entries)) fail("policy metadata mismatch");
+  const observedPaths = [];
+  for (const entry of value.entries) {
+    exactKeys(entry, ["path", "mode", "objectType", "blobOid", "rawBlobSha256"],
+      "policy entry");
+    if (typeof entry.path !== "string" || entry.mode !== "100644" ||
+        entry.objectType !== "blob") fail("policy entry metadata mismatch");
+    requireGitObject(entry.blobOid, "policy entry blobOid");
+    requireSha(entry.rawBlobSha256, "policy entry rawBlobSha256");
+    observedPaths.push(entry.path);
+  }
+  if (canonicalJson(observedPaths) !== canonicalJson(PROVENANCE_POLICY_PATHS)) {
+    fail("policy paths mismatch");
+  }
+  requireSha(value.sha256, "policy.sha256");
+  if (value.sha256 !== deriveSourcePolicySha256(value.entries)) {
+    fail("policy digest mismatch");
+  }
+}
+
+function validateSnapshot(value, source, label) {
+  exactKeys(value, [
+    "sourceCommit",
+    "sourceTree",
+    "trackedFileCount",
+    "preTrackedSnapshotSha256",
+    "postTrackedSnapshotSha256",
+    "persistentTrackedChange",
+    "fixedBuildEntrypoints",
+  ], label);
+  if (value.sourceCommit !== source.commit || value.sourceTree !== source.tree ||
+      !Number.isSafeInteger(value.trackedFileCount) || value.trackedFileCount < 1 ||
+      value.persistentTrackedChange !== false || value.fixedBuildEntrypoints !== true ||
+      value.preTrackedSnapshotSha256 !== value.postTrackedSnapshotSha256) {
+    fail(`${label} is not a stable controlled snapshot`);
+  }
+  requireSha(value.preTrackedSnapshotSha256, `${label}.preTrackedSnapshotSha256`);
+  requireSha(value.postTrackedSnapshotSha256, `${label}.postTrackedSnapshotSha256`);
+}
+
+function validateAuthorityScope(value) {
+  exactKeys(value, Object.keys(PROVENANCE_AUTHORITY_SCOPE), "authorityScope");
+  if (canonicalJson(value) !== canonicalJson(PROVENANCE_AUTHORITY_SCOPE)) {
+    fail("authority scope exceeds the software-only claim boundary");
+  }
+}
+
 function validateUnsigned(value) {
   exactKeys(value, ["schema", "source", "build", "toolchain", "policy",
-    "artifacts", "selftests"], "provenance");
+    "artifacts", "selftests", "authorityScope", "claimLimitations"], "provenance");
   if (value.schema !== PROVENANCE_SCHEMA) fail("provenance schema mismatch");
-  exactKeys(value.source, ["commit", "tree", "clean"], "source");
+  exactKeys(value.source, ["commit", "tree"], "source");
   requireGitObject(value.source.commit, "source.commit");
   requireGitObject(value.source.tree, "source.tree");
-  if (value.source.clean !== true) fail("source must be clean");
   exactKeys(value.build, ["configuration", "platform", "cleanBuildCount",
-    "sourceRootsDistinct", "artifactPathsFixed",
+    "sourceRootsDistinct", "fixedBuildEntrypoints", "snapshots", "artifactPathsFixed",
     "deterministicPackageNames", "nondeterministicPackageNames",
     "catalogBytesEqual", "catalogNonDeterminism", "csharpRuntimeBytesEqual"], "build");
   if (value.build.configuration !== "Release" || value.build.platform !== "x64" ||
       value.build.cleanBuildCount !== 2 || value.build.sourceRootsDistinct !== true ||
+      canonicalJson(value.build.fixedBuildEntrypoints) !==
+        canonicalJson(PROVENANCE_BUILD_ENTRYPOINTS) ||
       value.build.artifactPathsFixed !== true || value.build.csharpRuntimeBytesEqual !== true ||
       canonicalJson(value.build.deterministicPackageNames) !==
         canonicalJson(["VirtualAudioCable.inf", "wvac.sys"]) ||
@@ -458,8 +618,11 @@ function validateUnsigned(value) {
       (value.build.catalogBytesEqual === false &&
         (canonicalJson(value.build.nondeterministicPackageNames) !== canonicalJson(["wvac.cat"]) ||
          value.build.catalogNonDeterminism !== "INF2CAT_CTL_IDENTIFIER_AND_THIS_UPDATE"))) {
-    fail("build policy mismatch");
+    fail("build evidence policy mismatch");
   }
+  exactKeys(value.build.snapshots, ["buildA", "buildB"], "build.snapshots");
+  validateSnapshot(value.build.snapshots.buildA, value.source, "build.snapshots.buildA");
+  validateSnapshot(value.build.snapshots.buildB, value.source, "build.snapshots.buildB");
   exactKeys(value.toolchain, ["dotnet", "msbuild", "wdkNugetVersion"], "toolchain");
   for (const name of ["dotnet", "msbuild"]) {
     exactKeys(value.toolchain[name], ["version", "sha256"], `toolchain.${name}`);
@@ -467,11 +630,7 @@ function validateUnsigned(value) {
     requireSha(value.toolchain[name].sha256, `toolchain.${name}.sha256`);
   }
   if (value.toolchain.wdkNugetVersion !== "10.0.26100.6584") fail("WDK version mismatch");
-  exactKeys(value.policy, ["paths", "sha256"], "policy");
-  if (canonicalJson(value.policy.paths) !== canonicalJson(PROVENANCE_POLICY_PATHS)) {
-    fail("policy paths mismatch");
-  }
-  requireSha(value.policy.sha256, "policy.sha256");
+  validatePolicy(value.policy);
   exactKeys(value.artifacts, ["packageBuildASha256", "packageBuildBSha256",
     "csharpBuildARuntimeSha256", "csharpBuildBRuntimeSha256"], "artifacts");
   validateHashMap(value.artifacts.packageBuildASha256, PACKAGE_NAMES, "packageBuildASha256");
@@ -494,11 +653,16 @@ function validateUnsigned(value) {
     "selftests.buildA");
   validateSelftestMap(value.selftests.buildB, value.artifacts.csharpBuildBRuntimeSha256,
     "selftests.buildB");
+  validateAuthorityScope(value.authorityScope);
+  if (canonicalJson(value.claimLimitations) !== canonicalJson(PROVENANCE_CLAIM_LIMITATIONS)) {
+    fail("claim limitations mismatch");
+  }
 }
 
 export function validateProvenanceRecord(value) {
   exactKeys(value, ["schema", "source", "build", "toolchain", "policy",
-    "artifacts", "selftests", "recordSha256"], "record");
+    "artifacts", "selftests", "authorityScope", "claimLimitations", "recordSha256"],
+  "record");
   requireSha(value.recordSha256, "recordSha256");
   const { recordSha256, ...unsigned } = value;
   const expected = finalizeProvenanceRecord(unsigned).recordSha256;
@@ -516,6 +680,29 @@ function parseArguments(argv) {
     if (!name?.startsWith("--") || value === undefined || values.has(name)) fail("invalid arguments");
     values.set(name, value);
   }
+  const allowed = {
+    generate: [
+      "--repository", "--output", "--source-build-a", "--source-build-b",
+      "--package-build-a", "--package-build-b", "--software-build-a",
+      "--software-build-b", "--dotnet", "--msbuild", "--wdk-packages-root",
+      "--build-log-a", "--build-log-b",
+    ],
+    verify: [
+      "--repository", "--record", "--expected-file-sha256",
+      "--expected-commit", "--expected-tree",
+    ],
+    "verify-evidence": [
+      "--repository", "--record", "--expected-file-sha256",
+      "--expected-commit", "--expected-tree", "--source-build-a", "--source-build-b",
+      "--package-build-a", "--package-build-b", "--software-build-a",
+      "--software-build-b",
+    ],
+    "snapshot-state": ["--repository"],
+  }[operation];
+  if (!allowed || values.size !== allowed.length ||
+      [...values.keys()].some((name) => !allowed.includes(name))) {
+    fail("operation arguments do not match the exact contract");
+  }
   return { operation, values };
 }
 
@@ -523,6 +710,76 @@ function required(values, name) {
   const value = values.get(name);
   if (value === undefined || value === "") fail(`missing ${name}`);
   return value;
+}
+
+function parseBuildAdapterResult(stdout) {
+  const text = stdout.trim();
+  if (text === "" || text.includes("\n") || text.includes("\r")) {
+    fail("build adapter output is not exactly one line");
+  }
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    fail("build adapter output is not json");
+  }
+  exactKeys(value, ["schema", "ok", "configuration", "platform", "entrypoints"],
+    "build adapter result");
+  if (value.schema !== "WVAC_PROVENANCE_BUILD_ADAPTER_V1" || value.ok !== true ||
+      value.configuration !== "Release" || value.platform !== "x64" ||
+      canonicalJson(value.entrypoints) !== canonicalJson(PROVENANCE_BUILD_ENTRYPOINTS)) {
+    fail("build adapter result rejected");
+  }
+}
+
+function runCanonicalBuild(sourceRoot, values, logArgument) {
+  const source = realpathSync(resolve(sourceRoot));
+  const adapter = realpathSync(join(source, "tools", "Invoke-WvacProvenanceBuild.ps1"));
+  const logPath = resolve(required(values, logArgument));
+  if (!isAbsolute(logPath) || isWithin(source, logPath) || existsSync(logPath)) {
+    fail("build log must be a new external absolute path");
+  }
+  const systemRoot = process.env.SystemRoot;
+  if (typeof systemRoot !== "string" || systemRoot === "") fail("system root unavailable");
+  const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const before = trackedSnapshotState(source);
+  const child = spawnSync(powershell, [
+    "-NoLogo",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy", "Bypass",
+    "-File", adapter,
+    "-SourceRoot", source,
+    "-MsBuildPath", resolve(required(values, "--msbuild")),
+    "-DotnetPath", resolve(required(values, "--dotnet")),
+    "-WdkPackagesRoot", resolve(required(values, "--wdk-packages-root")),
+    "-LogPath", logPath,
+  ], {
+    encoding: "utf8",
+    timeout: 45 * 60 * 1000,
+    maxBuffer: MAX_SELFTEST_OUTPUT_BYTES,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (child.error || child.signal !== null || child.status !== 0 || child.stderr.trim() !== "") {
+    fail("canonical build adapter failed");
+  }
+  parseBuildAdapterResult(child.stdout);
+  const after = trackedSnapshotState(source);
+  if (before.commit !== after.commit || before.tree !== after.tree ||
+      before.trackedFileCount !== after.trackedFileCount ||
+      before.trackedSnapshotSha256 !== after.trackedSnapshotSha256) {
+    fail("controlled tracked snapshot changed during build");
+  }
+  return {
+    sourceCommit: before.commit,
+    sourceTree: before.tree,
+    trackedFileCount: before.trackedFileCount,
+    preTrackedSnapshotSha256: before.trackedSnapshotSha256,
+    postTrackedSnapshotSha256: after.trackedSnapshotSha256,
+    persistentTrackedChange: false,
+    fixedBuildEntrypoints: true,
+  };
 }
 
 function generate(values) {
@@ -534,11 +791,13 @@ function generate(values) {
   if (sourceA === sourceB || canonicalJson(repositoryIdentity(sourceA)) !==
       canonicalJson(sourceIdentity) || canonicalJson(repositoryIdentity(sourceB)) !==
       canonicalJson(sourceIdentity)) fail("clean build source roots are not distinct exact snapshots");
+  const snapshotA = runCanonicalBuild(sourceA, values, "--build-log-a");
+  const snapshotB = runCanonicalBuild(sourceB, values, "--build-log-b");
   const packageA = hashExactDirectory(exactBuildPath(
-    sourceA, required(values, "--package-build-a"), "out/package/Release/Package",
+    sourceA, required(values, "--package-build-a"), "driver/out/package/Release/Package",
     "package build A"), PACKAGE_NAMES);
   const packageB = hashExactDirectory(exactBuildPath(
-    sourceB, required(values, "--package-build-b"), "out/package/Release/Package",
+    sourceB, required(values, "--package-build-b"), "driver/out/package/Release/Package",
     "package build B"), PACKAGE_NAMES);
   const softwareA = inspectSoftwareBuild(exactBuildPath(
     sourceA, required(values, "--software-build-a"), "out/software/Release",
@@ -558,12 +817,14 @@ function generate(values) {
     /(?:^|\r?\n)([0-9]+\.[0-9.]+)(?:\r?\n|$)/u);
   const record = finalizeProvenanceRecord({
     schema: PROVENANCE_SCHEMA,
-    source: repositoryIdentity(repository),
+    source: { commit: sourceIdentity.commit, tree: sourceIdentity.tree },
     build: {
       configuration: "Release",
       platform: "x64",
       cleanBuildCount: 2,
       sourceRootsDistinct: true,
+      fixedBuildEntrypoints: [...PROVENANCE_BUILD_ENTRYPOINTS],
+      snapshots: { buildA: snapshotA, buildB: snapshotB },
       artifactPathsFixed: true,
       deterministicPackageNames: ["VirtualAudioCable.inf", "wvac.sys"],
       nondeterministicPackageNames: catalogBytesEqual ? [] : ["wvac.cat"],
@@ -573,7 +834,7 @@ function generate(values) {
       csharpRuntimeBytesEqual: true,
     },
     toolchain: { dotnet, msbuild, wdkNugetVersion: "10.0.26100.6584" },
-    policy: policyDigest(repository),
+    policy: sourcePolicyFromGit(repository, sourceIdentity),
     artifacts: {
       packageBuildASha256: packageA,
       packageBuildBSha256: packageB,
@@ -581,13 +842,15 @@ function generate(values) {
       csharpBuildBRuntimeSha256: softwareB.runtimeSha256,
     },
     selftests: { buildA: softwareA.selftests, buildB: softwareB.selftests },
+    authorityScope: { ...PROVENANCE_AUTHORITY_SCOPE },
+    claimLimitations: [...PROVENANCE_CLAIM_LIMITATIONS],
   });
   const written = writeProvenanceRecordAtomic(output, repository, record);
   const fileSha256 = sha256File(written);
   process.stdout.write(`${canonicalJson({
     schema: PROVENANCE_SCHEMA,
     generated: true,
-    output: written,
+    recordFile: basename(written),
     sourceCommit: record.source.commit,
     sourceTree: record.source.tree,
     fileSha256,
@@ -595,7 +858,7 @@ function generate(values) {
   })}\n`);
 }
 
-function verify(values) {
+function loadVerifiedRecord(values) {
   const repository = resolve(required(values, "--repository"));
   const recordPath = resolve(required(values, "--record"));
   const bytes = readFileSync(recordPath);
@@ -613,15 +876,21 @@ function verify(values) {
   }
   const value = validateProvenanceRecord(JSON.parse(text));
   if (canonicalJson(value) !== text.trimEnd()) fail("record is not canonical");
-  if (canonicalJson(value.source) !== canonicalJson(repositoryIdentity(repository))) {
+  const identity = repositoryIdentity(repository);
+  if (value.source.commit !== identity.commit || value.source.tree !== identity.tree) {
     fail("record source identity mismatch");
   }
   if (value.source.commit !== expectedCommit || value.source.tree !== expectedTree) {
     fail("record expected source mismatch");
   }
-  if (canonicalJson(value.policy) !== canonicalJson(policyDigest(repository))) {
+  if (canonicalJson(value.policy) !== canonicalJson(sourcePolicyFromGit(repository, identity))) {
     fail("record policy mismatch");
   }
+  return { repository, value, fileSha256 };
+}
+
+function verify(values) {
+  const { value, fileSha256 } = loadVerifiedRecord(values);
   process.stdout.write(`${canonicalJson({
     schema: PROVENANCE_SCHEMA,
     verified: true,
@@ -632,10 +901,67 @@ function verify(values) {
   })}\n`);
 }
 
+function verifyEvidence(values) {
+  const { value, fileSha256 } = loadVerifiedRecord(values);
+  const sourceA = realpathSync(resolve(required(values, "--source-build-a")));
+  const sourceB = realpathSync(resolve(required(values, "--source-build-b")));
+  if (sourceA === sourceB) fail("evidence source roots are not distinct");
+  const states = [trackedSnapshotState(sourceA), trackedSnapshotState(sourceB)];
+  const expectedSnapshots = [value.build.snapshots.buildA, value.build.snapshots.buildB];
+  for (let index = 0; index < states.length; index += 1) {
+    const state = states[index];
+    const expected = expectedSnapshots[index];
+    if (state.commit !== expected.sourceCommit || state.tree !== expected.sourceTree ||
+        state.trackedFileCount !== expected.trackedFileCount ||
+        state.trackedSnapshotSha256 !== expected.preTrackedSnapshotSha256 ||
+        state.trackedSnapshotSha256 !== expected.postTrackedSnapshotSha256) {
+      fail("retained controlled snapshot evidence mismatch");
+    }
+  }
+  const packageA = hashExactDirectory(exactBuildPath(
+    sourceA, required(values, "--package-build-a"), "driver/out/package/Release/Package",
+    "package build A"), PACKAGE_NAMES);
+  const packageB = hashExactDirectory(exactBuildPath(
+    sourceB, required(values, "--package-build-b"), "driver/out/package/Release/Package",
+    "package build B"), PACKAGE_NAMES);
+  if (canonicalJson(packageA) !== canonicalJson(value.artifacts.packageBuildASha256) ||
+      canonicalJson(packageB) !== canonicalJson(value.artifacts.packageBuildBSha256)) {
+    fail("retained package artifact evidence mismatch");
+  }
+  const softwareA = inspectSoftwareBuild(exactBuildPath(
+    sourceA, required(values, "--software-build-a"), "out/software/Release",
+    "software build A"));
+  const softwareB = inspectSoftwareBuild(exactBuildPath(
+    sourceB, required(values, "--software-build-b"), "out/software/Release",
+    "software build B"));
+  if (canonicalJson(softwareA.runtimeSha256) !==
+        canonicalJson(value.artifacts.csharpBuildARuntimeSha256) ||
+      canonicalJson(softwareB.runtimeSha256) !==
+        canonicalJson(value.artifacts.csharpBuildBRuntimeSha256) ||
+      canonicalJson(softwareA.selftests) !== canonicalJson(value.selftests.buildA) ||
+      canonicalJson(softwareB.selftests) !== canonicalJson(value.selftests.buildB)) {
+    fail("retained exact selftest evidence mismatch");
+  }
+  process.stdout.write(`${canonicalJson({
+    schema: PROVENANCE_SCHEMA,
+    evidenceVerified: true,
+    sourceCommit: value.source.commit,
+    sourceTree: value.source.tree,
+    fileSha256,
+    recordSha256: value.recordSha256,
+    authorityScope: value.authorityScope,
+  })}\n`);
+}
+
 function main() {
   const { operation, values } = parseArguments(process.argv.slice(2));
   if (operation === "generate") generate(values);
   else if (operation === "verify") verify(values);
+  else if (operation === "verify-evidence") verifyEvidence(values);
+  else if (operation === "snapshot-state") {
+    const state = trackedSnapshotState(resolve(required(values, "--repository")));
+    process.stdout.write(`${canonicalJson({ schema: "WVAC_CONTROLLED_SNAPSHOT_STATE_V1", ...state })}\n`);
+  }
   else fail("unsupported operation");
 }
 
