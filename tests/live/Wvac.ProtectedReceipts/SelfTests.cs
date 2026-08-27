@@ -6415,6 +6415,80 @@ internal static class SelfTests
         }
     }
 
+    internal enum OperatorOrdinaryRollbackAmbiguityFixture
+    {
+        RootDevice,
+        DriverPackage,
+        Certificate,
+    }
+
+    internal static OperatorJournalAbortStoreScope
+        CreateOrdinaryRollbackAmbiguityStoreForOperatorSelfTest(
+            OperatorOrdinaryRollbackAmbiguityFixture fixture)
+    {
+        OperatorJournalAbortStoreScope scope =
+            CreateJournalAbortStoreForOperatorSelfTest(
+                OperatorJournalAbortFixture.InterruptedTrial);
+        try
+        {
+            _ = scope.Facade.Append("abort", AbortPayload("guard-failure"));
+
+            string forward;
+            string inverse;
+            switch (fixture)
+            {
+                case OperatorOrdinaryRollbackAmbiguityFixture.RootDevice:
+                    forward = "create-root-device";
+                    inverse = "remove-root-device";
+                    break;
+                case OperatorOrdinaryRollbackAmbiguityFixture.DriverPackage:
+                    AppendRollbackPair(
+                        scope.Store,
+                        "create-root-device",
+                        "remove-root-device",
+                        "operator-ordinary-root-rollback",
+                        pass: true);
+                    forward = "install-driver-package";
+                    inverse = "delete-driver-package";
+                    break;
+                case OperatorOrdinaryRollbackAmbiguityFixture.Certificate:
+                    AppendRollbackPair(
+                        scope.Store,
+                        "create-root-device",
+                        "remove-root-device",
+                        "operator-ordinary-root-rollback",
+                        pass: true);
+                    AppendRollbackPair(
+                        scope.Store,
+                        "install-driver-package",
+                        "delete-driver-package",
+                        "operator-ordinary-package-rollback",
+                        pass: true);
+                    forward = "create-test-certificate";
+                    inverse = "remove-test-certificate";
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(fixture));
+            }
+
+            JsonElement selector = scope.Store.Verify(TestRunId).State
+                .ReadExactActiveRollbackSelector(forward);
+            _ = scope.Facade.Append(
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    forward,
+                    inverse,
+                    $"operator-ordinary-{inverse}-pending-attempt",
+                    selectorOverride: selector));
+            return scope;
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
     internal enum OperatorSignedAssetsRollbackFixture
     {
         Ready,

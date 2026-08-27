@@ -21,6 +21,7 @@ internal static class SelfTests
                 productionProcessSafetyReader);
             ProductionReceiptStoreStepExecutorTests();
             ProductionJournalAbortDriverIntegrationTests();
+            ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests();
             ProductionSignedAssetsRollbackDriverIntegrationTests();
             StrictCliTests();
             ProcessShapeTests();
@@ -287,6 +288,123 @@ internal static class SelfTests
             Require(scope.RecordCount == recordCountAfterRecovery);
             Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
                 ProductionProofWorkflowAction.RollbackRootDevice);
+        }
+    }
+
+    private static void ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests()
+    {
+        (
+            Wvac.ProtectedReceipts.SelfTests.OperatorOrdinaryRollbackAmbiguityFixture Fixture,
+            ProductionProofWorkflowAction ReconcileAction,
+            ProductionProofWorkflowAction NextAction,
+            string Forward,
+            string Inverse,
+            bool CommitBeforeThrow)[] cases =
+        [
+            (
+                Wvac.ProtectedReceipts.SelfTests
+                    .OperatorOrdinaryRollbackAmbiguityFixture.RootDevice,
+                ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback,
+                ProductionProofWorkflowAction.RollbackDriverPackage,
+                "create-root-device",
+                "remove-root-device",
+                false),
+            (
+                Wvac.ProtectedReceipts.SelfTests
+                    .OperatorOrdinaryRollbackAmbiguityFixture.DriverPackage,
+                ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback,
+                ProductionProofWorkflowAction.RollbackCertificate,
+                "install-driver-package",
+                "delete-driver-package",
+                false),
+            (
+                Wvac.ProtectedReceipts.SelfTests
+                    .OperatorOrdinaryRollbackAmbiguityFixture.Certificate,
+                ProductionProofWorkflowAction.ReconcilePendingCertificateRollback,
+                ProductionProofWorkflowAction.RollbackSignedAssets,
+                "create-test-certificate",
+                "remove-test-certificate",
+                true),
+        ];
+
+        foreach (var testCase in cases)
+        {
+            using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+                Wvac.ProtectedReceipts.SelfTests
+                    .CreateOrdinaryRollbackAmbiguityStoreForOperatorSelfTest(
+                        testCase.Fixture);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor());
+            RecoverySnapshot before = scope.Facade.Verify();
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                testCase.ReconcileAction);
+            Require(before.PendingRollbackAttempts.SequenceEqual(
+                [testCase.Inverse],
+                StringComparer.Ordinal));
+            int recordCountBefore = scope.RecordCount;
+            if (testCase.CommitBeforeThrow)
+            {
+                scope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename;
+            }
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            Require(result.Stop == ProductionProofAdvanceStop.FirstFailure);
+
+            RecoverySnapshot after = scope.Facade.Verify();
+            RecoveryMutationSnapshot mutation = after.Mutations.Single(item =>
+                string.Equals(item.ForwardId, testCase.Forward, StringComparison.Ordinal));
+            Require(after.Aborted);
+            Require(after.FailureRecorded);
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(after.ActiveMutationIds.Contains(
+                testCase.Forward,
+                StringComparer.Ordinal));
+            Require(mutation.RollbackAttempted);
+            Require(!mutation.RollbackAttemptPending);
+            Require(scope.RecordCount == recordCountBefore + 1);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                testCase.NextAction);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateOrdinaryRollbackAmbiguityStoreForOperatorSelfTest(
+                       Wvac.ProtectedReceipts.SelfTests
+                           .OperatorOrdinaryRollbackAmbiguityFixture.RootDevice))
+        {
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor());
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.StateUnavailable);
+            Require(result.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(scope.RecordCount == recordCountBefore);
+            Require(after.RunId == before.RunId);
+            Require(after.Phase == before.Phase);
+            Require(after.Aborted == before.Aborted);
+            Require(after.FailureRecorded == before.FailureRecorded);
+            Require(after.PendingRollbackAttempts.SequenceEqual(
+                before.PendingRollbackAttempts,
+                StringComparer.Ordinal));
+            Require(after.ActiveMutationIds.SequenceEqual(
+                before.ActiveMutationIds,
+                StringComparer.Ordinal));
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback);
         }
     }
 

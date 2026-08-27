@@ -208,6 +208,8 @@ internal sealed class UnavailableProductionProofStepExecutor : IProductionProofS
 internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepExecutor
 {
     private const string JournalAbortEvidenceDomain = "WVAC_PRODUCTION_JOURNAL_ABORT_V1";
+    private const string OrdinaryRollbackAmbiguityEvidenceDomain =
+        "WVAC_PRODUCTION_ORDINARY_ROLLBACK_AMBIGUITY_V1";
     private const string SignedAssetsRollbackEvidenceDomain =
         "WVAC_PRODUCTION_SIGNED_ASSETS_ROLLBACK_V1";
     private const string SignedAssetsForwardId = "create-signed-assets";
@@ -228,6 +230,10 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 ExecuteJournalAbort(receiptAuthority, action),
             ProductionProofWorkflowAction.RollbackSignedAssets =>
                 ExecuteSignedAssetsRollback(receiptAuthority),
+            ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback or
+            ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback or
+            ProductionProofWorkflowAction.ReconcilePendingCertificateRollback =>
+                ReconcilePendingOrdinaryRollback(receiptAuthority, action),
             ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback =>
                 ReconcilePendingSignedAssetsRollback(receiptAuthority),
             _ => ProductionProofExecutionOutcome.Unavailable(),
@@ -402,6 +408,86 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     OperatorReason.StateUnavailable);
         }
 
+        return ProductionProofExecutionOutcome.FirstFailure(
+            OperatorReason.EvidenceGateFailed);
+    }
+
+    private static ProductionProofExecutionOutcome ReconcilePendingOrdinaryRollback(
+        ReceiptOperatorFacade receiptAuthority,
+        ProductionProofWorkflowAction action)
+    {
+        (string forwardId, string inverseId) = action switch
+        {
+            ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback =>
+                ("create-root-device", "remove-root-device"),
+            ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback =>
+                ("install-driver-package", "delete-driver-package"),
+            ProductionProofWorkflowAction.ReconcilePendingCertificateRollback =>
+                ("create-test-certificate", "remove-test-certificate"),
+            _ => throw new ArgumentOutOfRangeException(nameof(action)),
+        };
+
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        if (ProductionProofWorkflowDispatch.Select(before).Action != action)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-unavailable",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = forwardId,
+                    ["inverseId"] = inverseId,
+                    ["reasonCode"] = "attempt-outcome-ambiguous",
+                    ["evidenceSha256"] = EvidenceSha256(
+                        OrdinaryRollbackAmbiguityEvidenceDomain,
+                        forwardId,
+                        inverseId,
+                        "rollback-attempt-outcome-ambiguous"),
+                }));
+        }
+        catch (ReceiptException)
+        {
+            RecoverySnapshot after;
+            try
+            {
+                after = receiptAuthority.Verify();
+            }
+            catch (ReceiptException)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+
+            ProductionProofExecutionOutcome committed =
+                ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+            return ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                action,
+                before,
+                after,
+                committed)
+                    ? committed
+                    : ProductionProofExecutionOutcome.AppendFailure(
+                        OperatorReason.StateUnavailable);
+        }
+
+        // The inverse was already attempted by an earlier process. This record
+        // closes only that ambiguous outcome and never repeats the OS mutation.
         return ProductionProofExecutionOutcome.FirstFailure(
             OperatorReason.EvidenceGateFailed);
     }
