@@ -6415,11 +6415,142 @@ internal static class SelfTests
         }
     }
 
+    internal enum OperatorSignedAssetsRollbackFixture
+    {
+        Ready,
+        PartialDeleteFailure,
+        ResultCommitAfterRename,
+        PendingAttemptAfterDelete,
+    }
+
+    internal static OperatorSignedAssetsRollbackStoreScope
+        CreateSignedAssetsRollbackStoreForOperatorSelfTest(
+            OperatorSignedAssetsRollbackFixture fixture)
+    {
+        TempStoreScope scope = new();
+        try
+        {
+            byte[] privacyKey = Enumerable.Range(128, 32)
+                .Select(static value => (byte)value).ToArray();
+            StoreOutcome initialized;
+            try
+            {
+                initialized = scope.Store.InitializeWithDigestKey(
+                    TestManifestInput(),
+                    privacyKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(privacyKey);
+            }
+
+            JournalState state = initialized.State;
+            StoredManifest manifest = state.Manifest;
+            string manifestSha256 = state.ManifestSha256;
+            void Append(string kind, JsonElement payload)
+            {
+                state = scope.Store.Append(new AppendRequest(TestRunId, kind, payload)).State;
+            }
+            void AppendMutation(string forward, string inverse)
+            {
+                Append(
+                    "mutation-started",
+                    MutationStartedPayload(
+                        forward,
+                        inverse,
+                        $"operator-signed-assets-{forward}-started"));
+                Append(
+                    "mutation-complete",
+                    MutationCompletedPayload(
+                        forward,
+                        inverse,
+                        $"operator-signed-assets-{forward}-complete",
+                        pass: true,
+                        manifest,
+                        manifestSha256));
+            }
+
+            AppendMutation("create-test-certificate", "remove-test-certificate");
+            AppendMutation("create-signed-assets", "remove-signed-assets");
+            CreatePartialPackageDirectoryForSelfTest(scope, "package", fileCount: 3);
+            Append("abort", AbortPayload("guard-failure"));
+            AppendRollbackPair(
+                scope.Store,
+                "create-test-certificate",
+                "remove-test-certificate",
+                "operator-signed-assets-certificate-rollback",
+                pass: true,
+                manifest,
+                manifestSha256);
+
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+            switch (fixture)
+            {
+                case OperatorSignedAssetsRollbackFixture.Ready:
+                    break;
+                case OperatorSignedAssetsRollbackFixture.PartialDeleteFailure:
+                    scope.Store.PackageCrashPoint = AtomicPackageCrashPoint.AfterFirstDelete;
+                    break;
+                case OperatorSignedAssetsRollbackFixture.ResultCommitAfterRename:
+                    scope.Store.SetAfterSignedPackageDeleteForSelfTest(
+                        () => scope.Store.CrashPoint =
+                            AtomicWriteCrashPoint.AfterAtomicRename);
+                    break;
+                case OperatorSignedAssetsRollbackFixture.PendingAttemptAfterDelete:
+                {
+                    JsonElement selector = scope.Store.Verify(TestRunId).State
+                        .ReadExactActiveRollbackSelector("create-signed-assets");
+                    Append(
+                        "rollback-attempt",
+                        RollbackAttemptPayload(
+                            "create-signed-assets",
+                            "remove-signed-assets",
+                            "operator-signed-assets-pending-attempt",
+                            manifest,
+                            manifestSha256,
+                            selector));
+                    facade.DeleteSignedPackage();
+                    break;
+                }
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(fixture));
+            }
+
+            return new OperatorSignedAssetsRollbackStoreScope(scope, facade);
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
     internal sealed class OperatorJournalAbortStoreScope : IDisposable
     {
         private readonly TempStoreScope _scope;
 
         internal OperatorJournalAbortStoreScope(
+            TempStoreScope scope,
+            ReceiptOperatorFacade facade)
+        {
+            _scope = scope;
+            Facade = facade;
+        }
+
+        internal ReceiptOperatorFacade Facade { get; }
+
+        internal ReceiptStore Store => _scope.Store;
+
+        internal int RecordCount => _scope.RecordCount;
+
+        public void Dispose() => _scope.Dispose();
+    }
+
+    internal sealed class OperatorSignedAssetsRollbackStoreScope : IDisposable
+    {
+        private readonly TempStoreScope _scope;
+
+        internal OperatorSignedAssetsRollbackStoreScope(
             TempStoreScope scope,
             ReceiptOperatorFacade facade)
         {

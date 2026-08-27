@@ -19,8 +19,9 @@ internal static class SelfTests
             ProductionWiringGuardTests(
                 productionWorkflowDriver,
                 productionProcessSafetyReader);
-            ProductionJournalAbortStepExecutorTests();
+            ProductionReceiptStoreStepExecutorTests();
             ProductionJournalAbortDriverIntegrationTests();
+            ProductionSignedAssetsRollbackDriverIntegrationTests();
             StrictCliTests();
             ProcessShapeTests();
             FixedBindingAndNativeSmokePureTests();
@@ -46,7 +47,7 @@ internal static class SelfTests
         Require(productionWorkflowDriver.GetType() ==
             typeof(ProductionProofWorkflowDriver));
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
-            .UsesExactExecutor<ProductionJournalAbortStepExecutor>());
+            .UsesExactExecutor<ProductionReceiptStoreStepExecutor>());
         Require(productionProcessSafetyReader.GetType() ==
             typeof(ProductionEphemeralProcessSafetyState));
 
@@ -72,14 +73,14 @@ internal static class SelfTests
         ExpectReason(
             () => ProductionWiringGuard.RequirePreApprovalComposition(
                 new ProductionProofWorkflowDriver(
-                    new ProductionJournalAbortStepExecutor()),
+                    new ProductionReceiptStoreStepExecutor()),
                 new UnavailableEphemeralProcessSafetyReader()),
             OperatorReason.ProcessRejected);
     }
 
-    private static void ProductionJournalAbortStepExecutorTests()
+    private static void ProductionReceiptStoreStepExecutorTests()
     {
-        ProductionJournalAbortStepExecutor executor = new();
+        ProductionReceiptStoreStepExecutor executor = new();
         ProductionProofWorkflowAction[] supported =
         [
             ProductionProofWorkflowAction.RecordFailureAbort,
@@ -208,7 +209,7 @@ internal static class SelfTests
                 Wvac.ProtectedReceipts.SelfTests
                     .CreateJournalAbortStoreForOperatorSelfTest(testCase.Fixture);
             ProductionProofWorkflowDriver driver = new(
-                new ProductionJournalAbortStepExecutor());
+                new ProductionReceiptStoreStepExecutor());
             RecoverySnapshot before = scope.Facade.Verify();
             Require(ProductionProofWorkflowDispatch.Select(before).Action ==
                 testCase.AbortAction);
@@ -251,7 +252,7 @@ internal static class SelfTests
                 Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
         {
             ProductionProofWorkflowDriver driver = new(
-                new ProductionJournalAbortStepExecutor());
+                new ProductionReceiptStoreStepExecutor());
             RecoverySnapshot before = scope.Facade.Verify();
             Require(ProductionProofWorkflowDispatch.Select(before).Action ==
                 ProductionProofWorkflowAction.RecordInterruptedTrialAbort);
@@ -286,6 +287,166 @@ internal static class SelfTests
             Require(scope.RecordCount == recordCountAfterRecovery);
             Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
                 ProductionProofWorkflowAction.RollbackRootDevice);
+        }
+    }
+
+    private static void ProductionSignedAssetsRollbackDriverIntegrationTests()
+    {
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateSignedAssetsRollbackStoreForOperatorSelfTest(
+                       Wvac.ProtectedReceipts.SelfTests
+                           .OperatorSignedAssetsRollbackFixture.Ready))
+        {
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor());
+            RecoverySnapshot before = scope.Facade.Verify();
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                ProductionProofWorkflowAction.RollbackSignedAssets);
+            Require(before.SignedPackageAssetState == "present");
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(result.Succeeded);
+            Require(result.Reason == OperatorReason.Ok);
+            Require(result.Stop == ProductionProofAdvanceStop.StepBoundary);
+
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(after.SignedPackageAssetState == "absent");
+            Require(!after.ActiveMutationIds.Contains(
+                "create-signed-assets",
+                StringComparer.Ordinal));
+            Require(after.PendingRollbackAttempts.Count == 0);
+            // attempt + result only; the authenticated post-delete readback is
+            // read-only and must not create an implicit recovery record.
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RecordFinalRestoration);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateSignedAssetsRollbackStoreForOperatorSelfTest(
+                       Wvac.ProtectedReceipts.SelfTests
+                           .OperatorSignedAssetsRollbackFixture.PartialDeleteFailure))
+        {
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor());
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult interrupted = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!interrupted.Succeeded);
+            Require(interrupted.Reason == OperatorReason.StateUnavailable);
+            Require(interrupted.Stop == ProductionProofAdvanceStop.FirstFailure);
+
+            RecoverySnapshot pending = scope.Facade.Verify();
+            Require(pending.SignedPackageAssetState == "delete-pending");
+            Require(pending.PendingRollbackAttempts.SequenceEqual(
+                ["remove-signed-assets"],
+                StringComparer.Ordinal));
+            Require(pending.ActiveMutationIds.Contains(
+                "create-signed-assets",
+                StringComparer.Ordinal));
+            Require(scope.RecordCount == recordCountBefore + 1);
+            Require(ProductionProofWorkflowDispatch.Select(pending).Action ==
+                ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback);
+
+            WorkflowStepResult reconciled = driver.AdvanceAsync(
+                scope.Facade,
+                pending,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!reconciled.Succeeded);
+            Require(reconciled.Reason == OperatorReason.EvidenceGateFailed);
+            Require(reconciled.Stop == ProductionProofAdvanceStop.FirstFailure);
+
+            RecoverySnapshot stopped = scope.Facade.Verify();
+            // The tombstone is deliberately still present: reconciliation did
+            // not call DeleteSignedPackage a second time.
+            Require(stopped.SignedPackageAssetState == "delete-pending");
+            Require(stopped.FailureRecorded);
+            Require(stopped.PendingRollbackAttempts.Count == 0);
+            Require(stopped.ActiveMutationIds.Contains(
+                "create-signed-assets",
+                StringComparer.Ordinal));
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(ProductionProofWorkflowDispatch.Select(stopped).Action ==
+                ProductionProofWorkflowAction.FailClosed);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateSignedAssetsRollbackStoreForOperatorSelfTest(
+                       Wvac.ProtectedReceipts.SelfTests
+                           .OperatorSignedAssetsRollbackFixture.ResultCommitAfterRename))
+        {
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor());
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(result.Succeeded);
+            Require(result.Reason == OperatorReason.Ok);
+            Require(result.Stop == ProductionProofAdvanceStop.StepBoundary);
+
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(after.SignedPackageAssetState == "absent");
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(!after.ActiveMutationIds.Contains(
+                "create-signed-assets",
+                StringComparer.Ordinal));
+            // rollback-result was durable before the injected throw, so the
+            // executor accepts the fresh exact replay without another delete.
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RecordFinalRestoration);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateSignedAssetsRollbackStoreForOperatorSelfTest(
+                       Wvac.ProtectedReceipts.SelfTests
+                           .OperatorSignedAssetsRollbackFixture.PendingAttemptAfterDelete))
+        {
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor());
+            RecoverySnapshot before = scope.Facade.Verify();
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback);
+            Require(before.SignedPackageAssetState == "absent");
+            Require(before.PendingRollbackAttempts.SequenceEqual(
+                ["remove-signed-assets"],
+                StringComparer.Ordinal));
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            Require(result.Stop == ProductionProofAdvanceStop.FirstFailure);
+
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(after.SignedPackageAssetState == "absent");
+            Require(after.FailureRecorded);
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(after.ActiveMutationIds.Contains(
+                "create-signed-assets",
+                StringComparer.Ordinal));
+            Require(scope.RecordCount == recordCountBefore + 1);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.FailClosed);
         }
     }
 

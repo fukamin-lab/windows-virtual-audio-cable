@@ -63,7 +63,7 @@ internal static class Program
         IEphemeralProcessSafetyReader ProcessSafetyReader) CreatePreApprovalProductionWiring()
     {
         IProofWorkflowDriver workflowDriver = new ProductionProofWorkflowDriver(
-            new ProductionJournalAbortStepExecutor());
+            new ProductionReceiptStoreStepExecutor());
         IEphemeralProcessSafetyReader processSafetyReader =
             new ProductionEphemeralProcessSafetyState();
         ProductionWiringGuard.RequirePreApprovalComposition(

@@ -101,6 +101,7 @@ internal sealed class ReceiptStore
     private readonly string _root;
     private readonly bool _production;
     private readonly object _packageLeaseAuthority = new();
+    private Action? _afterSignedPackageDeleteForSelfTest;
 
     internal ReceiptStore(string root, bool production)
     {
@@ -113,6 +114,17 @@ internal sealed class ReceiptStore
     internal AtomicAssetCrashPoint AssetCrashPoint { get; set; }
 
     internal AtomicPackageCrashPoint PackageCrashPoint { get; set; }
+
+    internal void SetAfterSignedPackageDeleteForSelfTest(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (_production)
+        {
+            throw new ReceiptException(Reason.UnsafeStorage);
+        }
+
+        _afterSignedPackageDeleteForSelfTest = action;
+    }
 
     internal Action<PackageCommitInjectionPoint, string, string, string>? PackageCommitInjection
     {
@@ -1823,6 +1835,9 @@ internal sealed class ReceiptStore
             {
                 throw new ReceiptException(Reason.StorageFailure);
             }
+            Action? afterDelete = _afterSignedPackageDeleteForSelfTest;
+            _afterSignedPackageDeleteForSelfTest = null;
+            afterDelete?.Invoke();
             return true;
         });
     }

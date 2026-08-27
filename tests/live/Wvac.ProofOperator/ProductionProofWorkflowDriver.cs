@@ -205,9 +205,13 @@ internal sealed class UnavailableProductionProofStepExecutor : IProductionProofS
     }
 }
 
-internal sealed class ProductionJournalAbortStepExecutor : IProductionProofStepExecutor
+internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepExecutor
 {
-    private const string EvidenceDomain = "WVAC_PRODUCTION_JOURNAL_ABORT_V1";
+    private const string JournalAbortEvidenceDomain = "WVAC_PRODUCTION_JOURNAL_ABORT_V1";
+    private const string SignedAssetsRollbackEvidenceDomain =
+        "WVAC_PRODUCTION_SIGNED_ASSETS_ROLLBACK_V1";
+    private const string SignedAssetsForwardId = "create-signed-assets";
+    private const string SignedAssetsInverseId = "remove-signed-assets";
 
     public ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
         ReceiptOperatorFacade receiptAuthority,
@@ -216,33 +220,250 @@ internal sealed class ProductionJournalAbortStepExecutor : IProductionProofStepE
     {
         ArgumentNullException.ThrowIfNull(receiptAuthority);
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsSupported(action))
+        ProductionProofExecutionOutcome outcome = action switch
         {
-            return ValueTask.FromResult(ProductionProofExecutionOutcome.Unavailable());
-        }
+            ProductionProofWorkflowAction.RecordFailureAbort or
+            ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
+                ExecuteJournalAbort(receiptAuthority, action),
+            ProductionProofWorkflowAction.RollbackSignedAssets =>
+                ExecuteSignedAssetsRollback(receiptAuthority),
+            ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback =>
+                ReconcilePendingSignedAssetsRollback(receiptAuthority),
+            _ => ProductionProofExecutionOutcome.Unavailable(),
+        };
+        return ValueTask.FromResult(outcome);
+    }
 
+    private static ProductionProofExecutionOutcome ExecuteJournalAbort(
+        ReceiptOperatorFacade receiptAuthority,
+        ProductionProofWorkflowAction action)
+    {
         try
         {
-            _ = receiptAuthority.Append("abort", CreatePayload(action));
+            _ = receiptAuthority.Append("abort", CreateAbortPayload(action));
         }
         catch (ReceiptException)
         {
-            return ValueTask.FromResult(ProductionProofExecutionOutcome.AppendFailure(
-                OperatorReason.StateUnavailable));
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
         }
 
         // These fixed aborts deliberately report a terminal first-failure stop.
         // The fresh protected replay, not this return value, authorizes rollback.
-        return ValueTask.FromResult(ProductionProofExecutionOutcome.FirstFailure(
-            OperatorReason.EvidenceGateFailed));
+        return ProductionProofExecutionOutcome.FirstFailure(
+            OperatorReason.EvidenceGateFailed);
     }
 
-    private static bool IsSupported(ProductionProofWorkflowAction action) => action is
-        ProductionProofWorkflowAction.RecordFailureAbort or
-        ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
-        ProductionProofWorkflowAction.RecordInterruptedTrialAbort;
+    private static ProductionProofExecutionOutcome ExecuteSignedAssetsRollback(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        System.Text.Json.JsonElement selector;
+        string selectorSha256;
+        try
+        {
+            selector = receiptAuthority.ReadExactRollbackSelector(SignedAssetsForwardId)
+                .CloneJsonElement();
+            selectorSha256 = CanonicalSha256(selector);
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
 
-    private static System.Text.Json.JsonElement CreatePayload(
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-attempt",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = SignedAssetsForwardId,
+                    ["inverseId"] = SignedAssetsInverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["evidenceSha256"] = EvidenceSha256(
+                        SignedAssetsRollbackEvidenceDomain,
+                        "rollback-attempt",
+                        selectorSha256),
+                }));
+        }
+        catch (ReceiptException)
+        {
+            // A commit-before-throw recovery may have made the attempt durable.
+            // Never cross that ambiguity boundary by deleting in this process.
+            return HasPendingSignedAssetsRollback(receiptAuthority)
+                ? ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed)
+                : ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+        }
+
+        try
+        {
+            // This facade operation is confined to the authenticated run-owned
+            // signed-package subtree and validates the exact active selector.
+            receiptAuthority.DeleteSignedPackage();
+            RecoverySnapshot readback = receiptAuthority.Verify();
+            RecoveryMutationSnapshot[] matchingMutations = readback.Mutations
+                .Where(mutation => string.Equals(
+                    mutation.ForwardId,
+                    SignedAssetsForwardId,
+                    StringComparison.Ordinal))
+                .ToArray();
+            if (!string.Equals(
+                    readback.Phase,
+                    nameof(ProductionProofWorkflowPhase.Rollback),
+                    StringComparison.Ordinal) ||
+                !readback.Aborted ||
+                readback.ForwardAllowed ||
+                !readback.RestorationRequired ||
+                !string.Equals(
+                    readback.SignedPackageAssetState,
+                    "absent",
+                    StringComparison.Ordinal) ||
+                readback.RequiredSecurityReadbacks.Count != 0 ||
+                readback.PendingRollbackAttempts.Count != 1 ||
+                !string.Equals(
+                    readback.PendingRollbackAttempts[0],
+                    SignedAssetsInverseId,
+                    StringComparison.Ordinal) ||
+                !string.Equals(
+                    readback.PendingRollbackInverse,
+                    SignedAssetsInverseId,
+                    StringComparison.Ordinal) ||
+                matchingMutations.Length != 1 ||
+                !matchingMutations[0].Active ||
+                !matchingMutations[0].SelectorPresent ||
+                !string.Equals(
+                    matchingMutations[0].SelectorSha256,
+                    selectorSha256,
+                    StringComparison.Ordinal) ||
+                !matchingMutations[0].RollbackAttempted ||
+                !matchingMutations[0].RollbackAttemptPending)
+            {
+                return ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+            }
+
+            _ = receiptAuthority.Append(
+                "rollback-result",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = SignedAssetsForwardId,
+                    ["inverseId"] = SignedAssetsInverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["actionExitCode"] = 0,
+                    ["rebootRequired"] = false,
+                    ["readbackSha256"] = SignedAssetsReadbackSha256(
+                        readback,
+                        matchingMutations[0]),
+                    ["outcome"] = "reconciled",
+                }));
+        }
+        catch (ReceiptException)
+        {
+            // The attempt is already durable. A fresh replay will either see
+            // the completed result or select ambiguity reconciliation; this
+            // invocation must not repeat the delete.
+            return SignedAssetsRollbackCompleted(receiptAuthority)
+                ? ProductionProofExecutionOutcome.StepCompleted()
+                : ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.StateUnavailable);
+        }
+
+        return ProductionProofExecutionOutcome.StepCompleted();
+    }
+
+    private static ProductionProofExecutionOutcome ReconcilePendingSignedAssetsRollback(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-unavailable",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = SignedAssetsForwardId,
+                    ["inverseId"] = SignedAssetsInverseId,
+                    ["reasonCode"] = "attempt-outcome-ambiguous",
+                    ["evidenceSha256"] = EvidenceSha256(
+                        SignedAssetsRollbackEvidenceDomain,
+                        "rollback-attempt-outcome-ambiguous"),
+                }));
+        }
+        catch (ReceiptException)
+        {
+            // Accept commit-before-throw only through a fresh authenticated
+            // replay of the exact failure transition.
+            return SignedAssetsRollbackAmbiguityRecorded(receiptAuthority)
+                ? ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed)
+                : ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+        }
+
+        return ProductionProofExecutionOutcome.FirstFailure(
+            OperatorReason.EvidenceGateFailed);
+    }
+
+    private static bool HasPendingSignedAssetsRollback(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        try
+        {
+            RecoverySnapshot snapshot = receiptAuthority.Verify();
+            return snapshot.PendingRollbackAttempts.Count != 0 &&
+                string.Equals(
+                    snapshot.PendingRollbackAttempts[0],
+                    SignedAssetsInverseId,
+                    StringComparison.Ordinal);
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
+    }
+
+    private static bool SignedAssetsRollbackCompleted(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        try
+        {
+            RecoverySnapshot snapshot = receiptAuthority.Verify();
+            return string.Equals(
+                    snapshot.SignedPackageAssetState,
+                    "absent",
+                    StringComparison.Ordinal) &&
+                snapshot.PendingRollbackAttempts.Count == 0 &&
+                !snapshot.ActiveMutationIds.Contains(
+                    SignedAssetsForwardId,
+                    StringComparer.Ordinal);
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
+    }
+
+    private static bool SignedAssetsRollbackAmbiguityRecorded(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        try
+        {
+            RecoverySnapshot snapshot = receiptAuthority.Verify();
+            return snapshot.FailureRecorded &&
+                snapshot.PendingRollbackAttempts.Count == 0 &&
+                snapshot.ActiveMutationIds.Contains(
+                    SignedAssetsForwardId,
+                    StringComparer.Ordinal);
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
+    }
+
+    private static System.Text.Json.JsonElement CreateAbortPayload(
         ProductionProofWorkflowAction action)
     {
         string evidenceLabel = action switch
@@ -256,7 +477,7 @@ internal sealed class ProductionJournalAbortStepExecutor : IProductionProofStepE
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
         byte[] evidenceBytes = System.Text.Encoding.UTF8.GetBytes(
-            $"{EvidenceDomain}\n{evidenceLabel}");
+            $"{JournalAbortEvidenceDomain}\n{evidenceLabel}");
         try
         {
             return StrictJson.ToElement(new Dictionary<string, object?>
@@ -267,6 +488,46 @@ internal sealed class ProductionJournalAbortStepExecutor : IProductionProofStepE
                 ["reasonCode"] = "guard-failure",
                 ["evidenceSha256"] = StrictJson.Sha256Hex(evidenceBytes),
             });
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(evidenceBytes);
+        }
+    }
+
+    private static string CanonicalSha256(System.Text.Json.JsonElement value)
+    {
+        byte[] canonical = StrictJson.Canonicalize(value);
+        try
+        {
+            return StrictJson.Sha256Hex(canonical);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(canonical);
+        }
+    }
+
+    private static string SignedAssetsReadbackSha256(
+        RecoverySnapshot readback,
+        RecoveryMutationSnapshot mutation) =>
+        CanonicalSha256(StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_PRODUCTION_SIGNED_ASSETS_ROLLBACK_READBACK_V1",
+            ["signedPackageAssetState"] = readback.SignedPackageAssetState,
+            ["forwardId"] = mutation.ForwardId,
+            ["inverseId"] = mutation.InverseId,
+            ["selectorSha256"] = mutation.SelectorSha256,
+            ["rollbackAttemptPending"] = mutation.RollbackAttemptPending,
+        }));
+
+    private static string EvidenceSha256(params string[] parts)
+    {
+        byte[] evidenceBytes = System.Text.Encoding.UTF8.GetBytes(
+            string.Join('\n', parts));
+        try
+        {
+            return StrictJson.Sha256Hex(evidenceBytes);
         }
         finally
         {
