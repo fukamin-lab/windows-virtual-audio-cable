@@ -41,18 +41,29 @@ internal static class SelfTests
         IProofWorkflowDriver productionWorkflowDriver,
         IEphemeralProcessSafetyReader productionProcessSafetyReader)
     {
-        ProductionWiringGuard.RequireUnavailable(
+        Require(productionWorkflowDriver.GetType() ==
+            typeof(ProductionProofWorkflowDriver));
+        Require(productionProcessSafetyReader.GetType() ==
+            typeof(ProductionEphemeralProcessSafetyState));
+
+        EphemeralProcessSafetyState safety = productionProcessSafetyReader.Read();
+        Require(safety.ReadSucceeded);
+        Require(!safety.MutationMayHaveOccurred);
+        Require(!safety.ProcessMayBeAlive);
+
+        ProductionWiringGuard.RequirePreApprovalComposition(
             productionWorkflowDriver,
             productionProcessSafetyReader);
         ExpectReason(
-            () => ProductionWiringGuard.RequireUnavailable(
-                new RecordingWorkflowDriver(),
-                new UnavailableEphemeralProcessSafetyReader()),
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new UnavailableProofWorkflowDriver(),
+                new ProductionEphemeralProcessSafetyState()),
             OperatorReason.ProcessRejected);
         ExpectReason(
-            () => ProductionWiringGuard.RequireUnavailable(
-                new UnavailableProofWorkflowDriver(),
-                SafeEphemeralReader()),
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new UnavailableProductionProofStepExecutor()),
+                new UnavailableEphemeralProcessSafetyReader()),
             OperatorReason.ProcessRejected);
     }
 

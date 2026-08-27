@@ -187,14 +187,14 @@ internal sealed class UnavailableProofWorkflowDriver : IProofWorkflowDriver
 
 internal static class ProductionWiringGuard
 {
-    internal static void RequireUnavailable(
+    internal static void RequirePreApprovalComposition(
         IProofWorkflowDriver workflowDriver,
         IEphemeralProcessSafetyReader processSafetyReader)
     {
         ArgumentNullException.ThrowIfNull(workflowDriver);
         ArgumentNullException.ThrowIfNull(processSafetyReader);
-        if (workflowDriver.GetType() != typeof(UnavailableProofWorkflowDriver) ||
-            processSafetyReader.GetType() != typeof(UnavailableEphemeralProcessSafetyReader))
+        if (workflowDriver.GetType() != typeof(ProductionProofWorkflowDriver) ||
+            processSafetyReader.GetType() != typeof(ProductionEphemeralProcessSafetyState))
         {
             throw new OperatorException(OperatorReason.ProcessRejected);
         }

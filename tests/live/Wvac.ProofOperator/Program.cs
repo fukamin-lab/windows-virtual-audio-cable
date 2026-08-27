@@ -22,7 +22,7 @@ internal static class Program
         {
             (IProofWorkflowDriver workflowDriver,
                 IEphemeralProcessSafetyReader processSafetyReader) =
-                CreateProductionFailClosedWiring();
+                CreatePreApprovalProductionWiring();
             if (args.SequenceEqual(["selftest"], StringComparer.Ordinal))
             {
                 return await CommandLineHost.RunIsolatedSelftestAsync(
@@ -60,12 +60,15 @@ internal static class Program
 
     private static (
         IProofWorkflowDriver WorkflowDriver,
-        IEphemeralProcessSafetyReader ProcessSafetyReader) CreateProductionFailClosedWiring()
+        IEphemeralProcessSafetyReader ProcessSafetyReader) CreatePreApprovalProductionWiring()
     {
-        IProofWorkflowDriver workflowDriver = new UnavailableProofWorkflowDriver();
+        IProofWorkflowDriver workflowDriver = new ProductionProofWorkflowDriver(
+            new UnavailableProductionProofStepExecutor());
         IEphemeralProcessSafetyReader processSafetyReader =
-            new UnavailableEphemeralProcessSafetyReader();
-        ProductionWiringGuard.RequireUnavailable(workflowDriver, processSafetyReader);
+            new ProductionEphemeralProcessSafetyState();
+        ProductionWiringGuard.RequirePreApprovalComposition(
+            workflowDriver,
+            processSafetyReader);
         return (workflowDriver, processSafetyReader);
     }
 }
