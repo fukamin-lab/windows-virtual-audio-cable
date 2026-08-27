@@ -1594,7 +1594,8 @@ internal sealed class JournalState
         if (StrictJson.RequireString(value["subject"], 96) != expectedSubject ||
             StrictJson.RequireString(value["friendlyName"], 96) != expectedFriendlyName ||
             !ContractPatterns.IsCertificateThumbprint(thumbprint) ||
-            keyContainer != HashUtf8(expectedKeyContainerName))
+            keyContainer != HashUtf8(expectedKeyContainerName) ||
+            storeSet != BindingDigests.CertificateRollbackScope())
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
@@ -3128,7 +3129,9 @@ internal sealed class JournalState
              (inverse == "enable-secure-boot" && exitCode is null));
         bool failed = outcome == "failed" && !rebootRequired && exitCode is > 0 and not 3010;
         bool unresolvedOrdinaryTarget = outcome == "unresolved" &&
-            inverse is "remove-root-device" or "delete-driver-package";
+            inverse is "remove-root-device" or
+                "delete-driver-package" or
+                "remove-test-certificate";
         if (!reconciled && !reboot && !failed && !unresolvedOrdinaryTarget)
         {
             throw new ReceiptException(Reason.TransitionRejected);
@@ -3416,6 +3419,28 @@ internal sealed class JournalState
 
 internal static class BindingDigests
 {
+    internal static string CertificateRollbackScope()
+    {
+        JsonElement element = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_CERTIFICATE_ROLLBACK_SCOPE_V1",
+            ["storeLocation"] = "LocalMachine",
+            ["certificateStores"] = new[] { "TrustedPublisher", "Root", "My" },
+            ["keyStorageProvider"] = "Microsoft Software Key Storage Provider",
+            ["machineKey"] = true,
+            ["cleanupOrder"] = new[] { "TrustedPublisher", "Root", "My", "CngKey" },
+        });
+        byte[] canonical = StrictJson.Canonicalize(element);
+        try
+        {
+            return StrictJson.Sha256Hex(canonical);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(canonical);
+        }
+    }
+
     internal static string CertificateKeyContainerName(string runId)
     {
         if (!ContractPatterns.IsUuidV4(runId))

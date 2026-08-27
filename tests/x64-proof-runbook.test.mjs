@@ -250,6 +250,10 @@ test("every mutation has an exact bounded restoration and final proof", () => {
     /two stable elevated readiness samples and two stable `snapshot-digest` samples/isu,
     /identical default digest.*identical full inventory digest.*identical flow\/state count vector/isu,
     /Before the final digest comparison.*certificate/isu,
+    /authenticated.*certificate selector.*durably append `rollback-attempt`.*typed in-process `X509Store` and `CngKey`/isu,
+    /`TrustedPublisher` -> `Root` -> `My` -> `CngKey`/isu,
+    /certificate public key.*private CNG key.*standalone machine key.*public-blob SHA-256/isu,
+    /fresh read-back.*duplicate.*selector mismatch.*API uncertainty.*`unresolved`/isu,
     /Before the final digest comparison.*signed package subtree/isu,
     /Delete both exact DPAPI envelopes.*private run directory only after every restoration obligation is resolved.*`final-restoration`.*`seal`/isu,
   ]) {

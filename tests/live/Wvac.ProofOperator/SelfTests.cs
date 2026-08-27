@@ -23,8 +23,10 @@ internal static class SelfTests
             ProductionJournalAbortDriverIntegrationTests();
             ProductionRootDeviceRollbackDriverIntegrationTests();
             ProductionDriverPackageRollbackDriverIntegrationTests();
+            ProductionCertificateRollbackDriverIntegrationTests();
             WindowsRootDeviceRollbackPortPureTests();
             WindowsDriverPackageRollbackPortPureTests();
+            WindowsCertificateRollbackPortPureTests();
             ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests();
             ProductionSignedAssetsRollbackDriverIntegrationTests();
             StrictCliTests();
@@ -667,6 +669,275 @@ internal static class SelfTests
             ProductionProofWorkflowAction.RollbackDriverPackage);
     }
 
+    private static void ProductionCertificateRollbackDriverIntegrationTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial);
+        FakeDriverPackageRollbackPort packagePort = new(
+            DriverPackageReconciledObservation());
+        FakeCertificateRollbackPort certificatePort = new(
+            CertificateReconciledObservation());
+        ProductionProofWorkflowDriver driver = new(
+            new ProductionReceiptStoreStepExecutor(
+                new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                packagePort,
+                certificatePort));
+        AdvanceToCertificateRollback(scope, driver);
+
+        int recordCountBefore = scope.RecordCount;
+        WorkflowStepResult certificateResult = driver.AdvanceAsync(
+            scope.Facade,
+            scope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        Require(certificateResult.Succeeded);
+        Require(certificateResult.Reason == OperatorReason.Ok);
+        Require(certificateResult.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(certificatePort.CallCount == 1);
+        Require(scope.RecordCount == recordCountBefore + 2);
+        RecoverySnapshot after = scope.Facade.Verify();
+        Require(!after.ActiveMutationIds.Contains(
+            "create-test-certificate",
+            StringComparer.Ordinal));
+        Require(after.PendingRollbackAttempts.Count == 0);
+        Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+            ProductionProofWorkflowAction.RollbackSignedAssets);
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope attemptScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeCertificateRollbackPort attemptPort = new(
+                CertificateReconciledObservation());
+            ProductionProofWorkflowDriver attemptDriver = CertificateRollbackDriver(
+                attemptPort);
+            AdvanceToCertificateRollback(attemptScope, attemptDriver);
+            int attemptRecordCount = attemptScope.RecordCount;
+            attemptScope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename;
+
+            WorkflowStepResult stopped = attemptDriver.AdvanceAsync(
+                attemptScope.Facade,
+                attemptScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!stopped.Succeeded);
+            Require(stopped.Reason == OperatorReason.EvidenceGateFailed);
+            Require(stopped.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(attemptPort.CallCount == 0);
+            RecoverySnapshot pending = attemptScope.Facade.Verify();
+            Require(pending.PendingRollbackAttempts.SequenceEqual(
+                ["remove-test-certificate"],
+                StringComparer.Ordinal));
+            Require(attemptScope.RecordCount == attemptRecordCount + 1);
+            Require(ProductionProofWorkflowDispatch.Select(pending).Action ==
+                ProductionProofWorkflowAction.ReconcilePendingCertificateRollback);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope resultScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeCertificateRollbackPort resultPort = new(
+                CertificateReconciledObservation(),
+                () => resultScope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate);
+            ProductionProofWorkflowDriver resultDriver = CertificateRollbackDriver(resultPort);
+            AdvanceToCertificateRollback(resultScope, resultDriver);
+            int resultRecordCount = resultScope.RecordCount;
+
+            WorkflowStepResult interrupted = resultDriver.AdvanceAsync(
+                resultScope.Facade,
+                resultScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!interrupted.Succeeded);
+            Require(interrupted.Reason == OperatorReason.StateUnavailable);
+            Require(interrupted.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(resultPort.CallCount == 1);
+            RecoverySnapshot pending = resultScope.Facade.Verify();
+            Require(pending.PendingRollbackAttempts.SequenceEqual(
+                ["remove-test-certificate"],
+                StringComparer.Ordinal));
+            Require(resultScope.RecordCount == resultRecordCount + 1);
+
+            FakeCertificateRollbackPort freshPort = new(
+                CertificateReconciledObservation());
+            ProductionProofWorkflowDriver freshDriver = CertificateRollbackDriver(freshPort);
+            WorkflowStepResult reconciled = freshDriver.AdvanceAsync(
+                resultScope.Facade,
+                pending,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!reconciled.Succeeded);
+            Require(reconciled.Reason == OperatorReason.EvidenceGateFailed);
+            Require(reconciled.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(freshPort.CallCount == 0);
+            RecoverySnapshot reconciledState = resultScope.Facade.Verify();
+            Require(reconciledState.PendingRollbackAttempts.Count == 0);
+            Require(reconciledState.ActiveMutationIds.Contains(
+                "create-test-certificate",
+                StringComparer.Ordinal));
+            Require(resultScope.RecordCount == resultRecordCount + 2);
+            Require(ProductionProofWorkflowDispatch.Select(reconciledState).Action ==
+                ProductionProofWorkflowAction.RollbackSignedAssets);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope preWriteScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeCertificateRollbackPort preWritePort = new(
+                CertificateReconciledObservation());
+            ProductionProofWorkflowDriver preWriteDriver = CertificateRollbackDriver(
+                preWritePort);
+            AdvanceToCertificateRollback(preWriteScope, preWriteDriver);
+            int preWriteRecordCount = preWriteScope.RecordCount;
+            preWriteScope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+
+            WorkflowStepResult stopped = preWriteDriver.AdvanceAsync(
+                preWriteScope.Facade,
+                preWriteScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!stopped.Succeeded);
+            Require(stopped.Reason == OperatorReason.StateUnavailable);
+            Require(stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(preWritePort.CallCount == 0);
+            Require(preWriteScope.RecordCount == preWriteRecordCount);
+            Require(ProductionProofWorkflowDispatch.Select(
+                preWriteScope.Facade.Verify()).Action ==
+                ProductionProofWorkflowAction.RollbackCertificate);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope commitScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeCertificateRollbackPort commitPort = new(
+                CertificateReconciledObservation(),
+                () => commitScope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename);
+            ProductionProofWorkflowDriver commitDriver = CertificateRollbackDriver(commitPort);
+            AdvanceToCertificateRollback(commitScope, commitDriver);
+            int commitRecordCount = commitScope.RecordCount;
+
+            WorkflowStepResult committed = commitDriver.AdvanceAsync(
+                commitScope.Facade,
+                commitScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(committed.Succeeded);
+            Require(commitPort.CallCount == 1);
+            RecoverySnapshot committedState = commitScope.Facade.Verify();
+            Require(!committedState.ActiveMutationIds.Contains(
+                "create-test-certificate",
+                StringComparer.Ordinal));
+            Require(committedState.PendingRollbackAttempts.Count == 0);
+            Require(commitScope.RecordCount == commitRecordCount + 2);
+        }
+
+        CertificateRollbackObservation[] unresolved =
+        [
+            new(
+                CertificateRollbackInvocation.Failed,
+                ActionExitCode: null,
+                CertificateReadbackState.Residue,
+                ReadbackSha256: new string('c', 64)),
+            new(
+                CertificateRollbackInvocation.OutcomeUnknown,
+                ActionExitCode: null,
+                CertificateReadbackState.Unknown,
+                ReadbackSha256: new string('d', 64)),
+        ];
+        for (int unresolvedIndex = 0;
+             unresolvedIndex < unresolved.Length;
+             unresolvedIndex++)
+        {
+            CertificateRollbackObservation observation = unresolved[unresolvedIndex];
+            using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope unresolvedScope =
+                Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                    Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial);
+            FakeCertificateRollbackPort unresolvedPort = new(
+                observation,
+                unresolvedIndex == 0
+                    ? () => unresolvedScope.Store.CrashPoint =
+                        AtomicWriteCrashPoint.AfterAtomicRename
+                    : null);
+            ProductionProofWorkflowDriver unresolvedDriver = CertificateRollbackDriver(
+                unresolvedPort);
+            AdvanceToCertificateRollback(unresolvedScope, unresolvedDriver);
+            int unresolvedRecordCount = unresolvedScope.RecordCount;
+
+            WorkflowStepResult unresolvedResult = unresolvedDriver.AdvanceAsync(
+                unresolvedScope.Facade,
+                unresolvedScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!unresolvedResult.Succeeded);
+            Require(unresolvedResult.Reason == OperatorReason.EvidenceGateFailed);
+            Require(unresolvedResult.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(unresolvedPort.CallCount == 1);
+            RecoverySnapshot unresolvedState = unresolvedScope.Facade.Verify();
+            RecoveryMutationSnapshot certificate = unresolvedState.Mutations.Single(mutation =>
+                mutation.ForwardId == "create-test-certificate");
+            Require(certificate.Active);
+            Require(certificate.RollbackAttempted);
+            Require(!certificate.RollbackAttemptPending);
+            Require(unresolvedState.PendingRollbackAttempts.Count == 0);
+            Require(unresolvedScope.RecordCount == unresolvedRecordCount + 2);
+            Require(ProductionProofWorkflowDispatch.Select(unresolvedState).Action ==
+                ProductionProofWorkflowAction.RollbackSignedAssets);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope malformedScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeCertificateRollbackPort malformedPort = new(
+                CertificateReconciledObservation() with
+                {
+                    ReadbackSha256 = "not-a-hash",
+                });
+            ProductionProofWorkflowDriver malformedDriver = CertificateRollbackDriver(
+                malformedPort);
+            AdvanceToCertificateRollback(malformedScope, malformedDriver);
+            int malformedRecordCount = malformedScope.RecordCount;
+
+            WorkflowStepResult malformed = malformedDriver.AdvanceAsync(
+                malformedScope.Facade,
+                malformedScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!malformed.Succeeded);
+            Require(malformed.Reason == OperatorReason.StateUnavailable);
+            Require(malformed.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(malformedPort.CallCount == 1);
+            Require(malformedScope.RecordCount == malformedRecordCount + 1);
+            Require(malformedScope.Facade.Verify().PendingRollbackAttempts.SequenceEqual(
+                ["remove-test-certificate"],
+                StringComparer.Ordinal));
+        }
+    }
+
+    private static ProductionProofWorkflowDriver CertificateRollbackDriver(
+        ICertificateRollbackPort certificatePort) => new(
+            new ProductionReceiptStoreStepExecutor(
+                new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                new FakeDriverPackageRollbackPort(DriverPackageReconciledObservation()),
+                certificatePort));
+
+    private static void AdvanceToCertificateRollback(
+        Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope,
+        ProductionProofWorkflowDriver driver)
+    {
+        AdvanceToDriverPackageRollback(scope, driver);
+        WorkflowStepResult packageResult = driver.AdvanceAsync(
+            scope.Facade,
+            scope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(packageResult.Succeeded);
+        Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
+            ProductionProofWorkflowAction.RollbackCertificate);
+    }
+
     private static void WindowsDriverPackageRollbackPortPureTests()
     {
         using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
@@ -835,6 +1106,295 @@ internal static class SelfTests
         Require(uncertainAliveSession.Requests.Count == 1);
     }
 
+    private static void WindowsCertificateRollbackPortPureTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial);
+        ExactRollbackSelector selector = scope.Facade.ReadExactRollbackSelector(
+            "create-test-certificate");
+
+        FakeCertificateRollbackNativeApi exactNative = CertificateNative(
+            CertificateArtifactReadbackState.Exact,
+            CertificateArtifactReadbackState.Absent);
+        CertificateRollbackObservation exact = new WindowsCertificateRollbackPort(exactNative)
+            .RemoveOnceAndReadBack(selector);
+        Require(exact.Invocation == CertificateRollbackInvocation.Succeeded);
+        Require(exact.ActionExitCode == 0);
+        Require(exact.ReadbackState == CertificateReadbackState.Absent);
+        Require(ContractPatterns.IsSha256(exact.ReadbackSha256));
+        Require(exactNative.RemoveOrder.SequenceEqual(
+            new[]
+            {
+                CertificateRollbackArtifact.TrustedPublisher,
+                CertificateRollbackArtifact.Root,
+                CertificateRollbackArtifact.My,
+                CertificateRollbackArtifact.CngKey,
+            }));
+        Require(exactNative.ReadOrder.SequenceEqual(
+            new[]
+            {
+                CertificateRollbackArtifact.TrustedPublisher,
+                CertificateRollbackArtifact.Root,
+                CertificateRollbackArtifact.My,
+                CertificateRollbackArtifact.CngKey,
+                CertificateRollbackArtifact.TrustedPublisher,
+                CertificateRollbackArtifact.Root,
+                CertificateRollbackArtifact.My,
+                CertificateRollbackArtifact.CngKey,
+            }));
+        Require(exactNative.SelectorMatched);
+        Require(exact.ToString() == nameof(CertificateRollbackObservation));
+
+        FakeCertificateRollbackNativeApi absentNative = CertificateNative(
+            CertificateArtifactReadbackState.Absent,
+            CertificateArtifactReadbackState.Absent);
+        CertificateRollbackObservation absent = new WindowsCertificateRollbackPort(absentNative)
+            .RemoveOnceAndReadBack(selector);
+        Require(absent.Invocation == CertificateRollbackInvocation.NotNeeded);
+        Require(absent.ActionExitCode is null);
+        Require(absent.ReadbackState == CertificateReadbackState.Absent);
+        Require(absentNative.RemoveOrder.Count == 0);
+
+        FakeCertificateRollbackNativeApi partialNative = new(
+            new Dictionary<CertificateRollbackArtifact,
+                IEnumerable<CertificateArtifactReadback>>
+            {
+                [CertificateRollbackArtifact.TrustedPublisher] =
+                [
+                    new CertificateArtifactReadback(
+                        CertificateArtifactReadbackState.SelectorMismatch,
+                        MatchCount: 2),
+                    new CertificateArtifactReadback(
+                        CertificateArtifactReadbackState.SelectorMismatch,
+                        MatchCount: 2),
+                ],
+                [CertificateRollbackArtifact.Root] = ExactThenAbsent(),
+                [CertificateRollbackArtifact.My] = ExactThenAbsent(),
+                [CertificateRollbackArtifact.CngKey] = ExactThenAbsent(),
+            },
+            SuccessfulCertificateRemovals());
+        CertificateRollbackObservation partial = new WindowsCertificateRollbackPort(partialNative)
+            .RemoveOnceAndReadBack(selector);
+        Require(partial.Invocation == CertificateRollbackInvocation.Failed);
+        Require(partial.ReadbackState == CertificateReadbackState.SelectorMismatch);
+        Require(partialNative.RemoveOrder.SequenceEqual(
+            new[]
+            {
+                CertificateRollbackArtifact.Root,
+                CertificateRollbackArtifact.My,
+                CertificateRollbackArtifact.CngKey,
+            }));
+
+        Dictionary<CertificateRollbackArtifact, CertificateArtifactRemoval> uncertainRemoval =
+            SuccessfulCertificateRemovals();
+        uncertainRemoval[CertificateRollbackArtifact.TrustedPublisher] =
+            new CertificateArtifactRemoval(
+                CertificateArtifactRemovalState.OutcomeUnknown);
+        FakeCertificateRollbackNativeApi uncertainNative = new(
+            CertificateReadbackQueues(
+                CertificateArtifactReadbackState.Exact,
+                CertificateArtifactReadbackState.Absent),
+            uncertainRemoval);
+        CertificateRollbackObservation uncertain =
+            new WindowsCertificateRollbackPort(uncertainNative)
+                .RemoveOnceAndReadBack(selector);
+        Require(uncertain.Invocation == CertificateRollbackInvocation.OutcomeUnknown);
+        Require(uncertain.ReadbackState == CertificateReadbackState.Absent);
+
+        Dictionary<CertificateRollbackArtifact,
+            IEnumerable<CertificateArtifactReadback>> keyMismatchReadbacks =
+                CertificateReadbackQueues(
+                    CertificateArtifactReadbackState.Exact,
+                    CertificateArtifactReadbackState.Absent);
+        keyMismatchReadbacks[CertificateRollbackArtifact.CngKey] =
+        [
+            new CertificateArtifactReadback(
+                CertificateArtifactReadbackState.Exact,
+                MatchCount: 1,
+                KeyPublicSha256: new string('b', 64)),
+            new CertificateArtifactReadback(
+                CertificateArtifactReadbackState.Exact,
+                MatchCount: 1,
+                KeyPublicSha256: new string('b', 64)),
+        ];
+        FakeCertificateRollbackNativeApi keyMismatchNative = new(
+            keyMismatchReadbacks,
+            SuccessfulCertificateRemovals());
+        CertificateRollbackObservation keyMismatch =
+            new WindowsCertificateRollbackPort(keyMismatchNative)
+                .RemoveOnceAndReadBack(selector);
+        Require(keyMismatch.Invocation == CertificateRollbackInvocation.Failed);
+        Require(keyMismatch.ReadbackState == CertificateReadbackState.SelectorMismatch);
+        Require(!keyMismatchNative.RemoveOrder.Contains(
+            CertificateRollbackArtifact.CngKey));
+
+        Dictionary<CertificateRollbackArtifact,
+            IEnumerable<CertificateArtifactReadback>> orphanKeyReadbacks =
+                CertificateReadbackQueues(
+                    CertificateArtifactReadbackState.Absent,
+                    CertificateArtifactReadbackState.Absent);
+        orphanKeyReadbacks[CertificateRollbackArtifact.CngKey] =
+            ReadbackPair(
+                CertificateArtifactReadbackState.Exact,
+                CertificateArtifactReadbackState.Exact);
+        FakeCertificateRollbackNativeApi orphanKeyNative = new(
+            orphanKeyReadbacks,
+            SuccessfulCertificateRemovals());
+        CertificateRollbackObservation orphanKey =
+            new WindowsCertificateRollbackPort(orphanKeyNative)
+                .RemoveOnceAndReadBack(selector);
+        Require(orphanKey.Invocation == CertificateRollbackInvocation.Failed);
+        Require(orphanKey.ReadbackState == CertificateReadbackState.SelectorMismatch);
+        Require(!orphanKeyNative.RemoveOrder.Contains(
+            CertificateRollbackArtifact.CngKey));
+
+        ExactRollbackSelector keyOnlySelector = CertificateSelectorWithData(
+            selector,
+            PartialCertificateSelectorData(selector, keyOnly: true));
+        FakeCertificateRollbackNativeApi keyOnlyNative = new(
+            new Dictionary<CertificateRollbackArtifact,
+                IEnumerable<CertificateArtifactReadback>>
+            {
+                [CertificateRollbackArtifact.CngKey] = ExactThenAbsent(),
+            },
+            SuccessfulCertificateRemovals());
+        CertificateRollbackObservation keyOnly =
+            new WindowsCertificateRollbackPort(keyOnlyNative)
+                .RemoveOnceAndReadBack(keyOnlySelector);
+        Require(keyOnly.Invocation == CertificateRollbackInvocation.Succeeded);
+        Require(keyOnly.ReadbackState == CertificateReadbackState.Absent);
+        Require(keyOnlyNative.ReadOrder.SequenceEqual(
+            new[]
+            {
+                CertificateRollbackArtifact.CngKey,
+                CertificateRollbackArtifact.CngKey,
+            }));
+        Require(keyOnlyNative.RemoveOrder.SequenceEqual(
+            new[] { CertificateRollbackArtifact.CngKey }));
+
+        JsonElement originalData = selector.CloneJsonElement().GetProperty("selectorData");
+        ExactRollbackSelector wrongScope = CertificateSelectorWithData(
+            selector,
+            new Dictionary<string, object?>
+            {
+                ["subject"] = originalData.GetProperty("subject"),
+                ["friendlyName"] = originalData.GetProperty("friendlyName"),
+                ["thumbprint"] = originalData.GetProperty("thumbprint"),
+                ["publicDerSha256"] = originalData.GetProperty("publicDerSha256"),
+                ["keyContainerSha256"] = originalData.GetProperty("keyContainerSha256"),
+                ["storeSetSha256"] = new string('b', 64),
+            });
+        FakeCertificateRollbackNativeApi rejectedNative = new(
+            new Dictionary<CertificateRollbackArtifact,
+                IEnumerable<CertificateArtifactReadback>>(),
+            new Dictionary<CertificateRollbackArtifact, CertificateArtifactRemoval>());
+        ExpectReason(
+            () => new WindowsCertificateRollbackPort(rejectedNative)
+                .RemoveOnceAndReadBack(wrongScope),
+            OperatorReason.ProcessRejected);
+        Require(rejectedNative.ReadOrder.Count == 0);
+        Require(rejectedNative.RemoveOrder.Count == 0);
+    }
+
+    private static FakeCertificateRollbackNativeApi CertificateNative(
+        CertificateArtifactReadbackState before,
+        CertificateArtifactReadbackState after) => new(
+            CertificateReadbackQueues(before, after),
+            SuccessfulCertificateRemovals());
+
+    private static Dictionary<CertificateRollbackArtifact,
+        IEnumerable<CertificateArtifactReadback>> CertificateReadbackQueues(
+            CertificateArtifactReadbackState before,
+            CertificateArtifactReadbackState after) => new()
+    {
+        [CertificateRollbackArtifact.TrustedPublisher] = ReadbackPair(before, after),
+        [CertificateRollbackArtifact.Root] = ReadbackPair(before, after),
+        [CertificateRollbackArtifact.My] = ReadbackPair(before, after),
+        [CertificateRollbackArtifact.CngKey] = ReadbackPair(before, after),
+    };
+
+    private static CertificateArtifactReadback[] ExactThenAbsent() =>
+        ReadbackPair(
+            CertificateArtifactReadbackState.Exact,
+            CertificateArtifactReadbackState.Absent);
+
+    private static CertificateArtifactReadback[] ReadbackPair(
+        CertificateArtifactReadbackState before,
+        CertificateArtifactReadbackState after) =>
+    [
+        new CertificateArtifactReadback(
+            before,
+            before == CertificateArtifactReadbackState.Absent ? 0 : 1,
+            before == CertificateArtifactReadbackState.Exact
+                ? new string('a', 64)
+                : null),
+        new CertificateArtifactReadback(
+            after,
+            after == CertificateArtifactReadbackState.Absent ? 0 : 1,
+            after == CertificateArtifactReadbackState.Exact
+                ? new string('a', 64)
+                : null),
+    ];
+
+    private static Dictionary<CertificateRollbackArtifact, CertificateArtifactRemoval>
+        SuccessfulCertificateRemovals() => new()
+    {
+        [CertificateRollbackArtifact.TrustedPublisher] = new(
+            CertificateArtifactRemovalState.Succeeded),
+        [CertificateRollbackArtifact.Root] = new(
+            CertificateArtifactRemovalState.Succeeded),
+        [CertificateRollbackArtifact.My] = new(
+            CertificateArtifactRemovalState.Succeeded),
+        [CertificateRollbackArtifact.CngKey] = new(
+            CertificateArtifactRemovalState.Succeeded),
+    };
+
+    private static ExactRollbackSelector CertificateSelectorWithData(
+        ExactRollbackSelector selector,
+        object selectorData)
+    {
+        JsonElement original = selector.CloneJsonElement();
+        return new ExactRollbackSelector(StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = original.GetProperty("schema"),
+            ["runId"] = original.GetProperty("runId"),
+            ["manifestSha256"] = original.GetProperty("manifestSha256"),
+            ["forwardId"] = original.GetProperty("forwardId"),
+            ["inverseId"] = original.GetProperty("inverseId"),
+            ["targetScopeSha256"] = original.GetProperty("targetScopeSha256"),
+            ["sourceAndPackageBindingSha256"] =
+                original.GetProperty("sourceAndPackageBindingSha256"),
+            ["selectorType"] = original.GetProperty("selectorType"),
+            ["selectorData"] = selectorData,
+        }));
+    }
+
+    private static Dictionary<string, object?> PartialCertificateSelectorData(
+        ExactRollbackSelector selector,
+        bool keyOnly)
+    {
+        string runId = selector.CloneJsonElement().GetProperty("runId").GetString()!;
+        string keyName = BindingDigests.CertificateKeyContainerName(runId);
+        return new Dictionary<string, object?>
+        {
+            ["realization"] = "partial",
+            ["subject"] = $"CN=WVAC Test {runId}",
+            ["friendlyName"] = $"WVAC Test {runId}",
+            ["keyStorageProvider"] = "Microsoft Software Key Storage Provider",
+            ["machineKey"] = true,
+            ["keyContainerName"] = keyName,
+            ["keyContainerSha256"] = BindingDigests.Utf8(keyName),
+            ["keyPresent"] = keyOnly,
+            ["myStorePresent"] = false,
+            ["rootStorePresent"] = false,
+            ["trustedPublisherStorePresent"] = false,
+            ["thumbprint"] = null,
+            ["publicDerSha256"] = null,
+            ["cleanupOrder"] = new[] { "TrustedPublisher", "Root", "My", "CngKey" },
+        };
+    }
+
     private static RootDeviceRollbackObservation RootDeviceReconciledObservation() => new(
         RootDeviceRollbackInvocation.Succeeded,
         Win32ErrorCode: 0,
@@ -848,6 +1408,12 @@ internal static class SelfTests
         RebootRequired: false,
         DriverPackageReadbackState.Absent,
         ReadbackSha256: new string('f', 64));
+
+    private static CertificateRollbackObservation CertificateReconciledObservation() => new(
+        CertificateRollbackInvocation.Succeeded,
+        ActionExitCode: 0,
+        CertificateReadbackState.Absent,
+        ReadbackSha256: new string('e', 64));
 
     private static void AdvanceToRootDeviceRollback(
         Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope,
@@ -879,6 +1445,8 @@ internal static class SelfTests
             .UsesExactWindowsRootDeviceRollbackPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsDriverPackageRollbackPort());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactWindowsCertificateRollbackPort());
         Require(productionProcessSafetyReader.GetType() ==
             typeof(ProductionEphemeralProcessSafetyState));
 
@@ -902,6 +1470,28 @@ internal static class SelfTests
                         new WindowsRootDeviceRollbackPort(),
                         new FakeDriverPackageRollbackPort(
                             DriverPackageReconciledObservation()))),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new WindowsRootDeviceRollbackPort(),
+                        new WindowsDriverPackageRollbackPort(),
+                        new FakeCertificateRollbackPort(
+                            CertificateReconciledObservation()))),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        FakeCertificateRollbackNativeApi fakeCertificateNative = CertificateNative(
+            CertificateArtifactReadbackState.Absent,
+            CertificateArtifactReadbackState.Absent);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new WindowsRootDeviceRollbackPort(),
+                        new WindowsDriverPackageRollbackPort(),
+                        new WindowsCertificateRollbackPort(fakeCertificateNative))),
                 new ProductionEphemeralProcessSafetyState()),
             OperatorReason.ProcessRejected);
         ExpectReason(
@@ -1063,17 +1653,20 @@ internal static class SelfTests
         (
             Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture Fixture,
             ProductionProofWorkflowAction AbortAction,
-            ProductionProofWorkflowAction RollbackAction)[] cases =
+            ProductionProofWorkflowAction RollbackAction,
+            ProductionProofWorkflowAction NextAction)[] cases =
         [
             (
                 Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.FailureRecorded,
                 ProductionProofWorkflowAction.RecordFailureAbort,
-                ProductionProofWorkflowAction.RollbackCertificate),
+                ProductionProofWorkflowAction.RollbackCertificate,
+                ProductionProofWorkflowAction.RecordFinalRestoration),
             (
                 Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture
                     .InterruptedInstallWindow,
                 ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort,
-                ProductionProofWorkflowAction.RollbackCertificate),
+                ProductionProofWorkflowAction.RollbackCertificate,
+                ProductionProofWorkflowAction.RollbackSignedAssets),
         ];
 
         foreach (var testCase in cases)
@@ -1081,8 +1674,10 @@ internal static class SelfTests
             using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
                 Wvac.ProtectedReceipts.SelfTests
                     .CreateJournalAbortStoreForOperatorSelfTest(testCase.Fixture);
-            ProductionProofWorkflowDriver driver = new(
-                new ProductionReceiptStoreStepExecutor());
+            FakeCertificateRollbackPort certificatePort = new(
+                CertificateReconciledObservation());
+            ProductionProofWorkflowDriver driver = CertificateRollbackDriver(
+                certificatePort);
             RecoverySnapshot before = scope.Facade.Verify();
             Require(ProductionProofWorkflowDispatch.Select(before).Action ==
                 testCase.AbortAction);
@@ -1110,14 +1705,15 @@ internal static class SelfTests
                 scope.Facade,
                 after,
                 CancellationToken.None).GetAwaiter().GetResult();
-            Require(!repeated.Succeeded);
-            Require(repeated.Reason == OperatorReason.MutationNotImplemented);
-            Require(repeated.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
-            Require(scope.RecordCount == recordCountAfterAbort);
+            Require(repeated.Succeeded);
+            Require(repeated.Reason == OperatorReason.Ok);
+            Require(repeated.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(certificatePort.CallCount == 1);
+            Require(scope.RecordCount == recordCountAfterAbort + 2);
             RecoverySnapshot replayed = scope.Facade.Verify();
             Require(replayed.Aborted);
             Require(ProductionProofWorkflowDispatch.Select(replayed).Action ==
-                testCase.RollbackAction);
+                testCase.NextAction);
         }
 
         using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
@@ -5937,6 +6533,87 @@ internal static class SelfTests
             CallCount++;
             onCall?.Invoke();
             return ValueTask.FromResult(observation);
+        }
+    }
+
+    private sealed class FakeCertificateRollbackPort(
+        CertificateRollbackObservation observation,
+        Action? onCall = null) : ICertificateRollbackPort
+    {
+        internal int CallCount { get; private set; }
+
+        public CertificateRollbackObservation RemoveOnceAndReadBack(
+            ExactRollbackSelector selector)
+        {
+            ArgumentNullException.ThrowIfNull(selector);
+            Require(selector.ToString() == nameof(ExactRollbackSelector));
+            CallCount++;
+            onCall?.Invoke();
+            return observation;
+        }
+    }
+
+    private sealed class FakeCertificateRollbackNativeApi :
+        ICertificateRollbackNativeApi
+    {
+        private readonly Dictionary<CertificateRollbackArtifact,
+            Queue<CertificateArtifactReadback>> _readbacks;
+        private readonly IReadOnlyDictionary<CertificateRollbackArtifact,
+            CertificateArtifactRemoval> _removals;
+
+        internal FakeCertificateRollbackNativeApi(
+            IReadOnlyDictionary<CertificateRollbackArtifact,
+                IEnumerable<CertificateArtifactReadback>> readbacks,
+            IReadOnlyDictionary<CertificateRollbackArtifact,
+                CertificateArtifactRemoval> removals)
+        {
+            _readbacks = readbacks.ToDictionary(
+                static pair => pair.Key,
+                static pair => new Queue<CertificateArtifactReadback>(pair.Value));
+            _removals = removals;
+        }
+
+        internal List<CertificateRollbackArtifact> ReadOrder { get; } = [];
+
+        internal List<CertificateRollbackArtifact> RemoveOrder { get; } = [];
+
+        internal bool SelectorMatched { get; private set; } = true;
+
+        public CertificateArtifactReadback ReadExact(
+            CertificateRollbackArtifact artifact,
+            CertificateRollbackBinding binding)
+        {
+            MatchSelector(binding);
+            ReadOrder.Add(artifact);
+            return _readbacks[artifact].Dequeue();
+        }
+
+        public CertificateArtifactRemoval RemoveExact(
+            CertificateRollbackArtifact artifact,
+            CertificateRollbackBinding binding)
+        {
+            MatchSelector(binding);
+            if (artifact == CertificateRollbackArtifact.CngKey &&
+                binding.HasCertificateIdentity)
+            {
+                SelectorMatched &= string.Equals(
+                    binding.ExpectedKeyPublicSha256,
+                    new string('a', 64),
+                    StringComparison.Ordinal);
+            }
+            RemoveOrder.Add(artifact);
+            return _removals[artifact];
+        }
+
+        private void MatchSelector(CertificateRollbackBinding binding)
+        {
+            SelectorMatched &= string.Equals(binding.RunId, TestRunId, StringComparison.Ordinal) &&
+                string.Equals(
+                    binding.KeyContainerName,
+                    BindingDigests.CertificateKeyContainerName(TestRunId),
+                    StringComparison.Ordinal) &&
+                binding.ToString() == nameof(CertificateRollbackBinding) &&
+                !binding.ToString().Contains(TestRunId, StringComparison.Ordinal);
         }
     }
 

@@ -54,6 +54,7 @@ internal static class SelfTests
             TestRollbackFailuresDoNotBlockIndependentRestoration();
             TestUnresolvedRootDeviceRollbackResult();
             TestUnresolvedDriverPackageRollbackResult();
+            TestUnresolvedCertificateRollbackResult();
             TestRollbackUnavailableDoesNotBlockSecurityRestoration();
             TestFailedTrialCannotRetry();
             return true;
@@ -3928,6 +3929,65 @@ internal static class SelfTests
             Reason.TransitionRejected);
     }
 
+    private static void TestUnresolvedCertificateRollbackResult()
+    {
+        JournalState state = NewState();
+        AdvanceToTrials(state);
+        state.Apply("abort", AbortPayload("external-failure"));
+        ApplyRollbackPair(
+            state,
+            "create-root-device",
+            "remove-root-device",
+            "root-device-removed-before-certificate-unresolved",
+            pass: true);
+        ApplyRollbackPair(
+            state,
+            "install-driver-package",
+            "delete-driver-package",
+            "driver-package-removed-before-certificate-unresolved",
+            pass: true);
+        JsonElement selector = state.ReadExactActiveRollbackSelector(
+            "create-test-certificate");
+        state.Apply(
+            "rollback-attempt",
+            RollbackAttemptPayload(
+                "create-test-certificate",
+                "remove-test-certificate",
+                "certificate-unresolved-attempt",
+                selectorOverride: selector));
+        state.Apply(
+            "rollback-result",
+            StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                ["forwardId"] = "create-test-certificate",
+                ["inverseId"] = "remove-test-certificate",
+                ["selectorSha256"] = CanonicalObjectHash(selector),
+                ["actionExitCode"] = 5,
+                ["rebootRequired"] = false,
+                ["readbackSha256"] = Hash("certificate-unresolved-readback"),
+                ["outcome"] = "unresolved",
+            }));
+
+        Require(state.FailureRecorded);
+        Require(state.ActiveMutationIds.Contains(
+            "create-test-certificate",
+            StringComparer.Ordinal));
+        Require(state.PendingRollbackAttempts.Count == 0);
+        Require(state.PendingRollbackInverseOrder[0] == "remove-signed-assets");
+        ExpectReason(
+            () => state.Apply(
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    "create-test-certificate",
+                    "remove-test-certificate",
+                    "certificate-unresolved-retry",
+                    selectorOverride: selector)),
+            Reason.TransitionRejected);
+        ExpectReason(
+            () => state.Apply("final-restoration", FinalRestorationPayload(state.Manifest)),
+            Reason.TransitionRejected);
+    }
+
     private static void TestInstallWindowOrderingAndRawEvidence()
     {
         JournalState state = NewState();
@@ -4818,7 +4878,7 @@ internal static class SelfTests
             ["certificateThumbprintSha256"] = Hash(new string('A', 40)),
             ["certificateKeyContainerSha256"] = Hash(
                 ExpectedCertificateKeyContainerName(manifest.RunId)),
-            ["certificateStoreSetSha256"] = Hash("certificate-stores"),
+            ["certificateStoreSetSha256"] = BindingDigests.CertificateRollbackScope(),
             ["dpapiEnvelopeSha256"] = Hash("dpapi-envelope"),
             ["pass"] = true,
         });
@@ -4951,7 +5011,7 @@ internal static class SelfTests
                 ["thumbprint"] = new string('A', 40),
                 ["publicDerSha256"] = Hash("certificate-public"),
                 ["keyContainerSha256"] = Hash(ExpectedCertificateKeyContainerName(manifest.RunId)),
-                ["storeSetSha256"] = Hash("certificate-stores"),
+                ["storeSetSha256"] = BindingDigests.CertificateRollbackScope(),
             },
             "create-signed-assets" => new Dictionary<string, object?>
             {

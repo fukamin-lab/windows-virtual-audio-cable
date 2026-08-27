@@ -287,6 +287,50 @@ internal sealed class UnavailableDriverPackageRollbackPort : IDriverPackageRollb
         throw new OperatorException(OperatorReason.MutationNotImplemented);
 }
 
+internal enum CertificateRollbackInvocation
+{
+    NotNeeded,
+    Succeeded,
+    Failed,
+    OutcomeUnknown,
+}
+
+internal enum CertificateReadbackState
+{
+    Absent,
+    Residue,
+    SelectorMismatch,
+    Unknown,
+}
+
+internal sealed record CertificateRollbackObservation(
+    CertificateRollbackInvocation Invocation,
+    int? ActionExitCode,
+    CertificateReadbackState ReadbackState,
+    string ReadbackSha256)
+{
+    public override string ToString() => nameof(CertificateRollbackObservation);
+}
+
+internal interface ICertificateRollbackPort
+{
+    CertificateRollbackObservation RemoveOnceAndReadBack(
+        ExactRollbackSelector selector);
+}
+
+internal sealed class UnavailableCertificateRollbackPort : ICertificateRollbackPort
+{
+    internal static UnavailableCertificateRollbackPort Instance { get; } = new();
+
+    private UnavailableCertificateRollbackPort()
+    {
+    }
+
+    public CertificateRollbackObservation RemoveOnceAndReadBack(
+        ExactRollbackSelector selector) =>
+        throw new OperatorException(OperatorReason.MutationNotImplemented);
+}
+
 internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepExecutor
 {
     private const string JournalAbortEvidenceDomain = "WVAC_PRODUCTION_JOURNAL_ABORT_V1";
@@ -296,38 +340,60 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         "WVAC_PRODUCTION_ROOT_DEVICE_ROLLBACK_V1";
     private const string DriverPackageRollbackEvidenceDomain =
         "WVAC_PRODUCTION_DRIVER_PACKAGE_ROLLBACK_V1";
+    private const string CertificateRollbackEvidenceDomain =
+        "WVAC_PRODUCTION_CERTIFICATE_ROLLBACK_V1";
     private const string SignedAssetsRollbackEvidenceDomain =
         "WVAC_PRODUCTION_SIGNED_ASSETS_ROLLBACK_V1";
     private const string RootDeviceForwardId = "create-root-device";
     private const string RootDeviceInverseId = "remove-root-device";
     private const string DriverPackageForwardId = "install-driver-package";
     private const string DriverPackageInverseId = "delete-driver-package";
+    private const string CertificateForwardId = "create-test-certificate";
+    private const string CertificateInverseId = "remove-test-certificate";
     private const string SignedAssetsForwardId = "create-signed-assets";
     private const string SignedAssetsInverseId = "remove-signed-assets";
     private readonly IRootDeviceRollbackPort _rootDeviceRollbackPort;
     private readonly IDriverPackageRollbackPort _driverPackageRollbackPort;
+    private readonly ICertificateRollbackPort _certificateRollbackPort;
 
     internal ProductionReceiptStoreStepExecutor()
         : this(
             new WindowsRootDeviceRollbackPort(),
-            new WindowsDriverPackageRollbackPort())
+            new WindowsDriverPackageRollbackPort(),
+            new WindowsCertificateRollbackPort())
     {
     }
 
     internal ProductionReceiptStoreStepExecutor(
         IRootDeviceRollbackPort rootDeviceRollbackPort)
-        : this(rootDeviceRollbackPort, UnavailableDriverPackageRollbackPort.Instance)
+        : this(
+            rootDeviceRollbackPort,
+            UnavailableDriverPackageRollbackPort.Instance,
+            UnavailableCertificateRollbackPort.Instance)
     {
     }
 
     internal ProductionReceiptStoreStepExecutor(
         IRootDeviceRollbackPort rootDeviceRollbackPort,
         IDriverPackageRollbackPort driverPackageRollbackPort)
+        : this(
+            rootDeviceRollbackPort,
+            driverPackageRollbackPort,
+            UnavailableCertificateRollbackPort.Instance)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IRootDeviceRollbackPort rootDeviceRollbackPort,
+        IDriverPackageRollbackPort driverPackageRollbackPort,
+        ICertificateRollbackPort certificateRollbackPort)
     {
         _rootDeviceRollbackPort = rootDeviceRollbackPort ??
             throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
         _driverPackageRollbackPort = driverPackageRollbackPort ??
             throw new ArgumentNullException(nameof(driverPackageRollbackPort));
+        _certificateRollbackPort = certificateRollbackPort ??
+            throw new ArgumentNullException(nameof(certificateRollbackPort));
     }
 
     internal bool UsesExactWindowsRootDeviceRollbackPort() =>
@@ -339,6 +405,11 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         _driverPackageRollbackPort.GetType() == typeof(WindowsDriverPackageRollbackPort) &&
         ((WindowsDriverPackageRollbackPort)_driverPackageRollbackPort)
             .UsesExactProductionDependencies();
+
+    internal bool UsesExactWindowsCertificateRollbackPort() =>
+        _certificateRollbackPort.GetType() == typeof(WindowsCertificateRollbackPort) &&
+        ((WindowsCertificateRollbackPort)_certificateRollbackPort)
+            .UsesExactWindowsNativeApi();
 
     public async ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
         ReceiptOperatorFacade receiptAuthority,
@@ -359,6 +430,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 await ExecuteDriverPackageRollbackAsync(
                     receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RollbackCertificate =>
+                ExecuteCertificateRollback(receiptAuthority),
             ProductionProofWorkflowAction.RollbackSignedAssets =>
                 ExecuteSignedAssetsRollback(receiptAuthority),
             ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback or
@@ -632,6 +705,128 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 DriverPackageRollbackCommitState.Reconciled =>
                     ProductionProofExecutionOutcome.StepCompleted(),
                 DriverPackageRollbackCommitState.Unresolved =>
+                    ProductionProofExecutionOutcome.FirstFailure(
+                        OperatorReason.EvidenceGateFailed),
+                _ => ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.StateUnavailable),
+            };
+        }
+
+        return reconciled
+            ? ProductionProofExecutionOutcome.StepCompleted()
+            : ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+    }
+
+    private ProductionProofExecutionOutcome ExecuteCertificateRollback(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        ExactRollbackSelector selector;
+        string selectorSha256;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RollbackCertificate)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+
+            selector = receiptAuthority.ReadExactRollbackSelector(CertificateForwardId);
+            selectorSha256 = CanonicalSha256(selector.CloneJsonElement());
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-attempt",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = CertificateForwardId,
+                    ["inverseId"] = CertificateInverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["evidenceSha256"] = EvidenceSha256(
+                        CertificateRollbackEvidenceDomain,
+                        "rollback-attempt",
+                        selectorSha256),
+                }));
+        }
+        catch (ReceiptException)
+        {
+            // A durable attempt is a permanent no-retry boundary. A fresh
+            // process records only the ambiguous outcome and never removes
+            // another store copy or key.
+            return CertificateRollbackAttemptPending(receiptAuthority, selectorSha256)
+                ? ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed)
+                : ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+        }
+
+        CertificateRollbackObservation observation;
+        try
+        {
+            observation = _certificateRollbackPort.RemoveOnceAndReadBack(selector);
+        }
+        catch
+        {
+            observation = new CertificateRollbackObservation(
+                CertificateRollbackInvocation.OutcomeUnknown,
+                ActionExitCode: null,
+                CertificateReadbackState.Unknown,
+                EvidenceSha256(
+                    CertificateRollbackEvidenceDomain,
+                    "port-outcome-unknown"));
+        }
+
+        if (!Enum.IsDefined(observation.Invocation) ||
+            !Enum.IsDefined(observation.ReadbackState) ||
+            !ContractPatterns.IsSha256(observation.ReadbackSha256) ||
+            observation.ActionExitCode is < 0 or > 65_535)
+        {
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        bool reconciled = observation.ReadbackState == CertificateReadbackState.Absent &&
+            ((observation.Invocation == CertificateRollbackInvocation.NotNeeded &&
+              observation.ActionExitCode is null) ||
+             (observation.Invocation == CertificateRollbackInvocation.Succeeded &&
+              observation.ActionExitCode == 0));
+        string outcome = reconciled ? "reconciled" : "unresolved";
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-result",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = CertificateForwardId,
+                    ["inverseId"] = CertificateInverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["actionExitCode"] = observation.ActionExitCode,
+                    ["rebootRequired"] = false,
+                    ["readbackSha256"] = observation.ReadbackSha256,
+                    ["outcome"] = outcome,
+                }));
+        }
+        catch (ReceiptException)
+        {
+            CertificateRollbackCommitState committed =
+                ReadCertificateRollbackCommitState(
+                    receiptAuthority,
+                    selectorSha256);
+            return committed switch
+            {
+                CertificateRollbackCommitState.Reconciled =>
+                    ProductionProofExecutionOutcome.StepCompleted(),
+                CertificateRollbackCommitState.Unresolved =>
                     ProductionProofExecutionOutcome.FirstFailure(
                         OperatorReason.EvidenceGateFailed),
                 _ => ProductionProofExecutionOutcome.FirstFailure(
@@ -1089,6 +1284,87 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     }
 
     private enum DriverPackageRollbackCommitState
+    {
+        NotCommitted,
+        Reconciled,
+        Unresolved,
+    }
+
+    private static bool CertificateRollbackAttemptPending(
+        ReceiptOperatorFacade receiptAuthority,
+        string selectorSha256)
+    {
+        try
+        {
+            RecoverySnapshot snapshot = receiptAuthority.Verify();
+            RecoveryMutationSnapshot mutation = snapshot.Mutations.Single(item =>
+                string.Equals(
+                    item.ForwardId,
+                    CertificateForwardId,
+                    StringComparison.Ordinal));
+            return mutation.Active &&
+                mutation.RollbackAttempted &&
+                mutation.RollbackAttemptPending &&
+                string.Equals(
+                    mutation.SelectorSha256,
+                    selectorSha256,
+                    StringComparison.Ordinal) &&
+                snapshot.PendingRollbackAttempts.Count != 0 &&
+                string.Equals(
+                    snapshot.PendingRollbackAttempts[0],
+                    CertificateInverseId,
+                    StringComparison.Ordinal) &&
+                ProductionProofWorkflowDispatch.Select(snapshot).Action ==
+                    ProductionProofWorkflowAction.ReconcilePendingCertificateRollback;
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static CertificateRollbackCommitState ReadCertificateRollbackCommitState(
+        ReceiptOperatorFacade receiptAuthority,
+        string selectorSha256)
+    {
+        try
+        {
+            RecoverySnapshot snapshot = receiptAuthority.Verify();
+            RecoveryMutationSnapshot mutation = snapshot.Mutations.Single(item =>
+                string.Equals(
+                    item.ForwardId,
+                    CertificateForwardId,
+                    StringComparison.Ordinal));
+            if (!mutation.RollbackAttempted ||
+                mutation.RollbackAttemptPending ||
+                !string.Equals(
+                    mutation.SelectorSha256,
+                    selectorSha256,
+                    StringComparison.Ordinal) ||
+                snapshot.PendingRollbackAttempts.Count != 0)
+            {
+                return CertificateRollbackCommitState.NotCommitted;
+            }
+
+            return mutation.Active
+                ? CertificateRollbackCommitState.Unresolved
+                : CertificateRollbackCommitState.Reconciled;
+        }
+        catch (ReceiptException)
+        {
+            return CertificateRollbackCommitState.NotCommitted;
+        }
+        catch (InvalidOperationException)
+        {
+            return CertificateRollbackCommitState.NotCommitted;
+        }
+    }
+
+    private enum CertificateRollbackCommitState
     {
         NotCommitted,
         Reconciled,
@@ -2970,6 +3246,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactWindowsDriverPackageRollbackPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
         receiptExecutor.UsesExactWindowsDriverPackageRollbackPort();
+
+    internal bool UsesExactWindowsCertificateRollbackPort() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactWindowsCertificateRollbackPort();
 
     public async ValueTask<WorkflowStepResult> AdvanceAsync(
         ReceiptOperatorFacade receiptAuthority,
