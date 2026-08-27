@@ -42,11 +42,16 @@ internal static partial class ContractPatterns
     [GeneratedRegex("^[a-f0-9]{64}$", RegexOptions.CultureInvariant)]
     private static partial Regex Sha256Regex();
 
+    [GeneratedRegex("^oem(?:0|[1-9][0-9]{0,9})\\.inf$", RegexOptions.CultureInvariant)]
+    private static partial Regex PublishedInfRegex();
+
     internal static bool IsRunId(string value) => UuidV4Regex().IsMatch(value);
 
     internal static bool IsGitObject(string value) => GitObjectRegex().IsMatch(value);
 
     internal static bool IsSha256(string value) => Sha256Regex().IsMatch(value);
+
+    internal static bool IsPublishedInf(string value) => PublishedInfRegex().IsMatch(value);
 }
 
 internal static class OperatorContract

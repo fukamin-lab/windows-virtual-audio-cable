@@ -197,6 +197,7 @@ internal static class ProductionWiringGuard
             workflowDriver.GetType() != typeof(ProductionProofWorkflowDriver) ||
             !productionDriver.UsesExactExecutor<ProductionReceiptStoreStepExecutor>() ||
             !productionDriver.UsesExactWindowsRootDeviceRollbackPort() ||
+            !productionDriver.UsesExactWindowsDriverPackageRollbackPort() ||
             processSafetyReader.GetType() != typeof(ProductionEphemeralProcessSafetyState))
         {
             throw new OperatorException(OperatorReason.ProcessRejected);

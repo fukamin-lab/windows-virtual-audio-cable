@@ -15,12 +15,14 @@ internal enum FixedExecutable
     ProtectedReceipts,
     LiveAudio,
     ProofOperator,
+    PnpUtil,
 }
 
 internal enum FixedProcessOperation
 {
     CollectPins,
     CollectReadiness,
+    DeleteDriverPackage,
     ProtectedReceiptsRootAbsent,
     ProtectedReceiptsSelftest,
     LiveAudioSnapshotDigest,
@@ -124,7 +126,8 @@ internal static class FixedProcessCatalog
         FixedProcessOperation operation,
         ReadOnlySpan<byte> secret = default)
     {
-        if (operation == FixedProcessOperation.CollectPins)
+        if (operation is FixedProcessOperation.CollectPins or
+            FixedProcessOperation.DeleteDriverPackage)
         {
             throw new OperatorException(OperatorReason.ProcessRejected);
         }
@@ -160,6 +163,24 @@ internal static class FixedProcessCatalog
         return request;
     }
 
+    internal static FixedProcessRequest CreateDeleteDriverPackage(string publishedInf)
+    {
+        if (!ContractPatterns.IsPublishedInf(publishedInf))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+
+        FixedProcessRequest request = ExpectedDeleteDriverPackage(publishedInf);
+        if (!Validate(request))
+        {
+            CryptographicOperations.ZeroMemory(request.Stdin);
+            CryptographicOperations.ZeroMemory(request.Secret);
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+
+        return request;
+    }
+
     internal static byte[] CloneNativeSmokeChallenge() => NativeSmokeChallenge.ToArray();
 
     internal static bool Validate(FixedProcessRequest request)
@@ -167,10 +188,12 @@ internal static class FixedProcessCatalog
         FixedProcessRequest expected;
         try
         {
-            expected = Expected(
-                request.Operation,
-                request.RequiresAuditedSecretChannel ? new byte[32] : [],
-                request.ExpectedPinSetSha256);
+            expected = request.Operation == FixedProcessOperation.DeleteDriverPackage
+                ? ExpectedDeleteDriverPackage(RequireDeleteDriverPackageSelector(request))
+                : Expected(
+                    request.Operation,
+                    request.RequiresAuditedSecretChannel ? new byte[32] : [],
+                    request.ExpectedPinSetSha256);
         }
         catch (OperatorException)
         {
@@ -347,6 +370,16 @@ internal static class FixedProcessCatalog
         };
     }
 
+    private static FixedProcessRequest ExpectedDeleteDriverPackage(string publishedInf) => new(
+        FixedProcessOperation.DeleteDriverPackage,
+        FixedExecutable.PnpUtil,
+        ["/delete-driver", publishedInf],
+        [],
+        maximumStdinBytes: 0,
+        maximumStdoutBytes: 64 * 1024,
+        maximumStderrBytes: 16 * 1024,
+        timeout: TimeSpan.FromMinutes(2));
+
     internal static IReadOnlyList<string> AllowedEnvironmentNames(
         FixedProcessOperation operation) => operation switch
         {
@@ -357,6 +390,7 @@ internal static class FixedProcessCatalog
             ],
             FixedProcessOperation.CollectReadiness or FixedProcessOperation.WvacNativeTests =>
                 ["ComSpec", "OS", "SystemDrive", "SystemRoot", "TEMP", "TMP", "WINDIR"],
+            FixedProcessOperation.DeleteDriverPackage => ["SystemRoot", "WINDIR"],
             FixedProcessOperation.WvacCoreTests or
             FixedProcessOperation.ChappyObserverPreflight or
             FixedProcessOperation.ChappyTests =>
@@ -406,6 +440,20 @@ internal static class FixedProcessCatalog
         }
 
         return value;
+    }
+
+    private static string RequireDeleteDriverPackageSelector(FixedProcessRequest request)
+    {
+        if (request.Arguments.Count != 2 ||
+            !string.Equals(request.Arguments[0], "/delete-driver", StringComparison.Ordinal) ||
+            !ContractPatterns.IsPublishedInf(request.Arguments[1]) ||
+            request.ExpectedPinSetSha256 is not null ||
+            request.RequiresAuditedSecretChannel)
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+
+        return request.Arguments[1];
     }
 
     private static FixedProcessRequest DotnetReadOnly(

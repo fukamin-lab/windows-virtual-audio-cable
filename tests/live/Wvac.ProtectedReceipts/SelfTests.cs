@@ -53,6 +53,7 @@ internal static class SelfTests
             TestPrivacySafeFinalEvidenceAndSealedCleanupCrashRecovery();
             TestRollbackFailuresDoNotBlockIndependentRestoration();
             TestUnresolvedRootDeviceRollbackResult();
+            TestUnresolvedDriverPackageRollbackResult();
             TestRollbackUnavailableDoesNotBlockSecurityRestoration();
             TestFailedTrialCannotRetry();
             return true;
@@ -3872,6 +3873,59 @@ internal static class SelfTests
             () => state.Apply("final-restoration", FinalRestorationPayload(state.Manifest)),
             Reason.TransitionRejected);
         ExpectReason(() => state.CreateSealPayload(), Reason.TransitionRejected);
+    }
+
+    private static void TestUnresolvedDriverPackageRollbackResult()
+    {
+        JournalState state = NewState();
+        AdvanceToTrials(state);
+        state.Apply("abort", AbortPayload("external-failure"));
+        ApplyRollbackPair(
+            state,
+            "create-root-device",
+            "remove-root-device",
+            "root-device-removed-before-package-unresolved",
+            pass: true);
+        JsonElement selector = state.ReadExactActiveRollbackSelector(
+            "install-driver-package");
+        state.Apply(
+            "rollback-attempt",
+            RollbackAttemptPayload(
+                "install-driver-package",
+                "delete-driver-package",
+                "driver-package-unresolved-attempt",
+                selectorOverride: selector));
+        state.Apply(
+            "rollback-result",
+            StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                ["forwardId"] = "install-driver-package",
+                ["inverseId"] = "delete-driver-package",
+                ["selectorSha256"] = CanonicalObjectHash(selector),
+                ["actionExitCode"] = 5,
+                ["rebootRequired"] = false,
+                ["readbackSha256"] = Hash("driver-package-unresolved-readback"),
+                ["outcome"] = "unresolved",
+            }));
+
+        Require(state.FailureRecorded);
+        Require(state.ActiveMutationIds.Contains(
+            "install-driver-package",
+            StringComparer.Ordinal));
+        Require(state.PendingRollbackAttempts.Count == 0);
+        Require(state.PendingRollbackInverseOrder[0] == "remove-test-certificate");
+        ExpectReason(
+            () => state.Apply(
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    "install-driver-package",
+                    "delete-driver-package",
+                    "driver-package-unresolved-retry",
+                    selectorOverride: selector)),
+            Reason.TransitionRejected);
+        ExpectReason(
+            () => state.Apply("final-restoration", FinalRestorationPayload(state.Manifest)),
+            Reason.TransitionRejected);
     }
 
     private static void TestInstallWindowOrderingAndRawEvidence()

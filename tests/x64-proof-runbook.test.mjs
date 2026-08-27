@@ -134,6 +134,12 @@ test("runbook fixes stdin-only endpoint attestation and its private receipt boun
   assert.match(runbook, /raw instance ID.*must not enter.*argv.*environment.*public output/isu);
   assert.match(runbook, /NeedReboot.*unresolved.*root-device mutation active/isu);
   assert.doesNotMatch(runbook, /pnputil[^\r\n]*\/remove-device/iu);
+  assert.match(runbook, /typed package rollback port.*fresh two-sample pin-bound process session/isu);
+  assert.match(runbook, /argument 1 `\/delete-driver`.*argument 2 the validated exact published INF.*no further argument/isu);
+  assert.match(runbook, /installed-INF SHA-256.*immediately before.*only permitted request shape/isu);
+  assert.match(runbook, /exit 3010.*process\/containment uncertainty.*unresolved.*driver-package mutation active/isu);
+  assert.match(runbook, /committed attempt is never launched again.*result commit-before-throw.*fresh authenticated state/isu);
+  assert.doesNotMatch(runbook, /&\s+\$pnputil\s+\/delete-driver/iu);
   assert.match(runbook, /post-install probe envelope stores the complete fixed snapshot and attestation public JSON plus both process exits/iu);
   assert.match(runbook, /internal `FAIL`.*cannot be hidden by an outer `pass=true`/isu);
   assert.match(runbook, /canonical journal-record read\/write limit is 260 KiB/iu);

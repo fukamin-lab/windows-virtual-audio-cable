@@ -22,7 +22,9 @@ internal static class SelfTests
             ProductionReceiptStoreStepExecutorTests();
             ProductionJournalAbortDriverIntegrationTests();
             ProductionRootDeviceRollbackDriverIntegrationTests();
+            ProductionDriverPackageRollbackDriverIntegrationTests();
             WindowsRootDeviceRollbackPortPureTests();
+            WindowsDriverPackageRollbackPortPureTests();
             ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests();
             ProductionSignedAssetsRollbackDriverIntegrationTests();
             StrictCliTests();
@@ -387,12 +389,465 @@ internal static class SelfTests
         Require(mismatchNative.RemoveCount == 0);
     }
 
+    private static void ProductionDriverPackageRollbackDriverIntegrationTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial);
+        FakeRootDeviceRollbackPort rootPort = new(RootDeviceReconciledObservation());
+        FakeDriverPackageRollbackPort packagePort = new(
+            DriverPackageReconciledObservation());
+        ProductionProofWorkflowDriver driver = new(
+            new ProductionReceiptStoreStepExecutor(rootPort, packagePort));
+        AdvanceToDriverPackageRollback(scope, driver);
+        RecoverySnapshot beforePackage = scope.Facade.Verify();
+        int recordCountBefore = scope.RecordCount;
+
+        WorkflowStepResult packageResult = driver.AdvanceAsync(
+            scope.Facade,
+            beforePackage,
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        Require(packageResult.Succeeded);
+        Require(packageResult.Reason == OperatorReason.Ok);
+        Require(packageResult.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(packagePort.CallCount == 1);
+        RecoverySnapshot after = scope.Facade.Verify();
+        Require(!after.ActiveMutationIds.Contains(
+            "install-driver-package",
+            StringComparer.Ordinal));
+        Require(after.PendingRollbackAttempts.Count == 0);
+        Require(scope.RecordCount == recordCountBefore + 2);
+        Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+            ProductionProofWorkflowAction.RollbackCertificate);
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope attemptScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeDriverPackageRollbackPort attemptPort = new(
+                DriverPackageReconciledObservation());
+            ProductionProofWorkflowDriver attemptDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                    attemptPort));
+            AdvanceToDriverPackageRollback(attemptScope, attemptDriver);
+            int attemptRecordCount = attemptScope.RecordCount;
+            attemptScope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename;
+
+            WorkflowStepResult stopped = attemptDriver.AdvanceAsync(
+                attemptScope.Facade,
+                attemptScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!stopped.Succeeded);
+            Require(stopped.Reason == OperatorReason.EvidenceGateFailed);
+            Require(stopped.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(attemptPort.CallCount == 0);
+            RecoverySnapshot pending = attemptScope.Facade.Verify();
+            Require(pending.PendingRollbackAttempts.SequenceEqual(
+                ["delete-driver-package"],
+                StringComparer.Ordinal));
+            Require(attemptScope.RecordCount == attemptRecordCount + 1);
+            Require(ProductionProofWorkflowDispatch.Select(pending).Action ==
+                ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope preWriteScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeDriverPackageRollbackPort preWritePort = new(
+                DriverPackageReconciledObservation());
+            ProductionProofWorkflowDriver preWriteDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                    preWritePort));
+            AdvanceToDriverPackageRollback(preWriteScope, preWriteDriver);
+            int preWriteRecordCount = preWriteScope.RecordCount;
+            preWriteScope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+
+            WorkflowStepResult stopped = preWriteDriver.AdvanceAsync(
+                preWriteScope.Facade,
+                preWriteScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!stopped.Succeeded);
+            Require(stopped.Reason == OperatorReason.StateUnavailable);
+            Require(stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(preWritePort.CallCount == 0);
+            Require(preWriteScope.RecordCount == preWriteRecordCount);
+            Require(ProductionProofWorkflowDispatch.Select(preWriteScope.Facade.Verify()).Action ==
+                ProductionProofWorkflowAction.RollbackDriverPackage);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope resultScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeDriverPackageRollbackPort resultPort = new(
+                DriverPackageReconciledObservation(),
+                () => resultScope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate);
+            ProductionProofWorkflowDriver resultDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                    resultPort));
+            AdvanceToDriverPackageRollback(resultScope, resultDriver);
+            int resultRecordCount = resultScope.RecordCount;
+
+            WorkflowStepResult interrupted = resultDriver.AdvanceAsync(
+                resultScope.Facade,
+                resultScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!interrupted.Succeeded);
+            Require(interrupted.Reason == OperatorReason.StateUnavailable);
+            Require(interrupted.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(resultPort.CallCount == 1);
+            RecoverySnapshot pending = resultScope.Facade.Verify();
+            Require(pending.PendingRollbackAttempts.SequenceEqual(
+                ["delete-driver-package"],
+                StringComparer.Ordinal));
+            Require(resultScope.RecordCount == resultRecordCount + 1);
+
+            FakeDriverPackageRollbackPort freshPort = new(
+                DriverPackageReconciledObservation());
+            ProductionProofWorkflowDriver freshDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                    freshPort));
+            WorkflowStepResult reconciled = freshDriver.AdvanceAsync(
+                resultScope.Facade,
+                pending,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!reconciled.Succeeded);
+            Require(reconciled.Reason == OperatorReason.EvidenceGateFailed);
+            Require(reconciled.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(freshPort.CallCount == 0);
+            RecoverySnapshot reconciledState = resultScope.Facade.Verify();
+            Require(reconciledState.PendingRollbackAttempts.Count == 0);
+            Require(reconciledState.ActiveMutationIds.Contains(
+                "install-driver-package",
+                StringComparer.Ordinal));
+            Require(resultScope.RecordCount == resultRecordCount + 2);
+            Require(ProductionProofWorkflowDispatch.Select(reconciledState).Action ==
+                ProductionProofWorkflowAction.RollbackCertificate);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope commitScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeDriverPackageRollbackPort commitPort = new(
+                DriverPackageReconciledObservation(),
+                () => commitScope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename);
+            ProductionProofWorkflowDriver commitDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                    commitPort));
+            AdvanceToDriverPackageRollback(commitScope, commitDriver);
+            int commitRecordCount = commitScope.RecordCount;
+
+            WorkflowStepResult committed = commitDriver.AdvanceAsync(
+                commitScope.Facade,
+                commitScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(committed.Succeeded);
+            Require(commitPort.CallCount == 1);
+            RecoverySnapshot committedState = commitScope.Facade.Verify();
+            Require(!committedState.ActiveMutationIds.Contains(
+                "install-driver-package",
+                StringComparer.Ordinal));
+            Require(committedState.PendingRollbackAttempts.Count == 0);
+            Require(commitScope.RecordCount == commitRecordCount + 2);
+        }
+
+        DriverPackageRollbackObservation[] unresolved =
+        [
+            new(
+                DriverPackageRollbackInvocation.Succeeded,
+                ActionExitCode: 3010,
+                RebootRequired: true,
+                DriverPackageReadbackState.Absent,
+                ReadbackSha256: new string('b', 64)),
+            new(
+                DriverPackageRollbackInvocation.Failed,
+                ActionExitCode: 5,
+                RebootRequired: false,
+                DriverPackageReadbackState.Residue,
+                ReadbackSha256: new string('c', 64)),
+            new(
+                DriverPackageRollbackInvocation.OutcomeUnknown,
+                ActionExitCode: null,
+                RebootRequired: false,
+                DriverPackageReadbackState.Unknown,
+                ReadbackSha256: new string('d', 64)),
+        ];
+        for (int unresolvedIndex = 0; unresolvedIndex < unresolved.Length; unresolvedIndex++)
+        {
+            DriverPackageRollbackObservation observation = unresolved[unresolvedIndex];
+            using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope unresolvedScope =
+                Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                    Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial);
+            FakeDriverPackageRollbackPort unresolvedPort = new(
+                observation,
+                unresolvedIndex == 0
+                    ? () => unresolvedScope.Store.CrashPoint =
+                        AtomicWriteCrashPoint.AfterAtomicRename
+                    : null);
+            ProductionProofWorkflowDriver unresolvedDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                    unresolvedPort));
+            AdvanceToDriverPackageRollback(unresolvedScope, unresolvedDriver);
+            int unresolvedRecordCount = unresolvedScope.RecordCount;
+
+            WorkflowStepResult unresolvedResult = unresolvedDriver.AdvanceAsync(
+                unresolvedScope.Facade,
+                unresolvedScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!unresolvedResult.Succeeded);
+            Require(unresolvedResult.Reason == OperatorReason.EvidenceGateFailed);
+            Require(unresolvedResult.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(unresolvedPort.CallCount == 1);
+            RecoverySnapshot unresolvedState = unresolvedScope.Facade.Verify();
+            RecoveryMutationSnapshot package = unresolvedState.Mutations.Single(mutation =>
+                mutation.ForwardId == "install-driver-package");
+            Require(package.Active);
+            Require(package.RollbackAttempted);
+            Require(!package.RollbackAttemptPending);
+            Require(unresolvedState.PendingRollbackAttempts.Count == 0);
+            Require(unresolvedScope.RecordCount == unresolvedRecordCount + 2);
+            Require(ProductionProofWorkflowDispatch.Select(unresolvedState).Action ==
+                ProductionProofWorkflowAction.RollbackCertificate);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope malformedScope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeDriverPackageRollbackPort malformedPort = new(
+                DriverPackageReconciledObservation() with { ReadbackSha256 = "not-a-hash" });
+            ProductionProofWorkflowDriver malformedDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeRootDeviceRollbackPort(RootDeviceReconciledObservation()),
+                    malformedPort));
+            AdvanceToDriverPackageRollback(malformedScope, malformedDriver);
+            int malformedRecordCount = malformedScope.RecordCount;
+
+            WorkflowStepResult malformed = malformedDriver.AdvanceAsync(
+                malformedScope.Facade,
+                malformedScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!malformed.Succeeded);
+            Require(malformed.Reason == OperatorReason.StateUnavailable);
+            Require(malformed.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(malformedPort.CallCount == 1);
+            Require(malformedScope.RecordCount == malformedRecordCount + 1);
+            Require(malformedScope.Facade.Verify().PendingRollbackAttempts.SequenceEqual(
+                ["delete-driver-package"],
+                StringComparer.Ordinal));
+        }
+    }
+
+    private static void AdvanceToDriverPackageRollback(
+        Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope,
+        ProductionProofWorkflowDriver driver)
+    {
+        AdvanceToRootDeviceRollback(scope, driver);
+        WorkflowStepResult rootResult = driver.AdvanceAsync(
+            scope.Facade,
+            scope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(rootResult.Succeeded);
+        Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
+            ProductionProofWorkflowAction.RollbackDriverPackage);
+    }
+
+    private static void WindowsDriverPackageRollbackPortPureTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial);
+        ExactRollbackSelector selector = scope.Facade.ReadExactRollbackSelector(
+            "install-driver-package");
+        string expectedPinSetSha256 = scope.Facade.Verify().ApprovedPinSetSha256;
+        byte[] readiness = JsonBytes(new Dictionary<string, object?>
+        {
+            ["code"] = "WVAC_READINESS_V1",
+            ["mutatesSystem"] = false,
+            ["targetDeviceCount"] = 0,
+            ["targetDriverPackageCount"] = 0,
+            ["targetServiceCount"] = 0,
+            ["targetServiceKeyPresent"] = false,
+            ["targetDriverStoreFolderCount"] = 0,
+            ["targetLegacyDriverBinaryPresent"] = false,
+        });
+        readiness = [.. readiness, (byte)'\n'];
+
+        FakeDriverPackageRollbackProcessSession session = new(
+        [
+            CompletedProcess(new FakeProcessDefinition(0, [])),
+            CompletedProcess(new FakeProcessDefinition(0, readiness)),
+        ]);
+        FakeDriverPackageRollbackProcessSessionFactory factory = new(session);
+        FakeInstalledDriverPackageReader reader = new(
+        [
+            DriverPackageReadbackState.Exact,
+            DriverPackageReadbackState.Absent,
+        ]);
+        WindowsDriverPackageRollbackPort port = new(factory, reader);
+        DriverPackageRollbackObservation result = port.DeleteOnceAndReadBackAsync(
+            selector,
+            expectedPinSetSha256,
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        Require(result.Invocation == DriverPackageRollbackInvocation.Succeeded);
+        Require(result.ActionExitCode == 0);
+        Require(!result.RebootRequired);
+        Require(result.ReadbackState == DriverPackageReadbackState.Absent);
+        Require(ContractPatterns.IsSha256(result.ReadbackSha256));
+        Require(result.ToString() == nameof(DriverPackageRollbackObservation));
+        Require(factory.OpenCount == 1);
+        Require(factory.ExpectedPinSetSha256 == expectedPinSetSha256);
+        Require(reader.CallCount == 2);
+        Require(session.Requests.Count == 2);
+        FixedProcessRequest deletion = session.Requests[0];
+        Require(deletion.Operation == FixedProcessOperation.DeleteDriverPackage);
+        Require(deletion.Executable == FixedExecutable.PnpUtil);
+        Require(deletion.Arguments.SequenceEqual(
+            ["/delete-driver", "oem42.inf"],
+            StringComparer.Ordinal));
+        Require(deletion.Arguments.All(argument => argument is not (
+            "/uninstall" or "/force" or "/reboot")));
+        Require(session.Requests[1].Operation == FixedProcessOperation.CollectReadiness);
+
+        FakeDriverPackageRollbackProcessSession absentSession = new(
+        [
+            CompletedProcess(new FakeProcessDefinition(0, readiness)),
+        ]);
+        DriverPackageRollbackObservation absent = new WindowsDriverPackageRollbackPort(
+            new FakeDriverPackageRollbackProcessSessionFactory(absentSession),
+            new FakeInstalledDriverPackageReader([DriverPackageReadbackState.Absent]))
+            .DeleteOnceAndReadBackAsync(
+                selector,
+                expectedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(absent.Invocation == DriverPackageRollbackInvocation.NotNeeded);
+        Require(absent.ActionExitCode is null);
+        Require(absent.ReadbackState == DriverPackageReadbackState.Absent);
+        Require(absentSession.Requests.Count == 1);
+        Require(absentSession.Requests[0].Operation ==
+            FixedProcessOperation.CollectReadiness);
+
+        FakeDriverPackageRollbackProcessSession mismatchSession = new([]);
+        DriverPackageRollbackObservation mismatch = new WindowsDriverPackageRollbackPort(
+            new FakeDriverPackageRollbackProcessSessionFactory(mismatchSession),
+            new FakeInstalledDriverPackageReader(
+                [DriverPackageReadbackState.SelectorMismatch]))
+            .DeleteOnceAndReadBackAsync(
+                selector,
+                expectedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(mismatch.Invocation == DriverPackageRollbackInvocation.OutcomeUnknown);
+        Require(mismatch.ReadbackState == DriverPackageReadbackState.SelectorMismatch);
+        Require(mismatchSession.Requests.Count == 0);
+
+        FakeDriverPackageRollbackProcessSession rebootSession = new(
+        [
+            CompletedProcess(new FakeProcessDefinition(3010, [])),
+            CompletedProcess(new FakeProcessDefinition(0, readiness)),
+        ]);
+        DriverPackageRollbackObservation reboot = new WindowsDriverPackageRollbackPort(
+            new FakeDriverPackageRollbackProcessSessionFactory(rebootSession),
+            new FakeInstalledDriverPackageReader(
+            [
+                DriverPackageReadbackState.Exact,
+                DriverPackageReadbackState.Absent,
+            ]))
+            .DeleteOnceAndReadBackAsync(
+                selector,
+                expectedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(reboot.Invocation == DriverPackageRollbackInvocation.Succeeded);
+        Require(reboot.ActionExitCode == 3010);
+        Require(reboot.RebootRequired);
+        Require(reboot.ReadbackState == DriverPackageReadbackState.Absent);
+
+        FakeDriverPackageRollbackProcessSession uncertainStoppedSession = new(
+        [
+            CompletedProcess(
+                new FakeProcessDefinition(0, []),
+                exitDrainUncertain: true),
+            CompletedProcess(new FakeProcessDefinition(0, readiness)),
+        ]);
+        FakeInstalledDriverPackageReader uncertainStoppedReader = new(
+        [
+            DriverPackageReadbackState.Exact,
+            DriverPackageReadbackState.Absent,
+        ]);
+        DriverPackageRollbackObservation uncertainStopped =
+            new WindowsDriverPackageRollbackPort(
+                new FakeDriverPackageRollbackProcessSessionFactory(
+                    uncertainStoppedSession),
+                uncertainStoppedReader)
+            .DeleteOnceAndReadBackAsync(
+                selector,
+                expectedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(uncertainStopped.Invocation ==
+            DriverPackageRollbackInvocation.OutcomeUnknown);
+        Require(uncertainStopped.ActionExitCode is null);
+        Require(!uncertainStopped.RebootRequired);
+        Require(uncertainStopped.ReadbackState == DriverPackageReadbackState.Absent);
+        Require(uncertainStoppedReader.CallCount == 2);
+        Require(uncertainStoppedSession.Requests.Count == 2);
+        Require(uncertainStoppedSession.Requests[1].Operation ==
+            FixedProcessOperation.CollectReadiness);
+
+        FakeDriverPackageRollbackProcessSession uncertainAliveSession = new(
+        [
+            CompletedProcess(
+                new FakeProcessDefinition(0, []),
+                processMayBeAlive: true),
+        ]);
+        FakeInstalledDriverPackageReader uncertainAliveReader = new(
+        [
+            DriverPackageReadbackState.Exact,
+            DriverPackageReadbackState.Absent,
+        ]);
+        DriverPackageRollbackObservation uncertainAlive =
+            new WindowsDriverPackageRollbackPort(
+                new FakeDriverPackageRollbackProcessSessionFactory(
+                    uncertainAliveSession),
+                uncertainAliveReader)
+            .DeleteOnceAndReadBackAsync(
+                selector,
+                expectedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(uncertainAlive.Invocation ==
+            DriverPackageRollbackInvocation.OutcomeUnknown);
+        Require(uncertainAlive.ReadbackState == DriverPackageReadbackState.Unknown);
+        Require(uncertainAliveReader.CallCount == 2);
+        Require(uncertainAliveSession.Requests.Count == 1);
+    }
+
     private static RootDeviceRollbackObservation RootDeviceReconciledObservation() => new(
         RootDeviceRollbackInvocation.Succeeded,
         Win32ErrorCode: 0,
         RebootRequired: false,
         RootDeviceReadbackState.Absent,
         ReadbackSha256: new string('a', 64));
+
+    private static DriverPackageRollbackObservation DriverPackageReconciledObservation() => new(
+        DriverPackageRollbackInvocation.Succeeded,
+        ActionExitCode: 0,
+        RebootRequired: false,
+        DriverPackageReadbackState.Absent,
+        ReadbackSha256: new string('f', 64));
 
     private static void AdvanceToRootDeviceRollback(
         Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope,
@@ -422,6 +877,8 @@ internal static class SelfTests
             .UsesExactExecutor<ProductionReceiptStoreStepExecutor>());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsRootDeviceRollbackPort());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactWindowsDriverPackageRollbackPort());
         Require(productionProcessSafetyReader.GetType() ==
             typeof(ProductionEphemeralProcessSafetyState));
 
@@ -436,6 +893,27 @@ internal static class SelfTests
         ExpectReason(
             () => ProductionWiringGuard.RequirePreApprovalComposition(
                 new UnavailableProofWorkflowDriver(),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new WindowsRootDeviceRollbackPort(),
+                        new FakeDriverPackageRollbackPort(
+                            DriverPackageReconciledObservation()))),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new WindowsRootDeviceRollbackPort(),
+                        new WindowsDriverPackageRollbackPort(
+                            new FakeDriverPackageRollbackProcessSessionFactory(
+                                new FakeDriverPackageRollbackProcessSession([])),
+                            new FakeInstalledDriverPackageReader(
+                                [DriverPackageReadbackState.Unknown])))),
                 new ProductionEphemeralProcessSafetyState()),
             OperatorReason.ProcessRejected);
         ExpectReason(
@@ -1114,6 +1592,35 @@ internal static class SelfTests
         Require(readiness.Stdin.Length == 0);
         Require(FixedProcessCatalog.Validate(readiness));
 
+        FixedProcessRequest deletePackage =
+            FixedProcessCatalog.CreateDeleteDriverPackage("oem42.inf");
+        Require(deletePackage.Executable == FixedExecutable.PnpUtil);
+        Require(deletePackage.Arguments.SequenceEqual(
+            ["/delete-driver", "oem42.inf"],
+            StringComparer.Ordinal));
+        Require(deletePackage.Stdin.Length == 0);
+        Require(deletePackage.MaximumStdinBytes == 0);
+        Require(deletePackage.Timeout == TimeSpan.FromMinutes(2));
+        Require(FixedProcessCatalog.Validate(deletePackage));
+        Require(FixedProcessCatalog.AllowedEnvironmentNames(deletePackage.Operation)
+            .SequenceEqual(["SystemRoot", "WINDIR"], StringComparer.Ordinal));
+        ExpectReason(
+            () => FixedProcessCatalog.Create(FixedProcessOperation.DeleteDriverPackage),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => FixedProcessCatalog.CreateDeleteDriverPackage("OEM42.INF"),
+            OperatorReason.ProcessRejected);
+        FixedProcessRequest forbiddenDeletePackage = new(
+            FixedProcessOperation.DeleteDriverPackage,
+            FixedExecutable.PnpUtil,
+            ["/delete-driver", "oem42.inf", "/force"],
+            [],
+            deletePackage.MaximumStdinBytes,
+            deletePackage.MaximumStdoutBytes,
+            deletePackage.MaximumStderrBytes,
+            deletePackage.Timeout);
+        Require(!FixedProcessCatalog.Validate(forbiddenDeletePackage));
+
         FixedProcessRequest tampered = new(
             FixedProcessOperation.CollectReadiness,
             FixedExecutable.WindowsPowerShell,
@@ -1241,6 +1748,25 @@ internal static class SelfTests
 
     private static void FixedBindingAndNativeSmokePureTests()
     {
+        IReadOnlyList<FixedBindingPath> pnputilClosure =
+            ProductionFixedProcessBindingCatalog.CreatePnpUtilExecutableClosure(
+                @"C:\Windows\System32",
+                @"C:\Windows\System32\pnputil.exe");
+        Require(pnputilClosure.Count == 1);
+        Require(pnputilClosure[0].Kind == FixedBindingPathKind.File);
+        Require(pnputilClosure[0].LogicalId == "system/pnputil.exe");
+        Require(pnputilClosure[0].Path == @"C:\Windows\System32\pnputil.exe");
+        using (IFixedFileIdentityLease pnputilLease =
+            new PureIdentityReader().OpenVerified(pnputilClosure[0]))
+        {
+            Dictionary<string, FixedFileIdentity> pnputilIdentity = new(StringComparer.Ordinal)
+            {
+                [pnputilClosure[0].LogicalId] = pnputilLease.Identity,
+            };
+            Require(PinBoundProcessBindingController.ComputePnpUtilToolPin(
+                pnputilIdentity) == pnputilLease.Identity.Sha256);
+        }
+
         string expectedPin = BuildVerifiedPinSample(out byte[] pinSample);
         try
         {
@@ -1258,7 +1784,8 @@ internal static class SelfTests
 
             foreach (FixedProcessOperation operation in Enum.GetValues<FixedProcessOperation>())
             {
-                if (operation == FixedProcessOperation.CollectPins)
+                if (operation is FixedProcessOperation.CollectPins or
+                    FixedProcessOperation.DeleteDriverPackage)
                 {
                     continue;
                 }
@@ -1313,6 +1840,8 @@ internal static class SelfTests
                 FixedProcessOperation.ChappyTests));
             Require(ProductionFixedProcessBindingCatalog.IsProductionSessionOperation(
                 FixedProcessOperation.CollectReadiness));
+            Require(ProductionFixedProcessBindingCatalog.IsProductionSessionOperation(
+                FixedProcessOperation.DeleteDriverPackage));
 
             IReadOnlyList<FixedBindingPath> smokePaths =
             [
@@ -1550,6 +2079,32 @@ internal static class SelfTests
             }
             Require(controller.Activate(expectedPin, pinSample, pinSample));
             Require(controller.IsActive);
+
+            PureBindingCatalog driverPackageCatalog = new(includeDriverPackageRollback: true);
+            PinBoundProcessBindingController driverPackageController = new(
+                driverPackageCatalog,
+                new PureIdentityReader());
+            ActivatePureController(
+                driverPackageController,
+                driverPackageCatalog,
+                expectedPin,
+                pinSample);
+            Require(driverPackageController.IsActive);
+
+            PureIdentityReader driverPackagePinMismatchIdentities = new()
+            {
+                DriftLogicalId = "system/pnputil.exe",
+            };
+            PinBoundProcessBindingController driverPackagePinMismatch = new(
+                driverPackageCatalog,
+                driverPackagePinMismatchIdentities);
+            ConfirmPureBootstrap(
+                driverPackagePinMismatch,
+                collect,
+                driverPackageCatalog.Resolve(collect.Operation, collect.Executable));
+            Require(!driverPackagePinMismatch.Activate(expectedPin, pinSample, pinSample));
+            Require(driverPackagePinMismatch.IsPoisoned);
+
             FixedProcessRequest readiness = FixedProcessCatalog.Create(
                 FixedProcessOperation.CollectReadiness);
             FixedProcessLocation readinessLocation = catalog.Resolve(
@@ -4233,7 +4788,8 @@ internal static class SelfTests
         public void Dispose() => _breakCancellation.Dispose();
     }
 
-    private sealed class PureBindingCatalog : IFixedProcessBindingCatalog
+    private sealed class PureBindingCatalog(bool includeDriverPackageRollback = false) :
+        IFixedProcessBindingCatalog
     {
         private static readonly FixedBindingPath OperatorOutputMembership = new(
             "output/proof-operator/membership",
@@ -4331,12 +4887,30 @@ internal static class SelfTests
             .. DotnetSessionPaths,
         ];
 
+        private static readonly IReadOnlyList<FixedBindingPath> DriverPackageSessionPaths =
+        [
+            new FixedBindingPath(
+                "system/pnputil.exe",
+                @"C:\Windows\System32\pnputil.exe",
+                FixedBindingPathKind.File),
+            .. OutputMembershipPaths,
+        ];
+
         public IReadOnlyList<FixedProcessOperation> SessionOperations =>
-            [
+            includeDriverPackageRollback
+                ?
+                [
+                    FixedProcessOperation.CollectReadiness,
+                    FixedProcessOperation.DeleteDriverPackage,
+                    FixedProcessOperation.ProtectedReceiptsSelftest,
+                    FixedProcessOperation.LiveAudioSelftest,
+                ]
+                :
+                [
                 FixedProcessOperation.CollectReadiness,
                 FixedProcessOperation.ProtectedReceiptsSelftest,
                 FixedProcessOperation.LiveAudioSelftest,
-            ];
+                ];
 
         public FixedProcessLocation Resolve(
             FixedProcessOperation operation,
@@ -4354,7 +4928,10 @@ internal static class SelfTests
                         ? DotnetSessionPaths
                         : operation == FixedProcessOperation.LiveAudioSelftest
                             ? LiveSessionPaths
-                            : throw new OperatorException(OperatorReason.ProcessRejected);
+                            : includeDriverPackageRollback &&
+                              operation == FixedProcessOperation.DeleteDriverPackage
+                                ? DriverPackageSessionPaths
+                                : throw new OperatorException(OperatorReason.ProcessRejected);
     }
 
     private sealed class PurePinBoundRunner(
@@ -4527,7 +5104,12 @@ internal static class SelfTests
                         FixedBindingPathKind.OutputDirectoryMembership or
                         FixedBindingPathKind.ExactDirectoryMembership) && revision == 0
                     ? bindingPath.ExpectedMembershipSha256 ?? throw new InvalidOperationException()
-                    : new string((char)('a' + revision), 64));
+                    : string.Equals(
+                            bindingPath.LogicalId,
+                            "system/pnputil.exe",
+                            StringComparison.Ordinal) && revision == 0
+                        ? Digest('5')
+                        : new string((char)('a' + revision), 64));
         }
 
         private void Remove(PureIdentityLease lease)
@@ -5334,6 +5916,90 @@ internal static class SelfTests
             CallCount++;
             onCall?.Invoke();
             return observation;
+        }
+    }
+
+    private sealed class FakeDriverPackageRollbackPort(
+        DriverPackageRollbackObservation observation,
+        Action? onCall = null) : IDriverPackageRollbackPort
+    {
+        internal int CallCount { get; private set; }
+
+        public ValueTask<DriverPackageRollbackObservation> DeleteOnceAndReadBackAsync(
+            ExactRollbackSelector selector,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(selector);
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(selector.ToString() == nameof(ExactRollbackSelector));
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            CallCount++;
+            onCall?.Invoke();
+            return ValueTask.FromResult(observation);
+        }
+    }
+
+    private sealed class FakeDriverPackageRollbackProcessSessionFactory(
+        IDriverPackageRollbackProcessSession session) :
+        IDriverPackageRollbackProcessSessionFactory
+    {
+        internal int OpenCount { get; private set; }
+
+        internal string? ExpectedPinSetSha256 { get; private set; }
+
+        public ValueTask<IDriverPackageRollbackProcessSession?> OpenAsync(
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            OpenCount++;
+            ExpectedPinSetSha256 = expectedPinSetSha256;
+            return ValueTask.FromResult<IDriverPackageRollbackProcessSession?>(session);
+        }
+    }
+
+    private sealed class FakeDriverPackageRollbackProcessSession(
+        IEnumerable<ProcessExecutionResult> results) :
+        IDriverPackageRollbackProcessSession
+    {
+        private readonly Queue<ProcessExecutionResult> _results = new(results);
+
+        internal List<FixedProcessRequest> Requests { get; } = [];
+
+        public ValueTask<ProcessExecutionResult> RunAsync(
+            FixedProcessRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Requests.Add(request);
+            return ValueTask.FromResult(_results.Dequeue());
+        }
+
+        public void Dispose()
+        {
+            while (_results.TryDequeue(out ProcessExecutionResult? result))
+            {
+                result.Dispose();
+            }
+        }
+    }
+
+    private sealed class FakeInstalledDriverPackageReader(
+        IEnumerable<DriverPackageReadbackState> states) : IInstalledDriverPackageReader
+    {
+        private readonly Queue<DriverPackageReadbackState> _states = new(states);
+
+        internal int CallCount { get; private set; }
+
+        public InstalledDriverPackageReadback ReadExact(
+            string publishedInf,
+            string expectedInstalledInfSha256)
+        {
+            Require(ContractPatterns.IsPublishedInf(publishedInf));
+            Require(ContractPatterns.IsSha256(expectedInstalledInfSha256));
+            CallCount++;
+            return new InstalledDriverPackageReadback(_states.Dequeue());
         }
     }
 

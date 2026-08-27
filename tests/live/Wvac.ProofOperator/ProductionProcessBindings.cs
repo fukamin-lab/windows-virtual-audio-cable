@@ -501,7 +501,13 @@ internal sealed class PinBoundProcessBindingController :
                             !string.Equals(
                                 ComputeReadinessToolPin(current),
                                 first.ToolPins["readiness"],
-                                StringComparison.Ordinal))
+                                StringComparison.Ordinal) ||
+                            (_catalog.SessionOperations.Contains(
+                                    FixedProcessOperation.DeleteDriverPackage) &&
+                             !string.Equals(
+                                 ComputePnpUtilToolPin(current),
+                                 first.ToolPins["pnputil"],
+                                 StringComparison.Ordinal)))
                         {
                             Poison();
                             return false;
@@ -653,6 +659,21 @@ internal sealed class PinBoundProcessBindingController :
         {
             CryptographicOperations.ZeroMemory(canonical);
         }
+    }
+
+    internal static string ComputePnpUtilToolPin(
+        IReadOnlyDictionary<string, FixedFileIdentity> identities)
+    {
+        if (!identities.TryGetValue(
+                "system/pnputil.exe",
+                out FixedFileIdentity? identity) ||
+            identity.Kind != FixedBindingPathKind.File ||
+            !ContractPatterns.IsSha256(identity.Sha256))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+
+        return identity.Sha256;
     }
 
     internal static string ComputeReadinessToolPin(
@@ -2224,6 +2245,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
     private static readonly FixedProcessOperation[] SessionOperationValues =
     [
         FixedProcessOperation.CollectReadiness,
+        FixedProcessOperation.DeleteDriverPackage,
         FixedProcessOperation.ProtectedReceiptsRootAbsent,
         FixedProcessOperation.ProtectedReceiptsSelftest,
         FixedProcessOperation.LiveAudioSnapshotDigest,
@@ -2249,6 +2271,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
     private readonly string _systemDirectory;
     private readonly string _systemRoot;
     private readonly string _cmd;
+    private readonly string _pnputil;
     private readonly string _userProfile;
     private readonly string _appData;
     private readonly string _localAppData;
@@ -2280,6 +2303,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         _systemRoot = ExactFullPath(Directory.GetParent(_systemDirectory)?.FullName ??
             throw new OperatorException(OperatorReason.ProcessRejected));
         _cmd = Combine(_systemDirectory, "cmd.exe");
+        _pnputil = Combine(_systemDirectory, "pnputil.exe");
         _userProfile = ExactFullPath(Environment.GetFolderPath(
             Environment.SpecialFolder.UserProfile));
         _appData = ExactFullPath(Environment.GetFolderPath(
@@ -2380,6 +2404,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
                 _receiptsOutput,
                 "Wvac.ProtectedReceipts.exe"),
             FixedExecutable.LiveAudio => Combine(_liveOutput, "Wvac.LiveAudio.exe"),
+            FixedExecutable.PnpUtil => _pnputil,
             _ => throw new OperatorException(OperatorReason.ProcessRejected),
         };
         string workingDirectory = operation == FixedProcessOperation.ChappyObserverPreflight
@@ -2476,6 +2501,9 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             "output/proof-operator",
             _operatorOutput,
             OperatorOutputNames);
+        IReadOnlyList<FixedBindingPath> pnputilClosure = CreatePnpUtilExecutableClosure(
+            _systemDirectory,
+            _pnputil);
         FixedBindingPath[] outputMemberships =
         [
             receiptClosure.Single(static path =>
@@ -2542,6 +2570,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         }
         result.Add(FixedProcessOperation.CollectReadiness, Unique([
             .. readinessClosure, .. outputMemberships, .. loaderSearchClosure]));
+        result.Add(FixedProcessOperation.DeleteDriverPackage, Unique([
+            .. pnputilClosure, .. outputMemberships]));
         result.Add(FixedProcessOperation.ProtectedReceiptsRootAbsent, Unique([
             .. receiptClosure.Where(static path =>
                 path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
@@ -2771,6 +2801,23 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         ];
     }
 
+    internal static IReadOnlyList<FixedBindingPath> CreatePnpUtilExecutableClosure(
+        string systemDirectory,
+        string executable)
+    {
+        string exactRoot = ExactFullPath(systemDirectory);
+        string exactExecutable = ExactFullPath(executable);
+        if (!string.Equals(
+                ExactFullPath(Path.GetDirectoryName(exactExecutable) ?? string.Empty),
+                exactRoot,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+
+        return [PathFile("system/pnputil.exe", exactExecutable)];
+    }
+
     private static IReadOnlyList<FixedBindingPath> TreeClosure(
         string logicalPrefix,
         string root,
@@ -2941,6 +2988,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
     {
         FixedProcessOperation.CollectPins or FixedProcessOperation.CollectReadiness =>
             FixedExecutable.WindowsPowerShell,
+        FixedProcessOperation.DeleteDriverPackage => FixedExecutable.PnpUtil,
         FixedProcessOperation.ChappyObserverPreflight => FixedExecutable.Node,
         FixedProcessOperation.ProtectedReceiptsRootAbsent or
         FixedProcessOperation.ProtectedReceiptsSelftest => FixedExecutable.ProtectedReceipts,
