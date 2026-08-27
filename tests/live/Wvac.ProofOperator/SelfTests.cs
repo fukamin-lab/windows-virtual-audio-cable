@@ -21,6 +21,8 @@ internal static class SelfTests
                 productionProcessSafetyReader);
             ProductionReceiptStoreStepExecutorTests();
             ProductionJournalAbortDriverIntegrationTests();
+            ProductionRootDeviceRollbackDriverIntegrationTests();
+            WindowsRootDeviceRollbackPortPureTests();
             ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests();
             ProductionSignedAssetsRollbackDriverIntegrationTests();
             StrictCliTests();
@@ -41,6 +43,375 @@ internal static class SelfTests
         }
     }
 
+    private static void ProductionRootDeviceRollbackDriverIntegrationTests()
+    {
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeRootDeviceRollbackPort port = new(RootDeviceReconciledObservation());
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            AdvanceToRootDeviceRollback(scope, driver);
+            RecoverySnapshot beforeRollback = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult rolledBack = driver.AdvanceAsync(
+                scope.Facade,
+                beforeRollback,
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(rolledBack.Succeeded);
+            Require(rolledBack.Reason == OperatorReason.Ok);
+            Require(rolledBack.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(port.CallCount == 1);
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!after.ActiveMutationIds.Contains(
+                "create-root-device",
+                StringComparer.Ordinal));
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RollbackDriverPackage);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeRootDeviceNativeApi absentNative = new(
+                [new RootDeviceNativeReadback(RootDeviceReadbackState.Absent, 433)],
+                new RootDeviceNativeRemoval(
+                    RootDeviceRollbackInvocation.OutcomeUnknown,
+                    Win32ErrorCode: null,
+                    RebootRequired: false));
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new WindowsRootDeviceRollbackPort(absentNative)));
+            AdvanceToRootDeviceRollback(scope, driver);
+
+            WorkflowStepResult rolledBack = driver.AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(rolledBack.Succeeded);
+            Require(absentNative.ReadCount == 1);
+            Require(absentNative.RemoveCount == 0);
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!after.ActiveMutationIds.Contains(
+                "create-root-device",
+                StringComparer.Ordinal));
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RollbackDriverPackage);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeRootDeviceRollbackPort port = new(RootDeviceReconciledObservation());
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            AdvanceToRootDeviceRollback(scope, driver);
+            int recordCountBefore = scope.RecordCount;
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename;
+
+            WorkflowStepResult stopped = driver.AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!stopped.Succeeded);
+            Require(stopped.Reason == OperatorReason.EvidenceGateFailed);
+            Require(stopped.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(port.CallCount == 0);
+            RecoverySnapshot pending = scope.Facade.Verify();
+            Require(pending.PendingRollbackAttempts.SequenceEqual(
+                ["remove-root-device"],
+                StringComparer.Ordinal));
+            Require(scope.RecordCount == recordCountBefore + 1);
+            Require(ProductionProofWorkflowDispatch.Select(pending).Action ==
+                ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeRootDeviceRollbackPort port = new(RootDeviceReconciledObservation());
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            AdvanceToRootDeviceRollback(scope, driver);
+            RecoverySnapshot beforeRollback = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+
+            WorkflowStepResult stopped = driver.AdvanceAsync(
+                scope.Facade,
+                beforeRollback,
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!stopped.Succeeded);
+            Require(stopped.Reason == OperatorReason.StateUnavailable);
+            Require(stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.CallCount == 0);
+            Require(scope.RecordCount == recordCountBefore);
+            Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
+                ProductionProofWorkflowAction.RollbackRootDevice);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeRootDeviceRollbackPort port = new(
+                RootDeviceReconciledObservation(),
+                () => scope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            AdvanceToRootDeviceRollback(scope, driver);
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult interrupted = driver.AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!interrupted.Succeeded);
+            Require(interrupted.Reason == OperatorReason.StateUnavailable);
+            Require(interrupted.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(port.CallCount == 1);
+            RecoverySnapshot pending = scope.Facade.Verify();
+            Require(pending.PendingRollbackAttempts.SequenceEqual(
+                ["remove-root-device"],
+                StringComparer.Ordinal));
+            Require(scope.RecordCount == recordCountBefore + 1);
+
+            FakeRootDeviceRollbackPort freshPort = new(RootDeviceReconciledObservation());
+            ProductionProofWorkflowDriver freshDriver = new(
+                new ProductionReceiptStoreStepExecutor(freshPort));
+            WorkflowStepResult reconciled = freshDriver.AdvanceAsync(
+                scope.Facade,
+                pending,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!reconciled.Succeeded);
+            Require(reconciled.Reason == OperatorReason.EvidenceGateFailed);
+            Require(reconciled.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(freshPort.CallCount == 0);
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(after.ActiveMutationIds.Contains(
+                "create-root-device",
+                StringComparer.Ordinal));
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RollbackDriverPackage);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            FakeRootDeviceRollbackPort port = new(
+                RootDeviceReconciledObservation(),
+                () => scope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            AdvanceToRootDeviceRollback(scope, driver);
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(result.Succeeded);
+            Require(result.Reason == OperatorReason.Ok);
+            Require(result.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(port.CallCount == 1);
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!after.ActiveMutationIds.Contains(
+                "create-root-device",
+                StringComparer.Ordinal));
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(scope.RecordCount == recordCountBefore + 2);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                   Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            RootDeviceRollbackObservation unresolvedCommit = new(
+                RootDeviceRollbackInvocation.Failed,
+                Win32ErrorCode: 5,
+                RebootRequired: false,
+                RootDeviceReadbackState.Exact,
+                ReadbackSha256: new string('e', 64));
+            FakeRootDeviceRollbackPort port = new(
+                unresolvedCommit,
+                () => scope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            AdvanceToRootDeviceRollback(scope, driver);
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            Require(result.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(port.CallCount == 1);
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(after.ActiveMutationIds.Contains(
+                "create-root-device",
+                StringComparer.Ordinal));
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RollbackDriverPackage);
+        }
+
+        RootDeviceRollbackObservation[] unresolved =
+        [
+            new(
+                RootDeviceRollbackInvocation.Succeeded,
+                Win32ErrorCode: 0,
+                RebootRequired: true,
+                RootDeviceReadbackState.Absent,
+                ReadbackSha256: new string('b', 64)),
+            new(
+                RootDeviceRollbackInvocation.Failed,
+                Win32ErrorCode: 5,
+                RebootRequired: false,
+                RootDeviceReadbackState.Exact,
+                ReadbackSha256: new string('c', 64)),
+            new(
+                RootDeviceRollbackInvocation.OutcomeUnknown,
+                Win32ErrorCode: null,
+                RebootRequired: false,
+                RootDeviceReadbackState.Unknown,
+                ReadbackSha256: new string('d', 64)),
+        ];
+        foreach (RootDeviceRollbackObservation observation in unresolved)
+        {
+            using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+                Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                    Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial);
+            FakeRootDeviceRollbackPort port = new(observation);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            AdvanceToRootDeviceRollback(scope, driver);
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            Require(result.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(port.CallCount == 1);
+            RecoverySnapshot after = scope.Facade.Verify();
+            RecoveryMutationSnapshot root = after.Mutations.Single(mutation =>
+                mutation.ForwardId == "create-root-device");
+            Require(root.Active);
+            Require(root.RollbackAttempted);
+            Require(!root.RollbackAttemptPending);
+            Require(after.PendingRollbackAttempts.Count == 0);
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RollbackDriverPackage);
+        }
+    }
+
+    private static void WindowsRootDeviceRollbackPortPureTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial);
+        ExactRollbackSelector selector = scope.Facade.ReadExactRollbackSelector(
+            "create-root-device");
+
+        FakeRootDeviceNativeApi native = new(
+            [
+                new RootDeviceNativeReadback(RootDeviceReadbackState.Exact, null),
+                new RootDeviceNativeReadback(RootDeviceReadbackState.Absent, null),
+            ],
+            new RootDeviceNativeRemoval(
+                RootDeviceRollbackInvocation.Succeeded,
+                Win32ErrorCode: 0,
+                RebootRequired: false));
+        WindowsRootDeviceRollbackPort port = new(native);
+        RootDeviceRollbackObservation result = port.RemoveOnceAndReadBack(selector);
+        Require(result.Invocation == RootDeviceRollbackInvocation.Succeeded);
+        Require(result.ReadbackState == RootDeviceReadbackState.Absent);
+        Require(!result.RebootRequired);
+        Require(result.Win32ErrorCode == 0);
+        Require(ContractPatterns.IsSha256(result.ReadbackSha256));
+        Require(result.ToString() == nameof(RootDeviceRollbackObservation));
+        Require(native.ReadCount == 2);
+        Require(native.RemoveCount == 1);
+        Require(native.SelectorMatched);
+
+        FakeRootDeviceNativeApi absentNative = new(
+            [new RootDeviceNativeReadback(RootDeviceReadbackState.Absent, 433)],
+            new RootDeviceNativeRemoval(
+                RootDeviceRollbackInvocation.OutcomeUnknown,
+                Win32ErrorCode: null,
+                RebootRequired: false));
+        result = new WindowsRootDeviceRollbackPort(absentNative)
+            .RemoveOnceAndReadBack(selector);
+        Require(result.Invocation == RootDeviceRollbackInvocation.NotNeeded);
+        Require(result.ReadbackState == RootDeviceReadbackState.Absent);
+        Require(result.Win32ErrorCode is null);
+        Require(absentNative.ReadCount == 1);
+        Require(absentNative.RemoveCount == 0);
+
+        FakeRootDeviceNativeApi mismatchNative = new(
+            [new RootDeviceNativeReadback(RootDeviceReadbackState.SelectorMismatch, null)],
+            new RootDeviceNativeRemoval(
+                RootDeviceRollbackInvocation.OutcomeUnknown,
+                Win32ErrorCode: null,
+                RebootRequired: false));
+        result = new WindowsRootDeviceRollbackPort(mismatchNative)
+            .RemoveOnceAndReadBack(selector);
+        Require(result.Invocation == RootDeviceRollbackInvocation.OutcomeUnknown);
+        Require(result.ReadbackState == RootDeviceReadbackState.SelectorMismatch);
+        Require(mismatchNative.ReadCount == 1);
+        Require(mismatchNative.RemoveCount == 0);
+    }
+
+    private static RootDeviceRollbackObservation RootDeviceReconciledObservation() => new(
+        RootDeviceRollbackInvocation.Succeeded,
+        Win32ErrorCode: 0,
+        RebootRequired: false,
+        RootDeviceReadbackState.Absent,
+        ReadbackSha256: new string('a', 64));
+
+    private static void AdvanceToRootDeviceRollback(
+        Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope,
+        ProductionProofWorkflowDriver driver)
+    {
+        RecoverySnapshot beforeAbort = scope.Facade.Verify();
+        Require(ProductionProofWorkflowDispatch.Select(beforeAbort).Action ==
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort);
+        WorkflowStepResult aborted = driver.AdvanceAsync(
+            scope.Facade,
+            beforeAbort,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!aborted.Succeeded);
+        Require(aborted.Reason == OperatorReason.EvidenceGateFailed);
+        Require(aborted.Stop == ProductionProofAdvanceStop.FirstFailure);
+        Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
+            ProductionProofWorkflowAction.RollbackRootDevice);
+    }
+
     private static void ProductionWiringGuardTests(
         IProofWorkflowDriver productionWorkflowDriver,
         IEphemeralProcessSafetyReader productionProcessSafetyReader)
@@ -49,6 +420,8 @@ internal static class SelfTests
             typeof(ProductionProofWorkflowDriver));
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactExecutor<ProductionReceiptStoreStepExecutor>());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactWindowsRootDeviceRollbackPort());
         Require(productionProcessSafetyReader.GetType() ==
             typeof(ProductionEphemeralProcessSafetyState));
 
@@ -76,6 +449,31 @@ internal static class SelfTests
                 new ProductionProofWorkflowDriver(
                     new ProductionReceiptStoreStepExecutor()),
                 new UnavailableEphemeralProcessSafetyReader()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new FakeRootDeviceRollbackPort(new RootDeviceRollbackObservation(
+                            RootDeviceRollbackInvocation.OutcomeUnknown,
+                            Win32ErrorCode: null,
+                            RebootRequired: false,
+                            RootDeviceReadbackState.Unknown,
+                            ReadbackSha256: new string('a', 64))))),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        FakeRootDeviceNativeApi fakeNative = new(
+            [new RootDeviceNativeReadback(RootDeviceReadbackState.Absent, 433)],
+            new RootDeviceNativeRemoval(
+                RootDeviceRollbackInvocation.NotNeeded,
+                Win32ErrorCode: null,
+                RebootRequired: false));
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new WindowsRootDeviceRollbackPort(fakeNative))),
+                new ProductionEphemeralProcessSafetyState()),
             OperatorReason.ProcessRejected);
     }
 
@@ -198,10 +596,6 @@ internal static class SelfTests
                     .InterruptedInstallWindow,
                 ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort,
                 ProductionProofWorkflowAction.RollbackCertificate),
-            (
-                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial,
-                ProductionProofWorkflowAction.RecordInterruptedTrialAbort,
-                ProductionProofWorkflowAction.RollbackRootDevice),
         ];
 
         foreach (var testCase in cases)
@@ -275,18 +669,6 @@ internal static class SelfTests
             Require(after.Phase == nameof(ProductionProofWorkflowPhase.Rollback));
             Require(scope.RecordCount > recordCountBefore);
             Require(ProductionProofWorkflowDispatch.Select(after).Action ==
-                ProductionProofWorkflowAction.RollbackRootDevice);
-
-            int recordCountAfterRecovery = scope.RecordCount;
-            WorkflowStepResult repeated = driver.AdvanceAsync(
-                scope.Facade,
-                after,
-                CancellationToken.None).GetAwaiter().GetResult();
-            Require(!repeated.Succeeded);
-            Require(repeated.Reason == OperatorReason.MutationNotImplemented);
-            Require(repeated.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
-            Require(scope.RecordCount == recordCountAfterRecovery);
-            Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
                 ProductionProofWorkflowAction.RollbackRootDevice);
         }
     }
@@ -4936,6 +5318,67 @@ internal static class SelfTests
         : IEphemeralProcessSafetyReader
     {
         public EphemeralProcessSafetyState Read() => state;
+    }
+
+    private sealed class FakeRootDeviceRollbackPort(
+        RootDeviceRollbackObservation observation,
+        Action? onCall = null) : IRootDeviceRollbackPort
+    {
+        internal int CallCount { get; private set; }
+
+        public RootDeviceRollbackObservation RemoveOnceAndReadBack(
+            ExactRollbackSelector selector)
+        {
+            ArgumentNullException.ThrowIfNull(selector);
+            Require(selector.ToString() == nameof(ExactRollbackSelector));
+            CallCount++;
+            onCall?.Invoke();
+            return observation;
+        }
+    }
+
+    private sealed class FakeRootDeviceNativeApi(
+        IEnumerable<RootDeviceNativeReadback> readbacks,
+        RootDeviceNativeRemoval removal) : IRootDeviceNativeApi
+    {
+        private readonly Queue<RootDeviceNativeReadback> _readbacks = new(readbacks);
+
+        internal int ReadCount { get; private set; }
+
+        internal int RemoveCount { get; private set; }
+
+        internal bool SelectorMatched { get; private set; } = true;
+
+        public RootDeviceNativeReadback ReadExact(
+            string deviceInstanceId,
+            string hardwareId)
+        {
+            ReadCount++;
+            MatchSelector(deviceInstanceId, hardwareId);
+            return _readbacks.Dequeue();
+        }
+
+        public RootDeviceNativeRemoval RemoveExact(
+            string deviceInstanceId,
+            string hardwareId)
+        {
+            RemoveCount++;
+            MatchSelector(deviceInstanceId, hardwareId);
+            return removal;
+        }
+
+        private void MatchSelector(string deviceInstanceId, string hardwareId)
+        {
+            SelectorMatched &= string.Equals(
+                deviceInstanceId,
+                "ROOT\\FUKAMINVIRTUALAUDIOCABLE\\WVAC_" +
+                    Guid.Parse(TestRunId).ToString("N").ToUpperInvariant(),
+                StringComparison.Ordinal) &&
+                string.Equals(
+                    hardwareId,
+                    "Root\\FukaminVirtualAudioCable",
+                    StringComparison.Ordinal);
+        }
     }
 
     private sealed class TempReceiptScope : IDisposable

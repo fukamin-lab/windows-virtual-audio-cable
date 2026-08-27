@@ -52,6 +52,7 @@ internal static class SelfTests
             TestPendingRollbackAttemptCrashReconciliation();
             TestPrivacySafeFinalEvidenceAndSealedCleanupCrashRecovery();
             TestRollbackFailuresDoNotBlockIndependentRestoration();
+            TestUnresolvedRootDeviceRollbackResult();
             TestRollbackUnavailableDoesNotBlockSecurityRestoration();
             TestFailedTrialCannotRetry();
             return true;
@@ -3778,6 +3779,53 @@ internal static class SelfTests
                     "device-retry-removed")),
             Reason.TransitionRejected);
         Require(!state.ForwardAllowed && state.RestorationRequired);
+        ExpectReason(
+            () => state.Apply("final-restoration", FinalRestorationPayload(state.Manifest)),
+            Reason.TransitionRejected);
+    }
+
+    private static void TestUnresolvedRootDeviceRollbackResult()
+    {
+        JournalState state = NewState();
+        AdvanceToTrials(state);
+        state.Apply("abort", AbortPayload("external-failure"));
+        JsonElement selector = state.ReadExactActiveRollbackSelector(
+            "create-root-device");
+        state.Apply(
+            "rollback-attempt",
+            RollbackAttemptPayload(
+                "create-root-device",
+                "remove-root-device",
+                "root-device-unresolved-attempt",
+                selectorOverride: selector));
+        state.Apply(
+            "rollback-result",
+            StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                ["forwardId"] = "create-root-device",
+                ["inverseId"] = "remove-root-device",
+                ["selectorSha256"] = CanonicalObjectHash(selector),
+                ["actionExitCode"] = 0,
+                ["rebootRequired"] = true,
+                ["readbackSha256"] = Hash("root-device-unresolved-readback"),
+                ["outcome"] = "unresolved",
+            }));
+
+        Require(state.FailureRecorded);
+        Require(state.ActiveMutationIds.Contains(
+            "create-root-device",
+            StringComparer.Ordinal));
+        Require(state.PendingRollbackAttempts.Count == 0);
+        Require(state.PendingRollbackInverseOrder[0] == "delete-driver-package");
+        ExpectReason(
+            () => state.Apply(
+                "rollback-attempt",
+                RollbackAttemptPayload(
+                    "create-root-device",
+                    "remove-root-device",
+                    "root-device-unresolved-retry",
+                    selectorOverride: selector)),
+            Reason.TransitionRejected);
         ExpectReason(
             () => state.Apply("final-restoration", FinalRestorationPayload(state.Manifest)),
             Reason.TransitionRejected);

@@ -309,11 +309,7 @@ No single observer may cover a whole five-minute or thirty-minute stage. In part
 
 Rollback runs after success or failure. It never broadens selectors. Target-asset cleanup and security restoration are independent obligations: failure, a reboot requirement, residue or selector ambiguity in device/package/certificate cleanup must not prevent best-effort execution of every captured TESTSIGNING, Secure Boot and BitLocker inverse. The historical pre-prerequisite Protection Off state is never an inverse; the established Protection On baseline is authoritative, and all stop and final paths preserve or restore On.
 
-1. Remove only the privately captured exact device instance:
-
-   ```powershell
-   & $pnputil /remove-device <exact-created-device-instance-id>
-   ```
+1. Let the production Operator remove only the privately captured exact device instance. The Operator must obtain the authenticated `WVAC_PROTECTED_ROLLBACK_SELECTOR_V2` owner in-process, durably append `rollback-attempt`, re-open the exact instance and revalidate `Root\FukaminVirtualAudioCable`, then call the typed SetupAPI/NewDev `DiUninstallDevice` port at most once. The raw instance ID must not enter shell text, argv, environment, public output or exception text. Close the `HDEVINFO` handle and perform a fresh SetupAPI exact-instance read-back after the call. Only fresh absence with no reboot requirement is `reconciled`; `NeedReboot`, a native failure, selector mismatch, residue or unknown read-back is `unresolved`, keeps the root-device mutation active, and cannot become final restoration PASS. If only the attempt became durable, a fresh process records `attempt-outcome-ambiguous` and must not call the port again.
 
 2. After that device is absent, delete only the privately captured published INF, without `/uninstall`, `/force` or `/reboot`:
 

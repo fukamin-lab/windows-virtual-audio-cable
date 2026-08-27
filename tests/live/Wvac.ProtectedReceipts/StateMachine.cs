@@ -3127,13 +3127,15 @@ internal sealed class JournalState
             ((inverse == "restore-testsigning" && exitCode == 0) ||
              (inverse == "enable-secure-boot" && exitCode is null));
         bool failed = outcome == "failed" && !rebootRequired && exitCode is > 0 and not 3010;
-        if (!reconciled && !reboot && !failed)
+        bool unresolvedRootDevice = outcome == "unresolved" &&
+            inverse == "remove-root-device";
+        if (!reconciled && !reboot && !failed && !unresolvedRootDevice)
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
         _pendingRollbackInverses.RemoveAt(0);
-        if (failed)
+        if (failed || unresolvedRootDevice)
         {
             FailureRecorded = true;
             _rollbackEvidenceFailed = true;

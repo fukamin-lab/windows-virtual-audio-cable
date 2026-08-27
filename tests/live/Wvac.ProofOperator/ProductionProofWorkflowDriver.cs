@@ -205,15 +205,69 @@ internal sealed class UnavailableProductionProofStepExecutor : IProductionProofS
     }
 }
 
+internal enum RootDeviceRollbackInvocation
+{
+    NotNeeded,
+    Succeeded,
+    Failed,
+    OutcomeUnknown,
+}
+
+internal enum RootDeviceReadbackState
+{
+    Absent,
+    Exact,
+    SelectorMismatch,
+    Unknown,
+}
+
+internal sealed record RootDeviceRollbackObservation(
+    RootDeviceRollbackInvocation Invocation,
+    int? Win32ErrorCode,
+    bool RebootRequired,
+    RootDeviceReadbackState ReadbackState,
+    string ReadbackSha256)
+{
+    public override string ToString() => nameof(RootDeviceRollbackObservation);
+}
+
+internal interface IRootDeviceRollbackPort
+{
+    RootDeviceRollbackObservation RemoveOnceAndReadBack(
+        ExactRollbackSelector selector);
+}
+
 internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepExecutor
 {
     private const string JournalAbortEvidenceDomain = "WVAC_PRODUCTION_JOURNAL_ABORT_V1";
     private const string OrdinaryRollbackAmbiguityEvidenceDomain =
         "WVAC_PRODUCTION_ORDINARY_ROLLBACK_AMBIGUITY_V1";
+    private const string RootDeviceRollbackEvidenceDomain =
+        "WVAC_PRODUCTION_ROOT_DEVICE_ROLLBACK_V1";
     private const string SignedAssetsRollbackEvidenceDomain =
         "WVAC_PRODUCTION_SIGNED_ASSETS_ROLLBACK_V1";
+    private const string RootDeviceForwardId = "create-root-device";
+    private const string RootDeviceInverseId = "remove-root-device";
     private const string SignedAssetsForwardId = "create-signed-assets";
     private const string SignedAssetsInverseId = "remove-signed-assets";
+    private readonly IRootDeviceRollbackPort _rootDeviceRollbackPort;
+
+    internal ProductionReceiptStoreStepExecutor()
+        : this(new WindowsRootDeviceRollbackPort())
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IRootDeviceRollbackPort rootDeviceRollbackPort)
+    {
+        _rootDeviceRollbackPort = rootDeviceRollbackPort ??
+            throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
+    }
+
+    internal bool UsesExactWindowsRootDeviceRollbackPort() =>
+        _rootDeviceRollbackPort.GetType() == typeof(WindowsRootDeviceRollbackPort) &&
+        ((WindowsRootDeviceRollbackPort)_rootDeviceRollbackPort)
+            .UsesExactWindowsNativeApi();
 
     public ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
         ReceiptOperatorFacade receiptAuthority,
@@ -228,6 +282,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
                 ExecuteJournalAbort(receiptAuthority, action),
+            ProductionProofWorkflowAction.RollbackRootDevice =>
+                ExecuteRootDeviceRollback(receiptAuthority),
             ProductionProofWorkflowAction.RollbackSignedAssets =>
                 ExecuteSignedAssetsRollback(receiptAuthority),
             ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback or
@@ -259,6 +315,130 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         // The fresh protected replay, not this return value, authorizes rollback.
         return ProductionProofExecutionOutcome.FirstFailure(
             OperatorReason.EvidenceGateFailed);
+    }
+
+    private ProductionProofExecutionOutcome ExecuteRootDeviceRollback(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        ExactRollbackSelector selector;
+        string selectorSha256;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RollbackRootDevice)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+
+            selector = receiptAuthority.ReadExactRollbackSelector(RootDeviceForwardId);
+            selectorSha256 = CanonicalSha256(selector.CloneJsonElement());
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-attempt",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = RootDeviceForwardId,
+                    ["inverseId"] = RootDeviceInverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["evidenceSha256"] = EvidenceSha256(
+                        RootDeviceRollbackEvidenceDomain,
+                        "rollback-attempt",
+                        selectorSha256),
+                }));
+        }
+        catch (ReceiptException)
+        {
+            // Even a commit-before-throw attempt is never followed by an OS
+            // mutation in this process. A fresh process closes the ambiguity.
+            return RootDeviceRollbackAttemptPending(receiptAuthority, selectorSha256)
+                ? ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed)
+                : ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+        }
+
+        RootDeviceRollbackObservation observation;
+        try
+        {
+            observation = _rootDeviceRollbackPort.RemoveOnceAndReadBack(selector);
+        }
+        catch
+        {
+            // The durable attempt prohibits a second removal. Preserve a
+            // privacy-safe unknown outcome and let the journal remain fail-closed.
+            observation = new RootDeviceRollbackObservation(
+                RootDeviceRollbackInvocation.OutcomeUnknown,
+                Win32ErrorCode: null,
+                RebootRequired: false,
+                RootDeviceReadbackState.Unknown,
+                EvidenceSha256(
+                    RootDeviceRollbackEvidenceDomain,
+                    "port-outcome-unknown"));
+        }
+
+        if (!ContractPatterns.IsSha256(observation.ReadbackSha256) ||
+            observation.Win32ErrorCode is < 0 or > 65_535)
+        {
+            // The attempt is already durable and may not be retried. Do not
+            // append an invented or malformed native outcome.
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        bool reconciled = !observation.RebootRequired &&
+            observation.ReadbackState == RootDeviceReadbackState.Absent &&
+            (observation.Invocation is
+                RootDeviceRollbackInvocation.NotNeeded or
+                RootDeviceRollbackInvocation.Succeeded) &&
+            observation.Win32ErrorCode is null or 0;
+        string outcome = reconciled ? "reconciled" : "unresolved";
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-result",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = RootDeviceForwardId,
+                    ["inverseId"] = RootDeviceInverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["actionExitCode"] = observation.Win32ErrorCode,
+                    ["rebootRequired"] = observation.RebootRequired,
+                    ["readbackSha256"] = observation.ReadbackSha256,
+                    ["outcome"] = outcome,
+                }));
+        }
+        catch (ReceiptException)
+        {
+            RootDeviceRollbackCommitState committed = ReadRootDeviceRollbackCommitState(
+                receiptAuthority,
+                selectorSha256);
+            return committed switch
+            {
+                RootDeviceRollbackCommitState.Reconciled =>
+                    ProductionProofExecutionOutcome.StepCompleted(),
+                RootDeviceRollbackCommitState.Unresolved =>
+                    ProductionProofExecutionOutcome.FirstFailure(
+                        OperatorReason.EvidenceGateFailed),
+                _ => ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.StateUnavailable),
+            };
+        }
+
+        return reconciled
+            ? ProductionProofExecutionOutcome.StepCompleted()
+            : ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
     }
 
     private static ProductionProofExecutionOutcome ExecuteSignedAssetsRollback(
@@ -547,6 +727,87 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         {
             return false;
         }
+    }
+
+    private static bool RootDeviceRollbackAttemptPending(
+        ReceiptOperatorFacade receiptAuthority,
+        string selectorSha256)
+    {
+        try
+        {
+            RecoverySnapshot snapshot = receiptAuthority.Verify();
+            RecoveryMutationSnapshot mutation = snapshot.Mutations.Single(item =>
+                string.Equals(
+                    item.ForwardId,
+                    RootDeviceForwardId,
+                    StringComparison.Ordinal));
+            return mutation.Active &&
+                mutation.RollbackAttempted &&
+                mutation.RollbackAttemptPending &&
+                string.Equals(
+                    mutation.SelectorSha256,
+                    selectorSha256,
+                    StringComparison.Ordinal) &&
+                snapshot.PendingRollbackAttempts.Count != 0 &&
+                string.Equals(
+                    snapshot.PendingRollbackAttempts[0],
+                    RootDeviceInverseId,
+                    StringComparison.Ordinal) &&
+                ProductionProofWorkflowDispatch.Select(snapshot).Action ==
+                    ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback;
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static RootDeviceRollbackCommitState ReadRootDeviceRollbackCommitState(
+        ReceiptOperatorFacade receiptAuthority,
+        string selectorSha256)
+    {
+        try
+        {
+            RecoverySnapshot snapshot = receiptAuthority.Verify();
+            RecoveryMutationSnapshot mutation = snapshot.Mutations.Single(item =>
+                string.Equals(
+                    item.ForwardId,
+                    RootDeviceForwardId,
+                    StringComparison.Ordinal));
+            if (!mutation.RollbackAttempted ||
+                mutation.RollbackAttemptPending ||
+                !string.Equals(
+                    mutation.SelectorSha256,
+                    selectorSha256,
+                    StringComparison.Ordinal) ||
+                snapshot.PendingRollbackAttempts.Count != 0)
+            {
+                return RootDeviceRollbackCommitState.NotCommitted;
+            }
+
+            return mutation.Active
+                ? RootDeviceRollbackCommitState.Unresolved
+                : RootDeviceRollbackCommitState.Reconciled;
+        }
+        catch (ReceiptException)
+        {
+            return RootDeviceRollbackCommitState.NotCommitted;
+        }
+        catch (InvalidOperationException)
+        {
+            return RootDeviceRollbackCommitState.NotCommitted;
+        }
+    }
+
+    private enum RootDeviceRollbackCommitState
+    {
+        NotCommitted,
+        Reconciled,
+        Unresolved,
     }
 
     private static System.Text.Json.JsonElement CreateAbortPayload(
@@ -2416,6 +2677,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactExecutor<TExecutor>()
         where TExecutor : IProductionProofStepExecutor =>
         _executor.GetType() == typeof(TExecutor);
+
+    internal bool UsesExactWindowsRootDeviceRollbackPort() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactWindowsRootDeviceRollbackPort();
 
     public async ValueTask<WorkflowStepResult> AdvanceAsync(
         ReceiptOperatorFacade receiptAuthority,

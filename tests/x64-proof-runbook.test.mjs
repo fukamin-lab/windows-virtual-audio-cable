@@ -130,6 +130,10 @@ test("runbook fixes stdin-only endpoint attestation and its private receipt boun
   assert.match(runbook, /even if that individual process reported `attested=true`.*do not retry/isu);
   assert.match(runbook, /WVAC_PROTECTED_ROLLBACK_SELECTOR_V2.*manifestSha256.*sourceAndPackageBindingSha256/isu);
   assert.match(runbook, /exact per-forward shape.*certificate.*signed INF\/SYS\/CAT.*BitLocker.*Secure Boot.*TESTSIGNING.*root device.*published-INF/isu);
+  assert.match(runbook, /DiUninstallDevice.*at most once/isu);
+  assert.match(runbook, /raw instance ID.*must not enter.*argv.*environment.*public output/isu);
+  assert.match(runbook, /NeedReboot.*unresolved.*root-device mutation active/isu);
+  assert.doesNotMatch(runbook, /pnputil[^\r\n]*\/remove-device/iu);
   assert.match(runbook, /post-install probe envelope stores the complete fixed snapshot and attestation public JSON plus both process exits/iu);
   assert.match(runbook, /internal `FAIL`.*cannot be hidden by an outer `pass=true`/isu);
   assert.match(runbook, /canonical journal-record read\/write limit is 260 KiB/iu);
