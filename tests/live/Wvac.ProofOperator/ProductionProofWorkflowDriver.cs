@@ -205,6 +205,76 @@ internal sealed class UnavailableProductionProofStepExecutor : IProductionProofS
     }
 }
 
+internal sealed class ProductionJournalAbortStepExecutor : IProductionProofStepExecutor
+{
+    private const string EvidenceDomain = "WVAC_PRODUCTION_JOURNAL_ABORT_V1";
+
+    public ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
+        ReceiptOperatorFacade receiptAuthority,
+        ProductionProofWorkflowAction action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(receiptAuthority);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsSupported(action))
+        {
+            return ValueTask.FromResult(ProductionProofExecutionOutcome.Unavailable());
+        }
+
+        try
+        {
+            _ = receiptAuthority.Append("abort", CreatePayload(action));
+        }
+        catch (ReceiptException)
+        {
+            return ValueTask.FromResult(ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable));
+        }
+
+        // These fixed aborts deliberately report a terminal first-failure stop.
+        // The fresh protected replay, not this return value, authorizes rollback.
+        return ValueTask.FromResult(ProductionProofExecutionOutcome.FirstFailure(
+            OperatorReason.EvidenceGateFailed));
+    }
+
+    private static bool IsSupported(ProductionProofWorkflowAction action) => action is
+        ProductionProofWorkflowAction.RecordFailureAbort or
+        ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
+        ProductionProofWorkflowAction.RecordInterruptedTrialAbort;
+
+    private static System.Text.Json.JsonElement CreatePayload(
+        ProductionProofWorkflowAction action)
+    {
+        string evidenceLabel = action switch
+        {
+            ProductionProofWorkflowAction.RecordFailureAbort =>
+                "record-failure-abort",
+            ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort =>
+                "record-interrupted-install-window-abort",
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
+                "record-interrupted-trial-abort",
+            _ => throw new ArgumentOutOfRangeException(nameof(action)),
+        };
+        byte[] evidenceBytes = System.Text.Encoding.UTF8.GetBytes(
+            $"{EvidenceDomain}\n{evidenceLabel}");
+        try
+        {
+            return StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                // The executor knows only that the fresh journal dispatcher
+                // closed forward work; it does not infer a human stop or an
+                // external root cause from an interrupted process boundary.
+                ["reasonCode"] = "guard-failure",
+                ["evidenceSha256"] = StrictJson.Sha256Hex(evidenceBytes),
+            });
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(evidenceBytes);
+        }
+    }
+}
+
 internal static class ProductionProofWorkflowDispatch
 {
     private const string CreateTestCertificate = "create-test-certificate";
@@ -533,9 +603,12 @@ internal static class ProductionProofWorkflowDispatch
         {
             return outcome.Stop switch
             {
-                ProductionProofAdvanceStop.ExecutionUnavailable or
-                ProductionProofAdvanceStop.AppendFailureNoRetry =>
+                ProductionProofAdvanceStop.ExecutionUnavailable =>
                     SameDispatchState(before, after),
+                ProductionProofAdvanceStop.AppendFailureNoRetry =>
+                    SameDispatchState(before, after) ||
+                    (IsJournalOnlyAbortAction(action) &&
+                     FailurePostcondition(action, before, after)),
                 ProductionProofAdvanceStop.FirstFailure =>
                     FailurePostcondition(action, before, after),
                 _ => false,
@@ -755,6 +828,12 @@ internal static class ProductionProofWorkflowDispatch
         };
     }
 
+    private static bool IsJournalOnlyAbortAction(
+        ProductionProofWorkflowAction action) => action is
+        ProductionProofWorkflowAction.RecordFailureAbort or
+        ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
+        ProductionProofWorkflowAction.RecordInterruptedTrialAbort;
+
     private static bool FailurePostcondition(
         ProductionProofWorkflowAction action,
         RecoverySnapshot before,
@@ -786,7 +865,9 @@ internal static class ProductionProofWorkflowDispatch
                 RestorationRequired = true,
                 Aborted = true,
             };
-            return !before.Aborted && ExactTransition(before, after, expected);
+            return !before.Aborted &&
+                Select(before).Action == action &&
+                ExactTransition(before, after, expected);
         }
 
         // A hard evidence or mutation failure may have made a bounded partial
@@ -1984,6 +2065,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     {
         _executor = executor ?? throw new ArgumentNullException(nameof(executor));
     }
+
+    internal bool UsesExactExecutor<TExecutor>()
+        where TExecutor : IProductionProofStepExecutor =>
+        _executor.GetType() == typeof(TExecutor);
 
     public async ValueTask<WorkflowStepResult> AdvanceAsync(
         ReceiptOperatorFacade receiptAuthority,

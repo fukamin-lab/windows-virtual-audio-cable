@@ -19,6 +19,8 @@ internal static class SelfTests
             ProductionWiringGuardTests(
                 productionWorkflowDriver,
                 productionProcessSafetyReader);
+            ProductionJournalAbortStepExecutorTests();
+            ProductionJournalAbortDriverIntegrationTests();
             StrictCliTests();
             ProcessShapeTests();
             FixedBindingAndNativeSmokePureTests();
@@ -43,6 +45,8 @@ internal static class SelfTests
     {
         Require(productionWorkflowDriver.GetType() ==
             typeof(ProductionProofWorkflowDriver));
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactExecutor<ProductionJournalAbortStepExecutor>());
         Require(productionProcessSafetyReader.GetType() ==
             typeof(ProductionEphemeralProcessSafetyState));
 
@@ -63,8 +67,226 @@ internal static class SelfTests
             () => ProductionWiringGuard.RequirePreApprovalComposition(
                 new ProductionProofWorkflowDriver(
                     new UnavailableProductionProofStepExecutor()),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionJournalAbortStepExecutor()),
                 new UnavailableEphemeralProcessSafetyReader()),
             OperatorReason.ProcessRejected);
+    }
+
+    private static void ProductionJournalAbortStepExecutorTests()
+    {
+        ProductionJournalAbortStepExecutor executor = new();
+        ProductionProofWorkflowAction[] supported =
+        [
+            ProductionProofWorkflowAction.RecordFailureAbort,
+            ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort,
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort,
+        ];
+        foreach (ProductionProofWorkflowAction action in supported)
+        {
+            using TempReceiptScope scope = new();
+            InitializeReceipt(scope, out _);
+            RecoverySnapshot before = scope.Facade.Verify();
+            ProductionProofExecutionOutcome outcome = executor.ExecuteAsync(
+                scope.Facade,
+                action,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!outcome.Succeeded);
+            Require(outcome.Reason == OperatorReason.EvidenceGateFailed);
+            Require(outcome.Stop == ProductionProofAdvanceStop.FirstFailure);
+            // This direct facade test proves the fixed payload/append protocol.
+            // The fresh initialized state selects CreateTestCertificate, so the
+            // driver must reject this deliberately mismatched action/state pair.
+            Require(!ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                action,
+                before,
+                after,
+                outcome));
+            Require(after.Aborted);
+            Require(!after.ForwardAllowed);
+            Require(after.RestorationRequired);
+            Require(after.Phase == nameof(ProductionProofWorkflowPhase.Rollback));
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            RecoverySnapshot before = scope.Facade.Verify();
+            ProductionProofExecutionOutcome outcome = executor.ExecuteAsync(
+                scope.Facade,
+                ProductionProofWorkflowAction.CreateTestCertificate,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!outcome.Succeeded);
+            Require(outcome.Reason == OperatorReason.MutationNotImplemented);
+            Require(outcome.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                ProductionProofWorkflowAction.CreateTestCertificate,
+                before,
+                after,
+                outcome));
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            RecoverySnapshot before = scope.Facade.Verify();
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+            ProductionProofExecutionOutcome outcome = executor.ExecuteAsync(
+                scope.Facade,
+                ProductionProofWorkflowAction.RecordFailureAbort,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!outcome.Succeeded);
+            Require(outcome.Reason == OperatorReason.StateUnavailable);
+            Require(outcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                ProductionProofWorkflowAction.RecordFailureAbort,
+                before,
+                after,
+                outcome));
+            Require(!after.Aborted);
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            RecoverySnapshot before = scope.Facade.Verify();
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeCommitTempCreate;
+            ProductionProofExecutionOutcome outcome = executor.ExecuteAsync(
+                scope.Facade,
+                ProductionProofWorkflowAction.RecordInterruptedTrialAbort,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!outcome.Succeeded);
+            Require(outcome.Reason == OperatorReason.StateUnavailable);
+            Require(outcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            // The terminal intent is recovered as an exact receipt-failure
+            // abort, but this direct test does not model a reachable trial state.
+            Require(!ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                ProductionProofWorkflowAction.RecordInterruptedTrialAbort,
+                before,
+                after,
+                outcome));
+            Require(after.Aborted);
+            Require(!after.ForwardAllowed);
+            Require(after.RestorationRequired);
+            Require(after.Phase == nameof(ProductionProofWorkflowPhase.Rollback));
+        }
+    }
+
+    private static void ProductionJournalAbortDriverIntegrationTests()
+    {
+        (
+            Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture Fixture,
+            ProductionProofWorkflowAction AbortAction,
+            ProductionProofWorkflowAction RollbackAction)[] cases =
+        [
+            (
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.FailureRecorded,
+                ProductionProofWorkflowAction.RecordFailureAbort,
+                ProductionProofWorkflowAction.RollbackCertificate),
+            (
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture
+                    .InterruptedInstallWindow,
+                ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort,
+                ProductionProofWorkflowAction.RollbackCertificate),
+            (
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial,
+                ProductionProofWorkflowAction.RecordInterruptedTrialAbort,
+                ProductionProofWorkflowAction.RollbackRootDevice),
+        ];
+
+        foreach (var testCase in cases)
+        {
+            using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+                Wvac.ProtectedReceipts.SelfTests
+                    .CreateJournalAbortStoreForOperatorSelfTest(testCase.Fixture);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionJournalAbortStepExecutor());
+            RecoverySnapshot before = scope.Facade.Verify();
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                testCase.AbortAction);
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            Require(result.Stop == ProductionProofAdvanceStop.FirstFailure);
+
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(after.Aborted);
+            Require(!after.ForwardAllowed);
+            Require(after.RestorationRequired);
+            Require(after.Phase == nameof(ProductionProofWorkflowPhase.Rollback));
+            Require(scope.RecordCount > recordCountBefore);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                testCase.RollbackAction);
+
+            int recordCountAfterAbort = scope.RecordCount;
+            WorkflowStepResult repeated = driver.AdvanceAsync(
+                scope.Facade,
+                after,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!repeated.Succeeded);
+            Require(repeated.Reason == OperatorReason.MutationNotImplemented);
+            Require(repeated.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(scope.RecordCount == recordCountAfterAbort);
+            RecoverySnapshot replayed = scope.Facade.Verify();
+            Require(replayed.Aborted);
+            Require(ProductionProofWorkflowDispatch.Select(replayed).Action ==
+                testCase.RollbackAction);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests.CreateJournalAbortStoreForOperatorSelfTest(
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortFixture.InterruptedTrial))
+        {
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionJournalAbortStepExecutor());
+            RecoverySnapshot before = scope.Facade.Verify();
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                ProductionProofWorkflowAction.RecordInterruptedTrialAbort);
+            int recordCountBefore = scope.RecordCount;
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeCommitTempCreate;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.StateUnavailable);
+            Require(result.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(after.Aborted);
+            Require(!after.ForwardAllowed);
+            Require(after.RestorationRequired);
+            Require(after.Phase == nameof(ProductionProofWorkflowPhase.Rollback));
+            Require(scope.RecordCount > recordCountBefore);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RollbackRootDevice);
+
+            int recordCountAfterRecovery = scope.RecordCount;
+            WorkflowStepResult repeated = driver.AdvanceAsync(
+                scope.Facade,
+                after,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!repeated.Succeeded);
+            Require(repeated.Reason == OperatorReason.MutationNotImplemented);
+            Require(repeated.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(scope.RecordCount == recordCountAfterRecovery);
+            Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
+                ProductionProofWorkflowAction.RollbackRootDevice);
+        }
     }
 
     private static void StrictCliTests()

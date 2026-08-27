@@ -983,6 +983,71 @@ internal static class ProductionProofWorkflowDriverSelfTests
             interruptedAfter,
             ProductionProofExecutionOutcome.FirstFailure(
                 OperatorReason.EvidenceGateFailed)));
+        Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+            ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort,
+            interruptedBefore,
+            interruptedAfter,
+            ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable)));
+
+        RecoverySnapshot recordedFailureBefore = Snapshot(
+            phase: nameof(ProductionProofWorkflowPhase.Trials),
+            failure: true,
+            trialIndex: 4,
+            installWindowStarted: true,
+            installWindowCompleted: true);
+        RecoverySnapshot recordedFailureAfter = recordedFailureBefore with
+        {
+            Phase = nameof(ProductionProofWorkflowPhase.Rollback),
+            ForwardAllowed = false,
+            RestorationRequired = true,
+            Aborted = true,
+        };
+        Require(Select(recordedFailureBefore) ==
+            ProductionProofWorkflowAction.RecordFailureAbort);
+        Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+            ProductionProofWorkflowAction.RecordFailureAbort,
+            recordedFailureBefore,
+            recordedFailureAfter,
+            ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed)));
+
+        RecoverySnapshot interruptedTrialBefore = Snapshot(
+            phase: nameof(ProductionProofWorkflowPhase.Trials),
+            trialIndex: 4,
+            trialStep: 1,
+            installWindowStarted: true,
+            installWindowCompleted: true);
+        RecoverySnapshot interruptedTrialAfter = interruptedTrialBefore with
+        {
+            Phase = nameof(ProductionProofWorkflowPhase.Rollback),
+            ForwardAllowed = false,
+            RestorationRequired = true,
+            Aborted = true,
+        };
+        Require(Select(interruptedTrialBefore) ==
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort);
+        Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort,
+            interruptedTrialBefore,
+            interruptedTrialAfter,
+            ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable)));
+
+        RecoverySnapshot mismatchedAbortBefore = Snapshot();
+        RecoverySnapshot mismatchedAbortAfter = mismatchedAbortBefore with
+        {
+            Phase = nameof(ProductionProofWorkflowPhase.Rollback),
+            ForwardAllowed = false,
+            RestorationRequired = true,
+            Aborted = true,
+        };
+        Require(!ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+            ProductionProofWorkflowAction.RecordInterruptedTrialAbort,
+            mismatchedAbortBefore,
+            mismatchedAbortAfter,
+            ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable)));
 
         RecoverySnapshot assetAbortBefore = Snapshot(
             phase: nameof(ProductionProofWorkflowPhase.CertificateStarted)) with

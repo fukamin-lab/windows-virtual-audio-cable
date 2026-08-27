@@ -6301,6 +6301,141 @@ internal static class SelfTests
         }
     }
 
+    internal enum OperatorJournalAbortFixture
+    {
+        FailureRecorded,
+        InterruptedInstallWindow,
+        InterruptedTrial,
+    }
+
+    internal static OperatorJournalAbortStoreScope
+        CreateJournalAbortStoreForOperatorSelfTest(OperatorJournalAbortFixture fixture)
+    {
+        TempStoreScope scope = new();
+        try
+        {
+            byte[] privacyKey = Enumerable.Range(96, 32)
+                .Select(static value => (byte)value).ToArray();
+            StoreOutcome initialized;
+            try
+            {
+                initialized = scope.Store.InitializeWithDigestKey(
+                    TestManifestInput(),
+                    privacyKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(privacyKey);
+            }
+
+            JournalState state = initialized.State;
+            StoredManifest manifest = state.Manifest;
+            string manifestSha256 = state.ManifestSha256;
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+            void Append(string kind, JsonElement payload)
+            {
+                state = scope.Store.Append(new AppendRequest(TestRunId, kind, payload)).State;
+            }
+            void AppendMutation(string forward, string inverse, bool pass = true)
+            {
+                Append(
+                    "mutation-started",
+                    MutationStartedPayload(
+                        forward,
+                        inverse,
+                        $"operator-abort-{forward}-started"));
+                Append(
+                    "mutation-complete",
+                    MutationCompletedPayload(
+                        forward,
+                        inverse,
+                        $"operator-abort-{forward}-complete",
+                        pass,
+                        manifest,
+                        manifestSha256));
+            }
+            void AdvanceToInstallWindowStart()
+            {
+                AppendMutation("create-test-certificate", "remove-test-certificate");
+                AppendMutation("create-signed-assets", "remove-signed-assets");
+                CreatePartialPackageDirectoryForSelfTest(scope, "package", fileCount: 3);
+                Append("signed-assets", SignedAssetsPayload(manifest));
+                Append("security-readback", SecurityPayload("pre-security"));
+                AppendMutation("suspend-bitlocker", "resume-bitlocker");
+                Append("security-readback", SecurityPayload("bitlocker-suspended"));
+                AppendMutation("disable-secure-boot", "enable-secure-boot");
+                Append("security-readback", SecurityPayload("secure-boot-off"));
+                AppendMutation("enable-testsigning", "restore-testsigning");
+                Append("security-readback", SecurityPayload("testsigning-on"));
+                Append("install-window-start", InstallWindowStartPayload(manifest));
+            }
+
+            switch (fixture)
+            {
+                case OperatorJournalAbortFixture.FailureRecorded:
+                    AppendMutation(
+                        "create-test-certificate",
+                        "remove-test-certificate",
+                        pass: false);
+                    break;
+                case OperatorJournalAbortFixture.InterruptedInstallWindow:
+                    AdvanceToInstallWindowStart();
+                    break;
+                case OperatorJournalAbortFixture.InterruptedTrial:
+                    AdvanceToInstallWindowStart();
+                    AppendMutation("create-root-device", "remove-root-device");
+                    AppendMutation("install-driver-package", "delete-driver-package");
+                    facade.CreateEndpointSelector(
+                        ExpectedDeviceInstanceId(TestRunId),
+                        "oem42.inf");
+                    Append("install-selector", InstallSelectorPayload(manifest));
+                    Append("post-install-probe", ProbePayload(1, state));
+                    Append("post-install-probe", ProbePayload(2, state));
+                    Append("install-window-complete", InstallWindowCompletePayload(manifest));
+                    TrialDefinition trial = TrialMatrix.All[0];
+                    Append(
+                        "observer-ready",
+                        ObserverReadyPayload(
+                            trial,
+                            state.CommonProofBindingSha256,
+                            pass: true,
+                            manifest: manifest,
+                            manifestSha256: manifestSha256));
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(fixture));
+            }
+
+            return new OperatorJournalAbortStoreScope(scope, facade);
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
+    internal sealed class OperatorJournalAbortStoreScope : IDisposable
+    {
+        private readonly TempStoreScope _scope;
+
+        internal OperatorJournalAbortStoreScope(
+            TempStoreScope scope,
+            ReceiptOperatorFacade facade)
+        {
+            _scope = scope;
+            Facade = facade;
+        }
+
+        internal ReceiptOperatorFacade Facade { get; }
+
+        internal ReceiptStore Store => _scope.Store;
+
+        internal int RecordCount => _scope.RecordCount;
+
+        public void Dispose() => _scope.Dispose();
+    }
+
     internal sealed class SuccessfulSealedStoreScope : IDisposable
     {
         private readonly TempStoreScope _scope;
