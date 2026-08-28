@@ -2692,10 +2692,10 @@ internal static class SelfTests
                 Wvac.ProtectedReceipts.SelfTests
                     .FinalRestorationPayloadForOperatorSelfTest(
                         bitLockerScope.Facade.ReadManifest())));
-        ProductionProofWorkflowDriver bitLockerDriver = new(
-            new ProductionReceiptStoreStepExecutor(
-                bitLockerPort,
-                bitLockerFinalPort));
+        ProductionReceiptStoreStepExecutor bitLockerExecutor = new(
+            bitLockerPort,
+            bitLockerFinalPort);
+        ProductionProofWorkflowDriver bitLockerDriver = new(bitLockerExecutor);
         Require(bitLockerDriver.AdvanceAsync(
             bitLockerScope.Facade,
             bitLockerScope.Facade.Verify(),
@@ -2736,6 +2736,20 @@ internal static class SelfTests
         RecoverySnapshot beforeFinalRestoration = bitLockerScope.Facade.Verify();
         Require(ProductionProofWorkflowDispatch.Select(beforeFinalRestoration).Action ==
             ProductionProofWorkflowAction.RecordFinalRestoration);
+        int beforeWrongActionSealRecordCount = bitLockerScope.RecordCount;
+        ProductionProofExecutionOutcome wrongActionSeal = bitLockerExecutor.ExecuteAsync(
+            bitLockerScope.Facade,
+            ProductionProofWorkflowAction.Seal,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot afterWrongActionSeal = bitLockerScope.Facade.Verify();
+        Require(!wrongActionSeal.Succeeded);
+        Require(wrongActionSeal.Reason == OperatorReason.StateUnavailable);
+        Require(wrongActionSeal.Stop ==
+            ProductionProofAdvanceStop.AppendFailureNoRetry);
+        Require(bitLockerScope.RecordCount == beforeWrongActionSealRecordCount);
+        Require(!afterWrongActionSeal.Sealed);
+        Require(ProductionProofWorkflowDispatch.Select(afterWrongActionSeal).Action ==
+            ProductionProofWorkflowAction.RecordFinalRestoration);
         int beforeFinalRestorationRecordCount = bitLockerScope.RecordCount;
         WorkflowStepResult finalRestorationResult = bitLockerDriver.AdvanceAsync(
             bitLockerScope.Facade,
@@ -2749,6 +2763,20 @@ internal static class SelfTests
         Require(bitLockerFinalPort.CallCount == 1);
         Require(ProductionProofWorkflowDispatch.Select(afterFinalRestoration).Action ==
             ProductionProofWorkflowAction.Seal);
+        int beforeSealRecordCount = bitLockerScope.RecordCount;
+        WorkflowStepResult sealResult = bitLockerDriver.AdvanceAsync(
+            bitLockerScope.Facade,
+            afterFinalRestoration,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot afterSeal = bitLockerScope.Facade.Verify();
+        Require(sealResult.Succeeded);
+        Require(sealResult.Reason == OperatorReason.Ok);
+        Require(sealResult.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(afterSeal.Sealed);
+        Require(!afterSeal.SealPassed);
+        Require(bitLockerScope.RecordCount == beforeSealRecordCount + 1);
+        Require(ProductionProofWorkflowDispatch.Select(afterSeal).Action ==
+            ProductionProofWorkflowAction.End);
 
         using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
             finalCommitScope = Wvac.ProtectedReceipts.SelfTests
@@ -2787,6 +2815,23 @@ internal static class SelfTests
         Require(finalCommitAfter.FinalRestorationRecorded);
         Require(finalCommitScope.RecordCount == finalCommitCount + 1);
         Require(finalCommitPort.CallCount == 1);
+        Require(ProductionProofWorkflowDispatch.Select(finalCommitAfter).Action ==
+            ProductionProofWorkflowAction.Seal);
+        int sealCommitCount = finalCommitScope.RecordCount;
+        finalCommitScope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename;
+        WorkflowStepResult sealCommit = finalCommitDriver.AdvanceAsync(
+            finalCommitScope.Facade,
+            finalCommitAfter,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot sealCommitAfter = finalCommitScope.Facade.Verify();
+        Require(sealCommit.Succeeded);
+        Require(sealCommit.Reason == OperatorReason.Ok);
+        Require(sealCommit.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(sealCommitAfter.Sealed);
+        Require(!sealCommitAfter.SealPassed);
+        Require(finalCommitScope.RecordCount == sealCommitCount + 1);
+        Require(ProductionProofWorkflowDispatch.Select(sealCommitAfter).Action ==
+            ProductionProofWorkflowAction.End);
 
         using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
             finalRetryScope = Wvac.ProtectedReceipts.SelfTests
@@ -2838,6 +2883,24 @@ internal static class SelfTests
         Require(recoveredFinal.Succeeded);
         Require(recoveredFinalPort.CallCount == 1);
         Require(finalRetryScope.Facade.Verify().FinalRestorationRecorded);
+        RecoverySnapshot beforeSealWriteFailure = finalRetryScope.Facade.Verify();
+        Require(ProductionProofWorkflowDispatch.Select(beforeSealWriteFailure).Action ==
+            ProductionProofWorkflowAction.Seal);
+        int beforeSealWriteFailureRecordCount = finalRetryScope.RecordCount;
+        finalRetryScope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+        WorkflowStepResult sealWriteFailure = recoveredFinalDriver.AdvanceAsync(
+            finalRetryScope.Facade,
+            beforeSealWriteFailure,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot afterSealWriteFailure = finalRetryScope.Facade.Verify();
+        Require(!sealWriteFailure.Succeeded);
+        Require(sealWriteFailure.Reason == OperatorReason.StateUnavailable);
+        Require(sealWriteFailure.Stop ==
+            ProductionProofAdvanceStop.AppendFailureNoRetry);
+        Require(finalRetryScope.RecordCount == beforeSealWriteFailureRecordCount);
+        Require(!afterSealWriteFailure.Sealed);
+        Require(ProductionProofWorkflowDispatch.Select(afterSealWriteFailure).Action ==
+            ProductionProofWorkflowAction.Seal);
 
         using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
             bitLockerAttemptCrashScope = Wvac.ProtectedReceipts.SelfTests

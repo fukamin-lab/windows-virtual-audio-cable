@@ -579,8 +579,60 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 await ExecuteFinalRestorationAsync(
                     receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.Seal =>
+                ExecuteSeal(receiptAuthority),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
+    }
+
+    private static ProductionProofExecutionOutcome ExecuteSeal(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.Seal)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        try
+        {
+            _ = receiptAuthority.Seal();
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot after = receiptAuthority.Verify();
+                ProductionProofExecutionOutcome completed =
+                    ProductionProofExecutionOutcome.StepCompleted();
+                return ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                    ProductionProofWorkflowAction.Seal,
+                    before,
+                    after,
+                    completed)
+                        ? completed
+                        : ProductionProofExecutionOutcome.AppendFailure(
+                            OperatorReason.StateUnavailable);
+            }
+            catch (ReceiptException)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+
+        return ProductionProofExecutionOutcome.StepCompleted();
     }
 
     private async ValueTask<ProductionProofExecutionOutcome>
