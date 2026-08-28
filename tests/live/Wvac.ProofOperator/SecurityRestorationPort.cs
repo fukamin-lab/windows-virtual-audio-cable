@@ -37,9 +37,11 @@ internal sealed record BitLockerRestorationObservation(
 
 internal sealed record SecurityRestorationReadback(
     bool Valid,
-    JsonElement? Payload)
+    JsonElement? Payload,
+    string? BitLockerVolumeIdentitySha256 = null)
 {
-    internal static SecurityRestorationReadback Unknown { get; } = new(false, null);
+    internal static SecurityRestorationReadback Unknown { get; } =
+        new(false, null, null);
 
     public override string ToString() => nameof(SecurityRestorationReadback);
 }
@@ -388,14 +390,19 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
             PrivateSecuritySample? second = await ReadSampleAsync(
                 session,
                 cancellationToken).ConfigureAwait(false);
-            if (first is null || second is null)
+            if (first is null || second is null ||
+                first.BitLockerVolumeIdentitySha256 !=
+                    second.BitLockerVolumeIdentitySha256)
             {
                 return SecurityRestorationReadback.Unknown;
             }
 
             JsonElement payload = CreateReadbackPayload(
                 phase, expectedPinSetSha256, firstPin, secondPin, first, second);
-            return new SecurityRestorationReadback(true, payload);
+            return new SecurityRestorationReadback(
+                true,
+                payload,
+                first.BitLockerVolumeIdentitySha256);
         }
     }
 

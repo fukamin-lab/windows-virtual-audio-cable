@@ -28,6 +28,7 @@ internal static class SelfTests
             WindowsDriverPackageRollbackPortPureTests();
             WindowsCertificateRollbackPortPureTests();
             WindowsSecurityRestorationPortPureTests();
+            WindowsFinalRestorationPortPureTests();
             ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests();
             ProductionSignedAssetsRollbackDriverIntegrationTests();
             ProductionSecurityRestorationDriverIntegrationTests();
@@ -1356,11 +1357,218 @@ internal static class SelfTests
             {
                 CryptographicOperations.ZeroMemory(wrongVolumeReadback);
             }
+
+            byte[] firstFinalReadback = JsonBytes(new Dictionary<string, object?>
+            {
+                ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
+                ["bootIdentityReadSucceeded"] = true,
+                ["bootTimeUtc"] = "2026-08-22T00:03:00.0000000Z",
+                ["bitLockerVolumeIdentityReadSucceeded"] = true,
+                ["bitLockerVolumeIdentitySha256"] =
+                    bitLockerBinding.VolumeIdentitySha256,
+                ["readiness"] = bitLockerOnReadiness,
+                ["mutatesSystem"] = false,
+            });
+            byte[] driftedFinalReadback = JsonBytes(new Dictionary<string, object?>
+            {
+                ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
+                ["bootIdentityReadSucceeded"] = true,
+                ["bootTimeUtc"] = "2026-08-22T00:03:00.0000000Z",
+                ["bitLockerVolumeIdentityReadSucceeded"] = true,
+                ["bitLockerVolumeIdentitySha256"] = new string('8', 64),
+                ["readiness"] = bitLockerOnReadiness,
+                ["mutatesSystem"] = false,
+            });
+            try
+            {
+                FakeSecurityRestorationProcessSession driftedFinalSession = new(
+                    pinBytes,
+                    pinBytes,
+                [
+                    CompletedProcess(new FakeProcessDefinition(0, firstFinalReadback)),
+                    CompletedProcess(new FakeProcessDefinition(0, driftedFinalReadback)),
+                ]);
+                SecurityRestorationReadback driftedFinal =
+                    new WindowsSecurityRestorationPort(
+                        new FakeSecurityRestorationProcessSessionFactory(
+                            [driftedFinalSession]))
+                    .CollectReadbackAsync(
+                        "bitlocker-on",
+                        manifest.ApprovedPinSetSha256,
+                        CancellationToken.None).GetAwaiter().GetResult();
+                Require(!driftedFinal.Valid && driftedFinal.Payload is null);
+                Require(driftedFinalSession.Requests.Count == 2);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(firstFinalReadback);
+                CryptographicOperations.ZeroMemory(driftedFinalReadback);
+            }
         }
         finally
         {
             CryptographicOperations.ZeroMemory(pinBytes);
             CryptographicOperations.ZeroMemory(privateReadback);
+        }
+    }
+
+    private static void WindowsFinalRestorationPortPureTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        StoredManifest manifest = scope.Facade.ReadManifest();
+        ExactBitLockerRollbackBinding bitLockerBinding =
+            scope.Facade.ReadExactBitLockerRollbackBinding();
+        CollectorFixture fixture = new();
+        byte[] privacyKey = scope.Facade.ReadDigestKey();
+        try
+        {
+            FakeSecurityRestorationPort securityPort = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('d', 64)),
+                readbackFactory: phase => new SecurityRestorationReadback(
+                    true,
+                    Wvac.ProtectedReceipts.SelfTests
+                        .SecurityReadbackForOperatorSelfTest(phase),
+                    bitLockerBinding.VolumeIdentitySha256));
+            FakePreflightSession session = fixture.CreateSession(privacyKey);
+            FakePreflightSessionFactory factory = new(session);
+            WindowsFinalRestorationPort port = new(securityPort, factory);
+            FinalRestorationEvidence evidence = port.CollectAsync(
+                manifest,
+                bitLockerBinding.VolumeIdentitySha256,
+                privacyKey,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(evidence.Valid && evidence.Payload is not null);
+            Require(securityPort.ReadbackCount == 1);
+            Require(factory.CallCount == 1);
+            Require(session.Disposed);
+            Require(session.Calls.SequenceEqual(
+            [
+                PreflightProcessStep.OrdinarySnapshotBefore,
+                PreflightProcessStep.OrdinaryAudioSmoke,
+                PreflightProcessStep.OrdinarySnapshotAfter,
+                PreflightProcessStep.OrdinaryObserver,
+            ]));
+            Require(session.KeyChecks.Count == 4);
+            Require(session.KeyChecks[0].KeyLength == 32 &&
+                session.KeyChecks[0].MatchedExpectedKey);
+            Require(session.KeyChecks[1].KeyLength == 0 &&
+                session.KeyChecks[1].MatchedExpectedKey);
+            Require(session.KeyChecks[2].KeyLength == 32 &&
+                session.KeyChecks[2].MatchedExpectedKey);
+            Require(session.KeyChecks[3].KeyLength == 0 &&
+                session.KeyChecks[3].MatchedExpectedKey);
+
+            JsonElement payload = evidence.Payload ??
+                throw new InvalidOperationException();
+            Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+                payload,
+                "schema",
+                "securityReadback",
+                "bitLockerVolumeIdentitySha256",
+                "audioSnapshotFirst",
+                "audioSnapshotFirstExitCode",
+                "audioSnapshotSecond",
+                "audioSnapshotSecondExitCode",
+                "sourcePinSamples",
+                "ordinaryAudioSmokeEvidenceSha256",
+                "ordinaryAudioSmokeEvidence");
+            Require(StrictJson.RequireString(value["schema"], 64) ==
+                "WVAC_PROTECTED_FINAL_RESTORATION_V2");
+            Require(ManifestV2.ValidateSecurityReadback(
+                value["securityReadback"],
+                "bitlocker-on",
+                manifest.SecurityBaseline,
+                manifest.ApprovedPinSetSha256).Passed);
+            Require(ManifestInput.RequireSha256(
+                value["bitLockerVolumeIdentitySha256"]) ==
+                    bitLockerBinding.VolumeIdentitySha256);
+            Require(ManifestV2.AudioSnapshotPairMatchesBaseline(
+                value["audioSnapshotFirst"],
+                value["audioSnapshotSecond"],
+                manifest.AudioBaseline));
+            ManifestV2.ValidateApprovedPinPair(
+                value["sourcePinSamples"],
+                manifest.ApprovedPinSetSha256,
+                Reason.InvalidRequest);
+            Require(ManifestInput.RequireSha256(
+                value["ordinaryAudioSmokeEvidenceSha256"]) ==
+                ManifestV2.ValidateOrdinaryAudioSmokeEvidence(
+                    value["ordinaryAudioSmokeEvidence"],
+                    manifest.AudioBaseline,
+                    Reason.InvalidRequest));
+
+            FakeSecurityRestorationPort driftedSecurityPort = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('f', 64)),
+                readbackFactory: phase => new SecurityRestorationReadback(
+                    true,
+                    Wvac.ProtectedReceipts.SelfTests
+                        .SecurityReadbackForOperatorSelfTest(phase),
+                    new string('8', 64)));
+            FakePreflightSessionFactory unopenedFactory = new(
+                fixture.CreateSession(privacyKey));
+            FinalRestorationEvidence drifted =
+                new WindowsFinalRestorationPort(
+                    driftedSecurityPort,
+                    unopenedFactory).CollectAsync(
+                        manifest,
+                        bitLockerBinding.VolumeIdentitySha256,
+                        privacyKey,
+                        CancellationToken.None).GetAwaiter().GetResult();
+            Require(!drifted.Valid && drifted.Payload is null);
+            Require(driftedSecurityPort.ReadbackCount == 1);
+            Require(unopenedFactory.CallCount == 0);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privacyKey);
+        }
+
+        CollectorFixture rejectedFixture = new();
+        byte[] rejectedKey = scope.Facade.ReadDigestKey();
+        try
+        {
+            FakeSecurityRestorationPort securityPort = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('e', 64)),
+                readbackFactory: phase => new SecurityRestorationReadback(
+                    true,
+                    Wvac.ProtectedReceipts.SelfTests
+                        .SecurityReadbackForOperatorSelfTest(phase),
+                    bitLockerBinding.VolumeIdentitySha256));
+            FakePreflightSession rejectedSession = rejectedFixture.CreateSession(
+                rejectedKey,
+                failureStep: PreflightProcessStep.OrdinaryAudioSmoke);
+            FakePreflightSessionFactory rejectedFactory = new(rejectedSession);
+            WindowsFinalRestorationPort rejectedPort = new(
+                securityPort,
+                rejectedFactory);
+            FinalRestorationEvidence rejected = rejectedPort.CollectAsync(
+                manifest,
+                bitLockerBinding.VolumeIdentitySha256,
+                rejectedKey,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!rejected.Valid && rejected.Payload is null);
+            Require(rejectedFactory.CallCount == 1);
+            Require(rejectedSession.Disposed);
+            Require(rejectedSession.Calls.SequenceEqual(
+            [
+                PreflightProcessStep.OrdinarySnapshotBefore,
+                PreflightProcessStep.OrdinaryAudioSmoke,
+            ]));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(rejectedKey);
         }
     }
 
@@ -1673,6 +1881,33 @@ internal static class SelfTests
         CertificateReadbackState.Absent,
         ReadbackSha256: new string('e', 64));
 
+    private static void AdvanceSecurityRestorationToFinal(
+        Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope,
+        ProductionProofWorkflowDriver driver)
+    {
+        ProductionProofWorkflowAction[] actions =
+        [
+            ProductionProofWorkflowAction.RollbackSignedAssets,
+            ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot,
+            ProductionProofWorkflowAction.VerifyRequiredTestSigningRestoration,
+            ProductionProofWorkflowAction.ReconcilePendingSecureBootRollback,
+            ProductionProofWorkflowAction.RollbackBitLocker,
+            ProductionProofWorkflowAction.VerifyRequiredBitLockerRestoration,
+        ];
+        foreach (ProductionProofWorkflowAction action in actions)
+        {
+            RecoverySnapshot before = scope.Facade.Verify();
+            Require(ProductionProofWorkflowDispatch.Select(before).Action == action);
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(result.Succeeded);
+        }
+        Require(ProductionProofWorkflowDispatch.Select(scope.Facade.Verify()).Action ==
+            ProductionProofWorkflowAction.RecordFinalRestoration);
+    }
+
     private static void AdvanceToRootDeviceRollback(
         Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope,
         ProductionProofWorkflowDriver driver)
@@ -1707,6 +1942,8 @@ internal static class SelfTests
             .UsesExactWindowsCertificateRollbackPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsSecurityRestorationPort());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactWindowsFinalRestorationPort());
         Require(productionProcessSafetyReader.GetType() ==
             typeof(ProductionEphemeralProcessSafetyState));
 
@@ -1730,6 +1967,18 @@ internal static class SelfTests
                         new WindowsRootDeviceRollbackPort(),
                         new FakeDriverPackageRollbackPort(
                             DriverPackageReconciledObservation()))),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new WindowsRootDeviceRollbackPort(),
+                        new WindowsDriverPackageRollbackPort(),
+                        new WindowsCertificateRollbackPort(),
+                        new WindowsSecurityRestorationPort(),
+                        new FakeFinalRestorationPort(
+                            FinalRestorationEvidence.Unknown))),
                 new ProductionEphemeralProcessSafetyState()),
             OperatorReason.ProcessRejected);
         ExpectReason(
@@ -2437,8 +2686,16 @@ internal static class SelfTests
                     phase,
                     pass: true,
                     bootTimeOverride: "2026-08-22T00:03:00Z")));
+        FakeFinalRestorationPort bitLockerFinalPort = new(
+            new FinalRestorationEvidence(
+                true,
+                Wvac.ProtectedReceipts.SelfTests
+                    .FinalRestorationPayloadForOperatorSelfTest(
+                        bitLockerScope.Facade.ReadManifest())));
         ProductionProofWorkflowDriver bitLockerDriver = new(
-            new ProductionReceiptStoreStepExecutor(bitLockerPort));
+            new ProductionReceiptStoreStepExecutor(
+                bitLockerPort,
+                bitLockerFinalPort));
         Require(bitLockerDriver.AdvanceAsync(
             bitLockerScope.Facade,
             bitLockerScope.Facade.Verify(),
@@ -2476,6 +2733,111 @@ internal static class SelfTests
         Require(bitLockerReadbackResult.Stop == ProductionProofAdvanceStop.StepBoundary);
         Require(!bitLockerScope.Facade.Verify().ActiveMutationIds.Contains(
             "suspend-bitlocker", StringComparer.Ordinal));
+        RecoverySnapshot beforeFinalRestoration = bitLockerScope.Facade.Verify();
+        Require(ProductionProofWorkflowDispatch.Select(beforeFinalRestoration).Action ==
+            ProductionProofWorkflowAction.RecordFinalRestoration);
+        int beforeFinalRestorationRecordCount = bitLockerScope.RecordCount;
+        WorkflowStepResult finalRestorationResult = bitLockerDriver.AdvanceAsync(
+            bitLockerScope.Facade,
+            beforeFinalRestoration,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot afterFinalRestoration = bitLockerScope.Facade.Verify();
+        Require(finalRestorationResult.Succeeded);
+        Require(finalRestorationResult.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(afterFinalRestoration.FinalRestorationRecorded);
+        Require(bitLockerScope.RecordCount == beforeFinalRestorationRecordCount + 1);
+        Require(bitLockerFinalPort.CallCount == 1);
+        Require(ProductionProofWorkflowDispatch.Select(afterFinalRestoration).Action ==
+            ProductionProofWorkflowAction.Seal);
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            finalCommitScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        FakeSecurityRestorationPort finalCommitSecurityPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('6', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    phase,
+                    pass: true,
+                    bootTimeOverride: "2026-08-22T00:03:00Z")));
+        FakeFinalRestorationPort finalCommitPort = new(
+            new FinalRestorationEvidence(
+                true,
+                Wvac.ProtectedReceipts.SelfTests
+                    .FinalRestorationPayloadForOperatorSelfTest(
+                        finalCommitScope.Facade.ReadManifest())));
+        ProductionProofWorkflowDriver finalCommitDriver = new(
+            new ProductionReceiptStoreStepExecutor(
+                finalCommitSecurityPort,
+                finalCommitPort));
+        AdvanceSecurityRestorationToFinal(finalCommitScope, finalCommitDriver);
+        RecoverySnapshot finalCommitBefore = finalCommitScope.Facade.Verify();
+        int finalCommitCount = finalCommitScope.RecordCount;
+        finalCommitScope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename;
+        WorkflowStepResult finalCommit = finalCommitDriver.AdvanceAsync(
+            finalCommitScope.Facade,
+            finalCommitBefore,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot finalCommitAfter = finalCommitScope.Facade.Verify();
+        Require(finalCommit.Succeeded);
+        Require(finalCommitAfter.FinalRestorationRecorded);
+        Require(finalCommitScope.RecordCount == finalCommitCount + 1);
+        Require(finalCommitPort.CallCount == 1);
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            finalRetryScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        FakeSecurityRestorationPort finalRetrySecurityPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('7', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    phase,
+                    pass: true,
+                    bootTimeOverride: "2026-08-22T00:03:00Z")));
+        FakeFinalRestorationPort unavailableFinalPort = new(
+            FinalRestorationEvidence.Unknown);
+        ProductionProofWorkflowDriver unavailableFinalDriver = new(
+            new ProductionReceiptStoreStepExecutor(
+                finalRetrySecurityPort,
+                unavailableFinalPort));
+        AdvanceSecurityRestorationToFinal(finalRetryScope, unavailableFinalDriver);
+        RecoverySnapshot finalRetryBefore = finalRetryScope.Facade.Verify();
+        int finalRetryCount = finalRetryScope.RecordCount;
+        WorkflowStepResult unavailableFinal = unavailableFinalDriver.AdvanceAsync(
+            finalRetryScope.Facade,
+            finalRetryBefore,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!unavailableFinal.Succeeded);
+        Require(unavailableFinal.Stop ==
+            ProductionProofAdvanceStop.AppendFailureNoRetry);
+        Require(unavailableFinalPort.CallCount == 1);
+        Require(finalRetryScope.RecordCount == finalRetryCount);
+        Require(!finalRetryScope.Facade.Verify().FinalRestorationRecorded);
+        FakeFinalRestorationPort recoveredFinalPort = new(
+            new FinalRestorationEvidence(
+                true,
+                Wvac.ProtectedReceipts.SelfTests
+                    .FinalRestorationPayloadForOperatorSelfTest(
+                        finalRetryScope.Facade.ReadManifest())));
+        ProductionProofWorkflowDriver recoveredFinalDriver = new(
+            new ProductionReceiptStoreStepExecutor(
+                finalRetrySecurityPort,
+                recoveredFinalPort));
+        WorkflowStepResult recoveredFinal = recoveredFinalDriver.AdvanceAsync(
+            finalRetryScope.Facade,
+            finalRetryScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(recoveredFinal.Succeeded);
+        Require(recoveredFinalPort.CallCount == 1);
+        Require(finalRetryScope.Facade.Verify().FinalRestorationRecorded);
 
         using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
             bitLockerAttemptCrashScope = Wvac.ProtectedReceipts.SelfTests
@@ -7275,6 +7637,28 @@ internal static class SelfTests
             OpenCount++;
             ExpectedPinSetSha256 = expectedPinSetSha256;
             return ValueTask.FromResult<IDriverPackageRollbackProcessSession?>(session);
+        }
+    }
+
+    private sealed class FakeFinalRestorationPort(FinalRestorationEvidence evidence) :
+        IFinalRestorationPort
+    {
+        internal int CallCount { get; private set; }
+
+        public ValueTask<FinalRestorationEvidence> CollectAsync(
+            StoredManifest manifest,
+            string? expectedBitLockerVolumeIdentitySha256,
+            ReadOnlyMemory<byte> privacyDigestKey,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(manifest);
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(expectedBitLockerVolumeIdentitySha256 is null ||
+                ContractPatterns.IsSha256(
+                    expectedBitLockerVolumeIdentitySha256));
+            Require(privacyDigestKey.Length == 32);
+            CallCount++;
+            return ValueTask.FromResult(evidence);
         }
     }
 

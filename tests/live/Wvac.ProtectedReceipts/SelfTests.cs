@@ -2430,7 +2430,12 @@ internal static class SelfTests
             pass: true,
             initialized.State.Manifest,
             initialized.State.ManifestSha256);
-        scope.Store.Append(new AppendRequest(TestRunId, "final-restoration", FinalRestorationPayload(TestStoredManifest())));
+        scope.Store.Append(new AppendRequest(
+            TestRunId,
+            "final-restoration",
+            FinalRestorationPayload(
+                TestStoredManifest(),
+                bitLockerSelectorPresent: false)));
         StoreOutcome restored = scope.Store.Verify(TestRunId);
         Require(restored.State.PublicState == "restored" && !restored.State.RestorationRequired);
         scope.Store.Seal(TestRunId);
@@ -2868,7 +2873,9 @@ internal static class SelfTests
                     active.Contains("suspend-bitlocker") &&
                     !active.Contains("disable-secure-boot")
                         ? "2026-08-22T00:00:00Z"
-                        : null)));
+                        : null,
+                    bitLockerSelectorPresent:
+                        active.Contains("suspend-bitlocker"))));
             JournalState restored = scope.Store.Verify(TestRunId).State;
             Require(restored.PublicState == "restored" && !restored.RestorationRequired);
         }
@@ -3772,6 +3779,12 @@ internal static class SelfTests
             ("audioSnapshotSecondExitCode", 7));
         ExpectReason(() => complete.Apply("final-restoration", badRestoration), Reason.TransitionRejected);
         JsonElement validRestoration = FinalRestorationPayload(complete.Manifest);
+        JsonElement badVolumeIdentity = ReplaceProperties(
+            validRestoration,
+            ("bitLockerVolumeIdentitySha256", Hash("other-volume-identity")));
+        ExpectReason(
+            () => complete.Apply("final-restoration", badVolumeIdentity),
+            Reason.TransitionRejected);
         JsonElement ordinary = validRestoration.GetProperty("ordinaryAudioSmokeEvidence");
         JsonElement smoke = ordinary.GetProperty("smokePublic");
         JsonElement startedSmoke = ReplaceProperties(smoke, ("render_started", true));
@@ -4976,6 +4989,9 @@ internal static class SelfTests
         string phase,
         bool pass = true) => TestReadinessSample(phase, drift: !pass);
 
+    internal static JsonElement FinalRestorationPayloadForOperatorSelfTest(
+        StoredManifest manifest) => FinalRestorationPayload(manifest);
+
     private static JsonElement InstallSelectorPayload(StoredManifest manifest)
     {
         string device = ExpectedDeviceInstanceId(manifest.RunId);
@@ -5892,7 +5908,8 @@ internal static class SelfTests
 
     private static JsonElement FinalRestorationPayload(
         StoredManifest manifest,
-        string? bootTimeOverride = null)
+        string? bootTimeOverride = null,
+        bool bitLockerSelectorPresent = true)
     {
         JsonElement snapshot = TestSnapshotSample(
             manifest.AudioBaseline.GetProperty("defaultDigest").GetString()!,
@@ -5906,6 +5923,9 @@ internal static class SelfTests
             ["securityReadback"] = SecurityPayload(
                 "bitlocker-on",
                 bootTimeOverride: bootTimeOverride),
+            ["bitLockerVolumeIdentitySha256"] = bitLockerSelectorPresent
+                ? Hash("volume-identity")
+                : null,
             ["audioSnapshotFirst"] = snapshot,
             ["audioSnapshotFirstExitCode"] = 0,
             ["audioSnapshotSecond"] = snapshot,

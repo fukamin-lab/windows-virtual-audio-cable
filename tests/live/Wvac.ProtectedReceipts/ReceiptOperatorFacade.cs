@@ -1030,6 +1030,9 @@ internal sealed class ReceiptOperatorFacade
     internal ExactBitLockerRollbackBinding ReadExactBitLockerRollbackBinding() =>
         _store.ReadExactBitLockerRollbackBinding();
 
+    internal string? ReadHistoricalBitLockerVolumeIdentitySha256() =>
+        _store.ReadHistoricalBitLockerVolumeIdentitySha256();
+
     private RecoverySnapshot AppendPartialMutationFailure(
         StoredManifest manifest,
         string forwardId,

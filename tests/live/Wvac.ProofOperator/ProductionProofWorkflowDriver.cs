@@ -368,13 +368,15 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     private readonly IDriverPackageRollbackPort _driverPackageRollbackPort;
     private readonly ICertificateRollbackPort _certificateRollbackPort;
     private readonly ISecurityRestorationPort _securityRestorationPort;
+    private readonly IFinalRestorationPort _finalRestorationPort;
 
     internal ProductionReceiptStoreStepExecutor()
         : this(
             new WindowsRootDeviceRollbackPort(),
             new WindowsDriverPackageRollbackPort(),
             new WindowsCertificateRollbackPort(),
-            new WindowsSecurityRestorationPort())
+            new WindowsSecurityRestorationPort(),
+            new WindowsFinalRestorationPort())
     {
     }
 
@@ -384,7 +386,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             rootDeviceRollbackPort,
             UnavailableDriverPackageRollbackPort.Instance,
             UnavailableCertificateRollbackPort.Instance,
-            UnavailableSecurityRestorationPort.Instance)
+            UnavailableSecurityRestorationPort.Instance,
+            UnavailableFinalRestorationPort.Instance)
     {
     }
 
@@ -395,7 +398,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             rootDeviceRollbackPort,
             driverPackageRollbackPort,
             UnavailableCertificateRollbackPort.Instance,
-            UnavailableSecurityRestorationPort.Instance)
+            UnavailableSecurityRestorationPort.Instance,
+            UnavailableFinalRestorationPort.Instance)
     {
     }
 
@@ -407,7 +411,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             rootDeviceRollbackPort,
             driverPackageRollbackPort,
             certificateRollbackPort,
-            UnavailableSecurityRestorationPort.Instance)
+            UnavailableSecurityRestorationPort.Instance,
+            UnavailableFinalRestorationPort.Instance)
     {
     }
 
@@ -417,7 +422,20 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             new WindowsRootDeviceRollbackPort(),
             new WindowsDriverPackageRollbackPort(),
             new WindowsCertificateRollbackPort(),
-            securityRestorationPort)
+            securityRestorationPort,
+            UnavailableFinalRestorationPort.Instance)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        ISecurityRestorationPort securityRestorationPort,
+        IFinalRestorationPort finalRestorationPort)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            new WindowsDriverPackageRollbackPort(),
+            new WindowsCertificateRollbackPort(),
+            securityRestorationPort,
+            finalRestorationPort)
     {
     }
 
@@ -426,6 +444,21 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         IDriverPackageRollbackPort driverPackageRollbackPort,
         ICertificateRollbackPort certificateRollbackPort,
         ISecurityRestorationPort securityRestorationPort)
+        : this(
+            rootDeviceRollbackPort,
+            driverPackageRollbackPort,
+            certificateRollbackPort,
+            securityRestorationPort,
+            UnavailableFinalRestorationPort.Instance)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IRootDeviceRollbackPort rootDeviceRollbackPort,
+        IDriverPackageRollbackPort driverPackageRollbackPort,
+        ICertificateRollbackPort certificateRollbackPort,
+        ISecurityRestorationPort securityRestorationPort,
+        IFinalRestorationPort finalRestorationPort)
     {
         _rootDeviceRollbackPort = rootDeviceRollbackPort ??
             throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
@@ -435,6 +468,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             throw new ArgumentNullException(nameof(certificateRollbackPort));
         _securityRestorationPort = securityRestorationPort ??
             throw new ArgumentNullException(nameof(securityRestorationPort));
+        _finalRestorationPort = finalRestorationPort ??
+            throw new ArgumentNullException(nameof(finalRestorationPort));
     }
 
     internal bool UsesExactWindowsRootDeviceRollbackPort() =>
@@ -455,6 +490,11 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     internal bool UsesExactWindowsSecurityRestorationPort() =>
         _securityRestorationPort.GetType() == typeof(WindowsSecurityRestorationPort) &&
         ((WindowsSecurityRestorationPort)_securityRestorationPort)
+            .UsesExactProductionDependencies();
+
+    internal bool UsesExactWindowsFinalRestorationPort() =>
+        _finalRestorationPort.GetType() == typeof(WindowsFinalRestorationPort) &&
+        ((WindowsFinalRestorationPort)_finalRestorationPort)
             .UsesExactProductionDependencies();
 
     public async ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
@@ -535,8 +575,110 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     "bitlocker-on",
                     ProductionProofAdvanceStop.SecurityReadbackRequired,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RecordFinalRestoration =>
+                await ExecuteFinalRestorationAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteFinalRestorationAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        StoredManifest manifest;
+        string? expectedBitLockerVolumeIdentitySha256;
+        byte[] privacyDigestKey;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RecordFinalRestoration)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            manifest = receiptAuthority.ReadManifest();
+            if (!string.Equals(
+                    manifest.ApprovedPinSetSha256,
+                    before.ApprovedPinSetSha256,
+                    StringComparison.Ordinal))
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            expectedBitLockerVolumeIdentitySha256 = receiptAuthority
+                .ReadHistoricalBitLockerVolumeIdentitySha256();
+            privacyDigestKey = receiptAuthority.ReadDigestKey();
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        FinalRestorationEvidence evidence;
+        try
+        {
+            evidence = await _finalRestorationPort.CollectAsync(
+                manifest,
+                expectedBitLockerVolumeIdentitySha256,
+                privacyDigestKey,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(
+                privacyDigestKey);
+        }
+
+        if (!evidence.Valid || evidence.Payload is null)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        try
+        {
+            _ = receiptAuthority.Append(
+                "final-restoration",
+                evidence.Payload.Value);
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot after = receiptAuthority.Verify();
+                ProductionProofExecutionOutcome completed =
+                    ProductionProofExecutionOutcome.StepCompleted();
+                return ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                    ProductionProofWorkflowAction.RecordFinalRestoration,
+                    before,
+                    after,
+                    completed)
+                        ? completed
+                        : ProductionProofExecutionOutcome.AppendFailure(
+                            OperatorReason.StateUnavailable);
+            }
+            catch (ReceiptException)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        return ProductionProofExecutionOutcome.StepCompleted();
     }
 
     private async ValueTask<ProductionProofExecutionOutcome>
@@ -4013,6 +4155,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactWindowsSecurityRestorationPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
         receiptExecutor.UsesExactWindowsSecurityRestorationPort();
+
+    internal bool UsesExactWindowsFinalRestorationPort() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactWindowsFinalRestorationPort();
 
     public async ValueTask<WorkflowStepResult> AdvanceAsync(
         ReceiptOperatorFacade receiptAuthority,

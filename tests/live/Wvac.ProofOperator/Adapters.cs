@@ -200,6 +200,7 @@ internal static class ProductionWiringGuard
             !productionDriver.UsesExactWindowsDriverPackageRollbackPort() ||
             !productionDriver.UsesExactWindowsCertificateRollbackPort() ||
             !productionDriver.UsesExactWindowsSecurityRestorationPort() ||
+            !productionDriver.UsesExactWindowsFinalRestorationPort() ||
             processSafetyReader.GetType() != typeof(ProductionEphemeralProcessSafetyState))
         {
             throw new OperatorException(OperatorReason.ProcessRejected);

@@ -640,7 +640,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static async ValueTask<JsonElement> RunSingleAsync(
+    internal static async ValueTask<JsonElement> RunSingleAsync(
         IPreflightPinBoundProcessSession session,
         PreflightProcessStep step,
         int expectedExitCode,
@@ -670,7 +670,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static async ValueTask<JsonElement> RunObserverAsync(
+    internal static async ValueTask<JsonElement> RunObserverAsync(
         IPreflightPinBoundProcessSession session,
         PreflightProcessStep step,
         CancellationToken cancellationToken)
@@ -943,7 +943,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static void ValidateSnapshot(JsonElement element)
+    internal static void ValidateSnapshot(JsonElement element)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             element, "status", "defaults_unchanged", "details");
@@ -1094,7 +1094,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         RequireWireSha256(details["evidence_hmac_sha256"]);
     }
 
-    private static void ValidateOrdinaryAudioSmokePublic(JsonElement element)
+    internal static void ValidateOrdinaryAudioSmokePublic(JsonElement element)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             element,

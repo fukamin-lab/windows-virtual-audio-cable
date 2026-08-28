@@ -3332,6 +3332,7 @@ internal sealed class JournalState
             payload,
             "schema",
             "securityReadback",
+            "bitLockerVolumeIdentitySha256",
             "audioSnapshotFirst",
             "audioSnapshotFirstExitCode",
             "audioSnapshotSecond",
@@ -3352,11 +3353,21 @@ internal sealed class JournalState
             value["sourcePinSamples"],
             Manifest.ApprovedPinSetSha256,
             Reason.TransitionRejected);
+        string? expectedVolumeIdentitySha256 =
+            ReadBitLockerVolumeIdentitySha256ForFinalRestoration();
+        bool volumeIdentityMatches = expectedVolumeIdentitySha256 is null
+            ? value["bitLockerVolumeIdentitySha256"].ValueKind == JsonValueKind.Null
+            : value["bitLockerVolumeIdentitySha256"].ValueKind ==
+                  JsonValueKind.String &&
+              ManifestInput.RequireSha256(
+                  value["bitLockerVolumeIdentitySha256"]) ==
+                  expectedVolumeIdentitySha256;
         if (StrictJson.RequireString(value["schema"], 64) !=
                 "WVAC_PROTECTED_FINAL_RESTORATION_V2" ||
             !security.Passed ||
             !SecurityBootTransitionMatches("bitlocker-on", security.BootIdentitySha256) ||
             !ManifestV2.FinalResidueMatches(security, Manifest.InitialResidue) ||
+            !volumeIdentityMatches ||
             StrictJson.RequireInteger(value["audioSnapshotFirstExitCode"], 0, 255) != 0 ||
             StrictJson.RequireInteger(value["audioSnapshotSecondExitCode"], 0, 255) != 0 ||
             !ManifestV2.AudioSnapshotPairMatchesBaseline(
@@ -3371,6 +3382,55 @@ internal sealed class JournalState
         _lastSecurityBootIdentitySha256 = security.BootIdentitySha256;
         _lastSecurityPhase = "bitlocker-on";
         FinalRestorationRecorded = true;
+    }
+
+    private string? ReadBitLockerVolumeIdentitySha256ForFinalRestoration()
+    {
+        if (!TryReadExactMutationSelector(
+                "suspend-bitlocker",
+                out JsonElement selector))
+        {
+            return null;
+        }
+        Dictionary<string, JsonElement> envelope = StrictJson.RequireObject(
+            selector,
+            "schema",
+            "runId",
+            "manifestSha256",
+            "forwardId",
+            "inverseId",
+            "targetScopeSha256",
+            "sourceAndPackageBindingSha256",
+            "selectorType",
+            "selectorData");
+        Dictionary<string, JsonElement> data = StrictJson.RequireObject(
+            envelope["selectorData"],
+            "volumeIdentitySha256",
+            "baselineReadbackSha256",
+            "baselineProtection");
+        if (StrictJson.RequireString(envelope["schema"], 64) !=
+                ContractConstants.RollbackSelectorSchema ||
+            StrictJson.RequireString(envelope["runId"], 36) != Manifest.RunId ||
+            ManifestInput.RequireSha256(envelope["manifestSha256"]) !=
+                ManifestSha256 ||
+            StrictJson.RequireString(envelope["forwardId"], 64) !=
+                "suspend-bitlocker" ||
+            StrictJson.RequireString(envelope["inverseId"], 64) !=
+                "resume-bitlocker" ||
+            ManifestInput.RequireSha256(envelope["targetScopeSha256"]) !=
+                Manifest.TargetScopeSha256 ||
+            ManifestInput.RequireSha256(
+                envelope["sourceAndPackageBindingSha256"]) !=
+                    BindingDigests.SourceAndPackage(Manifest) ||
+            StrictJson.RequireString(envelope["selectorType"], 64) !=
+                "bitlocker" ||
+            ManifestInput.RequireSha256(data["baselineReadbackSha256"]) !=
+                Manifest.BaselineSha256 ||
+            StrictJson.RequireString(data["baselineProtection"], 8) != "On")
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        return ManifestInput.RequireSha256(data["volumeIdentitySha256"]);
     }
 
     private void ApplyReceiptIndex(JsonElement payload)

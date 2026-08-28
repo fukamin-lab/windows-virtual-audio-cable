@@ -163,6 +163,7 @@ export const PROVENANCE_POLICY_PATHS = Object.freeze([
   "tests/live/Wvac.ProofOperator/CommandLineHost.cs",
   "tests/live/Wvac.ProofOperator/Contracts.cs",
   "tests/live/Wvac.ProofOperator/DriverPackageRollbackPort.cs",
+  "tests/live/Wvac.ProofOperator/FinalRestorationPort.cs",
   "tests/live/Wvac.ProofOperator/FixedProcessRunner.cs",
   "tests/live/Wvac.ProofOperator/NativeProcessSmoke.cs",
   "tests/live/Wvac.ProofOperator/ProductionEphemeralProcessSafetyState.cs",
