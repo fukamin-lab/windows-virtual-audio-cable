@@ -657,6 +657,13 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 await ExecuteReconcileStartedSecureBootDisableAsync(
                     receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.ReadSecureBootDisabled =>
+                await VerifySecurityReadbackAsync(
+                    receiptAuthority,
+                    action,
+                    "secure-boot-off",
+                    ProductionProofAdvanceStop.AppendFailureNoRetry,
+                    cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -2559,6 +2566,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     receiptAuthority.CanAppendPreSecurityReadbackAsPass(payload),
                 ProductionProofWorkflowAction.ReadBitLockerSuspended =>
                     receiptAuthority.CanAppendBitLockerSuspendedReadbackAsPass(payload),
+                ProductionProofWorkflowAction.ReadSecureBootDisabled =>
+                    receiptAuthority.CanAppendSecureBootOffReadbackAsPass(payload),
                 _ => receiptAuthority.CanAppendSecurityReadbackAsPass(payload),
             };
         }
