@@ -752,6 +752,230 @@ internal sealed class JournalState
         });
     }
 
+    internal JsonElement CreateTrialObserverReadyPayload(
+        TrialObserverReadyEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        TrialDefinition trial = RequireCurrentTrial(expectedStep: 0);
+        if (!ContractPatterns.IsUuidV4(evidence.ObserverRunSetId))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+
+        JsonElement receipt = CreateObserverReadyReceipt(
+            trial,
+            evidence.ObserverRunSetId,
+            evidence.ReadyPublic);
+        return CreateTrialPayload(trial, new Dictionary<string, object?>
+        {
+            ["observerRunSha256"] = HashUtf8(evidence.ObserverRunSetId),
+            ["readyReceiptSha256"] = CanonicalObjectSha256(receipt),
+            ["readyReceipt"] = receipt,
+            ["commonBindingSha256"] = CommonProofBindingSha256,
+            ["ready"] = true,
+            ["pass"] = true,
+        });
+    }
+
+    internal JsonElement CreateTrialVerifyPayload(TrialVerifyEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        TrialDefinition trial = RequireCurrentTrial(expectedStep: 1);
+        Dictionary<string, JsonElement> result = StrictJson.RequireObject(
+            evidence.PublicResult,
+            "status",
+            "defaults_unchanged",
+            "details");
+        Dictionary<string, JsonElement> details = StrictJson.RequireObject(
+            result["details"],
+            "endpoint_attestation",
+            "audio");
+        Dictionary<string, JsonElement> attestation = StrictJson.RequireObject(
+            details["endpoint_attestation"],
+            "schema",
+            "attested",
+            "root_contract_matched",
+            "target_endpoint_count",
+            "active_target_endpoint_count",
+            "container_binding_matched",
+            "runtime_topology_contract_matched",
+            "policy_format_volume_matched",
+            "identity_stable",
+            "evidence_hmac_sha256",
+            "failure_reason");
+        string status = StrictJson.RequireString(result["status"], 64);
+        string attestationSha256 = RequireWireSha256(
+            attestation["evidence_hmac_sha256"]);
+        int exitCode = evidence.ProcessExitCode;
+        if (exitCode is < 0 or > 255)
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+        bool pass = status == "verify_pass" && exitCode == 0;
+        JsonElement receipt = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.VerifyReceiptSchema,
+            ["binding"] = CreateTrialBinding(),
+            ["trial"] = CreateReceiptTrial(trial),
+            ["publicResult"] = evidence.PublicResult,
+            ["processExitCode"] = exitCode,
+            ["status"] = status,
+            ["attestationHmacSha256"] = attestationSha256,
+        });
+        return CreateTrialPayload(trial, new Dictionary<string, object?>
+        {
+            ["verifyReceiptSha256"] = CanonicalObjectSha256(receipt),
+            ["verifyReceipt"] = receipt,
+            ["attestationHmacSha256"] = attestationSha256,
+            ["commonBindingSha256"] = CommonProofBindingSha256,
+            ["status"] = status,
+            ["exitCode"] = exitCode,
+            ["pass"] = pass,
+        });
+    }
+
+    internal JsonElement CreateTrialObserverCompletePayload(
+        TrialObserverCompleteEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        TrialDefinition trial = RequireCurrentTrial(expectedStep: 2);
+        if (!ContractPatterns.IsUuidV4(evidence.ObserverRunSetId))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+        Dictionary<string, JsonElement> final = StrictJson.RequireObject(
+            evidence.FinalPublic,
+            "schemaVersion",
+            "kind",
+            "decision",
+            "exitCode",
+            "scope",
+            "collector",
+            "summary",
+            "checks",
+            "limitations");
+        string status = StrictJson.RequireString(final["decision"], 16);
+        int exitCode = evidence.ProcessExitCode;
+        if (exitCode is < 0 or > 255)
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+        bool pass = status == "PASS" && exitCode == 0;
+        JsonElement readyReceipt = CreateObserverReadyReceipt(
+            trial,
+            evidence.ObserverRunSetId,
+            evidence.ReadyPublic);
+        JsonElement receipt = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.ObserverReceiptSchema,
+            ["binding"] = CreateTrialBinding(),
+            ["trial"] = CreateReceiptTrial(trial),
+            ["observerRunSetId"] = evidence.ObserverRunSetId,
+            ["observerRunSha256"] = HashUtf8(evidence.ObserverRunSetId),
+            ["readyReceiptSha256"] = CanonicalObjectSha256(readyReceipt),
+            ["publicReady"] = evidence.ReadyPublic,
+            ["publicSummary"] = evidence.FinalPublic,
+            ["processExitCode"] = exitCode,
+            ["status"] = status,
+        });
+        return CreateTrialPayload(trial, new Dictionary<string, object?>
+        {
+            ["observerRunSha256"] = HashUtf8(evidence.ObserverRunSetId),
+            ["observerReceiptSha256"] = CanonicalObjectSha256(receipt),
+            ["observerReceipt"] = receipt,
+            ["commonBindingSha256"] = CommonProofBindingSha256,
+            ["status"] = status,
+            ["exitCode"] = exitCode,
+            ["pass"] = pass,
+        });
+    }
+
+    private TrialDefinition RequireCurrentTrial(int expectedStep)
+    {
+        if (Phase != ForwardPhase.Trials || !ForwardAllowed ||
+            TrialStep != expectedStep || TrialIndex < 0 ||
+            TrialIndex >= TrialMatrix.All.Count || _selectorSha256 is null ||
+            _probeAttestationHmac is null || _probeInventorySha256 is null ||
+            _probeCountsSha256 is null)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        return TrialMatrix.All[TrialIndex];
+    }
+
+    private JsonElement CreateObserverReadyReceipt(
+        TrialDefinition trial,
+        string observerRunSetId,
+        JsonElement readyPublic) => StrictJson.ToElement(
+        new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.ObserverReadyReceiptSchema,
+            ["binding"] = CreateTrialBinding(),
+            ["trial"] = CreateReceiptTrial(trial),
+            ["observerRunSetId"] = observerRunSetId,
+            ["observerRunSha256"] = HashUtf8(observerRunSetId),
+            ["publicReady"] = readyPublic,
+            ["ready"] = true,
+        });
+
+    private Dictionary<string, object?> CreateTrialBinding() => new()
+    {
+        ["schema"] = ContractConstants.ReceiptBindingSchema,
+        ["runId"] = Manifest.RunId,
+        ["manifestSha256"] = ManifestSha256,
+        ["sourceCommit"] = Manifest.SourceCommit,
+        ["sourceTree"] = Manifest.SourceTree,
+        ["sourceClean"] = true,
+        ["packageSha256"] = Manifest.PackageSha256,
+        ["toolPins"] = Manifest.ToolPins,
+        ["baselineSha256"] = Manifest.BaselineSha256,
+        ["initialResidueSha256"] = Manifest.InitialResidueSha256,
+        ["selectorSha256"] = _selectorSha256,
+        ["postInstallAttestationHmacSha256"] = _probeAttestationHmac,
+        ["postInstallAudioInventorySha256"] = _probeInventorySha256,
+        ["postInstallCountVectorSha256"] = _probeCountsSha256,
+        ["commonBindingSha256"] = CommonProofBindingSha256,
+    };
+
+    private static Dictionary<string, object?> CreateReceiptTrial(
+        TrialDefinition trial) => new()
+    {
+        ["order"] = trial.Order,
+        ["id"] = trial.TrialId,
+        ["stageOrder"] = trial.StageOrder,
+        ["stage"] = trial.Stage,
+        ["mode"] = trial.Mode,
+        ["case"] = trial.Case,
+        ["seconds"] = trial.Seconds,
+        ["observerDurationMilliseconds"] = trial.ObserverDurationMilliseconds,
+        ["verifyReceiptId"] = trial.VerifyReceiptId,
+        ["observerReceiptId"] = trial.ObserverReceiptId,
+    };
+
+    private static JsonElement CreateTrialPayload(
+        TrialDefinition trial,
+        Dictionary<string, object?> additional)
+    {
+        Dictionary<string, object?> value = new(StringComparer.Ordinal)
+        {
+            ["trialId"] = trial.TrialId,
+            ["order"] = trial.Order,
+            ["stageOrder"] = trial.StageOrder,
+            ["stage"] = trial.Stage,
+            ["mode"] = trial.Mode,
+            ["case"] = trial.Case,
+            ["seconds"] = trial.Seconds,
+            ["observerDurationMilliseconds"] = trial.ObserverDurationMilliseconds,
+            ["verifyReceiptId"] = trial.VerifyReceiptId,
+            ["observerReceiptId"] = trial.ObserverReceiptId,
+        };
+        foreach ((string key, object? child) in additional)
+        {
+            value.Add(key, child);
+        }
+        return StrictJson.ToElement(value);
+    }
+
     internal void ApplySeal(JsonElement payload)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(payload, "outcome");

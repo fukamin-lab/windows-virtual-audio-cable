@@ -49,12 +49,14 @@ internal enum FixedProcessOperation
     ProtectedReceiptsSelftest,
     LiveAudioSnapshotDigest,
     LiveAudioAttestedProbe,
+    LiveAudioTrialVerify,
     LiveAudioProbe,
     LiveAudioTargetAbsentAttestorSmoke,
     LiveAudioOrdinaryAudioSmoke,
     LiveAudioSelftest,
     ChappyObserverPreflight,
     ChappyInstallObserver,
+    ChappyTrialObserver,
     // These three fixed request shapes are available only to pure/source verification.
     // ProductionFixedProcessBindingCatalog deliberately issues no session capability for them.
     WvacCoreTests,
@@ -128,10 +130,17 @@ internal static class FixedProcessCatalog
         string? ObserverRunSetId,
         JsonElement? Selector);
 
+    private sealed record TrialRequestRegistration(
+        TrialDefinition Trial,
+        string? ObserverRunSetId,
+        JsonElement? Selector);
+
     private static readonly ConditionalWeakTable<FixedProcessRequest,
         SignedAssetsRequestRegistration> SignedAssetsRequests = new();
     private static readonly ConditionalWeakTable<FixedProcessRequest,
         InstallRequestRegistration> InstallRequests = new();
+    private static readonly ConditionalWeakTable<FixedProcessRequest,
+        TrialRequestRegistration> TrialRequests = new();
     internal const string NativeSmokeChildSchema = "WVAC_PROOF_OPERATOR_NATIVE_SMOKE_CHILD_V1";
     private static readonly string[] PowerShellPrefix =
     [
@@ -184,7 +193,8 @@ internal static class FixedProcessCatalog
         if (operation is FixedProcessOperation.CollectPins or
             FixedProcessOperation.DeleteDriverPackage ||
             IsSignedAssetsOperation(operation) ||
-            IsInstallDynamicOperation(operation))
+            IsInstallDynamicOperation(operation) ||
+            IsTrialDynamicOperation(operation))
         {
             throw new OperatorException(OperatorReason.ProcessRejected);
         }
@@ -268,6 +278,40 @@ internal static class FixedProcessCatalog
         InstallRequests.Add(request, new(null, null, runSetId, null));
         return Validate(request)
             ? (request, runSetId)
+            : throw new OperatorException(OperatorReason.ProcessRejected);
+    }
+
+    internal static (FixedProcessRequest Request, string RunSetId)
+        CreateTrialObserver(TrialDefinition trial)
+    {
+        TrialDefinition exactTrial = RequireCanonicalTrial(trial);
+        string runSetId = Guid.NewGuid().ToString("D");
+        FixedProcessRequest request = ExpectedTrialObserver(exactTrial, runSetId);
+        TrialRequests.Add(request, new(exactTrial, runSetId, null));
+        return Validate(request)
+            ? (request, runSetId)
+            : throw new OperatorException(OperatorReason.ProcessRejected);
+    }
+
+    internal static FixedProcessRequest CreateTrialVerify(
+        TrialDefinition trial,
+        EndpointSelectorAsset selector,
+        ReadOnlySpan<byte> secret)
+    {
+        TrialDefinition exactTrial = RequireCanonicalTrial(trial);
+        ArgumentNullException.ThrowIfNull(selector);
+        if (secret.Length != 32)
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        JsonElement exactSelector = selector.ToJsonElement();
+        FixedProcessRequest request = ExpectedTrialVerify(
+            exactTrial,
+            exactSelector,
+            secret);
+        TrialRequests.Add(request, new(exactTrial, null, exactSelector.Clone()));
+        return Validate(request)
+            ? request
             : throw new OperatorException(OperatorReason.ProcessRejected);
     }
 
@@ -355,6 +399,16 @@ internal static class FixedProcessCatalog
         {
             expected = request.Operation == FixedProcessOperation.DeleteDriverPackage
                 ? ExpectedDeleteDriverPackage(RequireDeleteDriverPackageSelector(request))
+                : IsTrialDynamicOperation(request.Operation)
+                    ? TrialRequests.TryGetValue(
+                        request,
+                        out TrialRequestRegistration? trialRegistration)
+                            ? ExpectedTrialRequest(
+                                request.Operation,
+                                trialRegistration,
+                                request.Secret)
+                            : throw new OperatorException(
+                                OperatorReason.ProcessRejected)
                 : IsInstallDynamicOperation(request.Operation)
                     ? InstallRequests.TryGetValue(
                         request,
@@ -530,6 +584,10 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.LiveAudioAttestedProbe or
             FixedProcessOperation.ChappyInstallObserver;
 
+    private static bool IsTrialDynamicOperation(FixedProcessOperation operation) =>
+        operation is FixedProcessOperation.LiveAudioTrialVerify or
+            FixedProcessOperation.ChappyTrialObserver;
+
     private static FixedProcessRequest ExpectedInstallRequest(
         FixedProcessOperation operation,
         InstallRequestRegistration registration,
@@ -544,6 +602,22 @@ internal static class FixedProcessCatalog
                 ExpectedInstallObserver(RequireRunId(registration.ObserverRunSetId)),
             FixedProcessOperation.LiveAudioAttestedProbe when registration.Selector is not null =>
                 ExpectedLiveAudioAttestedProbe(registration.Selector.Value, secret),
+            _ => throw new OperatorException(OperatorReason.ProcessRejected),
+        };
+
+    private static FixedProcessRequest ExpectedTrialRequest(
+        FixedProcessOperation operation,
+        TrialRequestRegistration registration,
+        ReadOnlySpan<byte> secret) => operation switch
+        {
+            FixedProcessOperation.ChappyTrialObserver => ExpectedTrialObserver(
+                RequireCanonicalTrial(registration.Trial),
+                RequireRunId(registration.ObserverRunSetId)),
+            FixedProcessOperation.LiveAudioTrialVerify
+                when registration.Selector is not null => ExpectedTrialVerify(
+                    RequireCanonicalTrial(registration.Trial),
+                    registration.Selector.Value,
+                    secret),
             _ => throw new OperatorException(OperatorReason.ProcessRejected),
         };
 
@@ -597,6 +671,52 @@ internal static class FixedProcessCatalog
             timeout: TimeSpan.FromMinutes(2),
             requiresAuditedSecretChannel: true,
             secret: secret);
+
+    private static FixedProcessRequest ExpectedTrialObserver(
+        TrialDefinition trial,
+        string runSetId) => NodeReadOnly(
+        FixedProcessOperation.ChappyTrialObserver,
+        [
+            "scripts/windows/default-endpoint-observer.mjs", "check",
+            "--duration-ms", trial.ObserverDurationMilliseconds.ToString(
+                CultureInfo.InvariantCulture),
+            "--heartbeat-ms", "250",
+            "--run-set-id", RequireRunId(runSetId), "--emit-ready",
+        ],
+        TimeSpan.FromMilliseconds(
+            checked(trial.ObserverDurationMilliseconds + 60_000)),
+        maximumStdoutBytes: 64 * 1024,
+        maximumStderrBytes: 16 * 1024);
+
+    private static FixedProcessRequest ExpectedTrialVerify(
+        TrialDefinition trial,
+        JsonElement selector,
+        ReadOnlySpan<byte> secret) => new(
+        FixedProcessOperation.LiveAudioTrialVerify,
+        FixedExecutable.LiveAudio,
+        [
+            "verify", "--selector-stdin",
+            "--mode", trial.Mode,
+            "--case", trial.Case,
+            "--seconds", trial.Seconds.ToString(CultureInfo.InvariantCulture),
+        ],
+        StrictJson.Canonicalize(selector),
+        maximumStdinBytes: 2 * 1024,
+        maximumStdoutBytes: 256 * 1024,
+        maximumStderrBytes: 16 * 1024,
+        timeout: TimeSpan.FromSeconds(checked(trial.Seconds + 300)),
+        requiresAuditedSecretChannel: true,
+        secret: secret);
+
+    private static TrialDefinition RequireCanonicalTrial(TrialDefinition? trial)
+    {
+        if (trial is null || trial.Order < 1 || trial.Order > TrialMatrix.All.Count ||
+            !ReferenceEquals(TrialMatrix.All[trial.Order - 1], trial))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return trial;
+    }
 
     private static string RequireRunId(string? value)
     {
@@ -877,6 +997,7 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.WvacCoreTests or
             FixedProcessOperation.ChappyObserverPreflight or
             FixedProcessOperation.ChappyInstallObserver or
+            FixedProcessOperation.ChappyTrialObserver or
             FixedProcessOperation.ChappyTests =>
                 [
                     "ComSpec", "LOCALAPPDATA", "OS", "SystemDrive", "SystemRoot", "TEMP",
@@ -886,6 +1007,7 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.ProtectedReceiptsSelftest or
             FixedProcessOperation.LiveAudioSnapshotDigest or
             FixedProcessOperation.LiveAudioAttestedProbe or
+            FixedProcessOperation.LiveAudioTrialVerify or
             FixedProcessOperation.LiveAudioProbe or
             FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke or
             FixedProcessOperation.LiveAudioOrdinaryAudioSmoke or
@@ -1291,7 +1413,9 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(onFirstStdoutLine);
-        if (request.Operation != FixedProcessOperation.ChappyInstallObserver)
+        if (request.Operation is not (
+                FixedProcessOperation.ChappyInstallObserver or
+                FixedProcessOperation.ChappyTrialObserver))
         {
             CryptographicOperations.ZeroMemory(request.Stdin);
             CryptographicOperations.ZeroMemory(request.Secret);

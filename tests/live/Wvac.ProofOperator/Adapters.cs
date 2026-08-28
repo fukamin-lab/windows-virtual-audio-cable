@@ -205,6 +205,7 @@ internal static class ProductionWiringGuard
             !productionDriver.UsesExactWindowsSecurityRestorationPort() ||
             !productionDriver.UsesExactWindowsFinalRestorationPort() ||
             !productionDriver.UsesExactProductionInstallWindowSessionFactory() ||
+            !productionDriver.UsesExactProductionTrialSessionFactory() ||
             !productionDriver.UsesExactProductionProcessSafetyState(
                 processSafetyReader) ||
             processSafetyReader.GetType() != typeof(ProductionEphemeralProcessSafetyState))

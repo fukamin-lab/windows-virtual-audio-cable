@@ -320,7 +320,16 @@ test("security restoration is attempt-first, fixed-argv, physical, and fresh-rea
   assert.match(runbook, /exactly two new private `testsigning-on` samples/iu);
   assert.match(runbook, /preserve active mutations, required security readbacks and pending rollback attempts/iu);
   assert.match(runbook, /advancing only from `TestSigningOnReadback` to `InstallWindowStart`/u);
-  assert.match(runbook, /current next unimplemented dispatcher action is `RunInstallWindow`/u);
+  assert.match(runbook, /later source slices connect `RunInstallWindow` and `RunOneTrial`/u);
+});
+
+test("production trial source gate is one canonical authenticated invocation", () => {
+  assert.match(runbook, /fixed `RunOneTrial` composition/iu);
+  assert.match(runbook, /exactly one canonical trial from the authenticated `TrialIndex`/iu);
+  assert.match(runbook, /one pin-bound session, Job and binding.*observer READY.*fixed selector-bound verify.*observer final/isu);
+  assert.match(runbook, /terminal boundary in one authenticated invocation/iu);
+  assert.match(runbook, /interrupted TrialStep 1 or 2 is never corrected or retried/iu);
+  assert.match(runbook, /production approval issuer remains unavailable/iu);
 });
 
 test("every proof executable is resolved from a fixed path and never launched by bare name", () => {

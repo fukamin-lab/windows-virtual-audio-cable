@@ -80,6 +80,20 @@ internal sealed record InstallWindowCompleteEvidenceV2(
     int DiagnosticProbeSecondExitCode,
     JsonElement AnalyzerSelftest);
 
+internal sealed record TrialObserverReadyEvidenceV2(
+    string ObserverRunSetId,
+    JsonElement ReadyPublic);
+
+internal sealed record TrialVerifyEvidenceV2(
+    JsonElement PublicResult,
+    int ProcessExitCode);
+
+internal sealed record TrialObserverCompleteEvidenceV2(
+    string ObserverRunSetId,
+    JsonElement ReadyPublic,
+    JsonElement FinalPublic,
+    int ProcessExitCode);
+
 internal sealed record EndpointSelectorAsset(
     string RunId,
     string DeviceInstanceId,
@@ -1440,6 +1454,32 @@ internal sealed class ReceiptOperatorFacade
             ["analyzerSelftest"] = evidence.AnalyzerSelftest,
         });
         return Append("install-window-complete", payload);
+    }
+
+    internal RecoverySnapshot RecordTrialObserverReady(
+        TrialObserverReadyEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        string runId = _store.DiscoverVerifiedActiveRunId();
+        _ = _store.RecordTrialObserverReady(runId, evidence);
+        return _store.ReadRecoverySnapshot();
+    }
+
+    internal RecoverySnapshot RecordTrialVerifyComplete(TrialVerifyEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        string runId = _store.DiscoverVerifiedActiveRunId();
+        _ = _store.RecordTrialVerifyComplete(runId, evidence);
+        return _store.ReadRecoverySnapshot();
+    }
+
+    internal RecoverySnapshot RecordTrialObserverComplete(
+        TrialObserverCompleteEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        string runId = _store.DiscoverVerifiedActiveRunId();
+        _ = _store.RecordTrialObserverComplete(runId, evidence);
+        return _store.ReadRecoverySnapshot();
     }
 
     internal SignedPackageAsset ReadSignedPackage() => _store.ReadSignedPackageAsset();

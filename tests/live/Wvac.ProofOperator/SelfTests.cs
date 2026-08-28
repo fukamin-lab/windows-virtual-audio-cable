@@ -26,6 +26,7 @@ internal static class SelfTests
             ProductionPreSecurityReadbackDriverIntegrationTests();
             ProductionBitLockerSuspensionDriverIntegrationTests();
             ProductionInstallWindowDriverIntegrationTests();
+            ProductionRunOneTrialDriverIntegrationTests();
             WindowsSignedAssetsCreationPortPureTests();
             ProductionReceiptIndexDriverIntegrationTests();
             ProductionJournalAbortDriverIntegrationTests();
@@ -2329,6 +2330,118 @@ internal static class SelfTests
                 ProductionProofAdvanceStop.AppendFailureNoRetry &&
             uncertainRootRollback.CallCount == 0);
     }
+
+    private static void ProductionRunOneTrialDriverIntegrationTests()
+    {
+        using (TempReceiptScope scope = CreateTrialsScope("success"))
+        {
+            var factory = new FakeTrialSessionFactory();
+            ProductionProofExecutionOutcome outcome = RunOneTrial(scope, factory);
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(outcome.Succeeded &&
+                outcome.Stop == ProductionProofAdvanceStop.TrialBoundary &&
+                after.Phase == nameof(ProductionProofWorkflowPhase.Trials) &&
+                after.TrialIndex == 1 && after.TrialStep == 0 &&
+                !after.Aborted && !after.FailureRecorded &&
+                factory.OpenCount == 1 &&
+                factory.Session is { StartCount: 1, VerifyCount: 1,
+                    ObserverCompleteCount: 1, AbortCalled: false });
+        }
+
+        using (TempReceiptScope scope = CreateTrialsScope("verify-failure"))
+        {
+            var factory = new FakeTrialSessionFactory(verifyPass: false);
+            ProductionProofExecutionOutcome outcome = RunOneTrial(scope, factory);
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!outcome.Succeeded && after.Aborted &&
+                after.RestorationRequired && after.TrialIndex == 0 &&
+                after.TrialStep == 1 && factory.Session is
+                    { StartCount: 1, VerifyCount: 1,
+                      ObserverCompleteCount: 0, AbortCalled: true });
+            Require(ProductionProofWorkflowDispatch.Select(after).Action !=
+                ProductionProofWorkflowAction.RunOneTrial);
+        }
+
+        using (TempReceiptScope scope = CreateTrialsScope("drain-uncertain"))
+        {
+            var safety = new ProductionEphemeralProcessSafetyState();
+            var factory = new FakeTrialSessionFactory(
+                throwOnVerify: true,
+                drainSucceeds: false);
+            ProductionProofExecutionOutcome outcome = RunOneTrial(
+                scope,
+                factory,
+                safety);
+            Require(!outcome.Succeeded && scope.Facade.Verify().Aborted &&
+                safety.Read().ProcessMayBeAlive);
+            ProductionProofExecutionOutcome blocked =
+                new ProductionReceiptStoreStepExecutor(factory, safety)
+                    .ExecuteAsync(
+                        scope.Facade,
+                        ProductionProofWorkflowAction.RunOneTrial,
+                        CancellationToken.None).GetAwaiter().GetResult();
+            Require(!blocked.Succeeded &&
+                blocked.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry &&
+                factory.OpenCount == 1);
+        }
+
+        using (TempReceiptScope scope = CreateTrialsScope("commit-replay"))
+        {
+            Action crash = () => scope.Store.CrashPoint =
+                AtomicWriteCrashPoint.AfterCommitAtomicRename;
+            var factory = new FakeTrialSessionFactory(
+                beforeReadyReturn: crash,
+                beforeVerifyReturn: crash,
+                beforeObserverReturn: crash);
+            ProductionProofExecutionOutcome outcome = RunOneTrial(scope, factory);
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(outcome.Succeeded &&
+                outcome.Stop == ProductionProofAdvanceStop.TrialBoundary &&
+                after.TrialIndex == 1 && after.TrialStep == 0 &&
+                !after.FailureRecorded && !after.Aborted);
+        }
+    }
+
+    private static TempReceiptScope CreateTrialsScope(string label)
+    {
+        byte[] inf = Encoding.UTF8.GetBytes($"trial-{label}-inf");
+        byte[] sys = Encoding.UTF8.GetBytes($"trial-{label}-sys");
+        byte[] cat = Encoding.UTF8.GetBytes($"trial-{label}-cat");
+        TempReceiptScope scope = new();
+        try
+        {
+            AdvanceToInstallWindowStart(scope, inf, sys, cat);
+            WorkflowStepResult install = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeInstallWindowSessionFactory())).AdvanceAsync(
+                        scope.Facade,
+                        scope.Facade.Verify(),
+                        CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot state = scope.Facade.Verify();
+            Require(install.Succeeded &&
+                state.Phase == nameof(ProductionProofWorkflowPhase.Trials) &&
+                state.TrialIndex == 0 && state.TrialStep == 0 &&
+                ProductionProofWorkflowDispatch.Select(state).Action ==
+                    ProductionProofWorkflowAction.RunOneTrial);
+            return scope;
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
+    private static ProductionProofExecutionOutcome RunOneTrial(
+        TempReceiptScope scope,
+        FakeTrialSessionFactory factory,
+        ProductionEphemeralProcessSafetyState? safety = null) =>
+        new ProductionReceiptStoreStepExecutor(
+            factory,
+            safety ?? new ProductionEphemeralProcessSafetyState()).ExecuteAsync(
+                scope.Facade,
+                ProductionProofWorkflowAction.RunOneTrial,
+                CancellationToken.None).GetAwaiter().GetResult();
 
     private static void AdvanceToInstallWindowStart(
         TempReceiptScope scope,
@@ -4979,6 +5092,8 @@ internal static class SelfTests
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactProductionInstallWindowSessionFactory());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactProductionTrialSessionFactory());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactProductionProcessSafetyState(
                 productionProcessSafetyReader));
         Require(productionProcessSafetyReader.GetType() ==
@@ -6323,6 +6438,21 @@ internal static class SelfTests
         Require(observer.Timeout == TimeSpan.FromMinutes(11));
         Require(FixedProcessCatalog.Validate(observer));
 
+        TrialDefinition trial = TrialMatrix.All[0];
+        (FixedProcessRequest trialObserver, string trialRunSetId) =
+            FixedProcessCatalog.CreateTrialObserver(trial);
+        Require(Guid.TryParseExact(trialRunSetId, "D", out Guid trialRunId) &&
+            trialRunId.Version == 4);
+        Require(trialObserver.Executable == FixedExecutable.Node);
+        Require(trialObserver.Arguments.SequenceEqual(
+        [
+            "scripts/windows/default-endpoint-observer.mjs", "check",
+            "--duration-ms", trial.ObserverDurationMilliseconds.ToString(),
+            "--heartbeat-ms", "250", "--run-set-id", trialRunSetId,
+            "--emit-ready",
+        ], StringComparer.Ordinal));
+        Require(FixedProcessCatalog.Validate(trialObserver));
+
         byte[] attestedSecret = Enumerable.Range(1, 32)
             .Select(static value => (byte)value).ToArray();
         FixedProcessRequest attested =
@@ -6343,12 +6473,37 @@ internal static class SelfTests
         CryptographicOperations.ZeroMemory(attested.Secret);
         CryptographicOperations.ZeroMemory(attestedSecret);
 
+        byte[] trialSecret = Enumerable.Range(2, 32)
+            .Select(static value => (byte)value).ToArray();
+        FixedProcessRequest trialVerify = FixedProcessCatalog.CreateTrialVerify(
+            trial,
+            new EndpointSelectorAsset(
+                TestRunId,
+                "ROOT\\FUKAMINVIRTUALAUDIOCABLE\\WVAC_" +
+                    Guid.ParseExact(TestRunId, "D").ToString("N")
+                        .ToUpperInvariant(),
+                "oem42.inf"),
+            trialSecret);
+        Require(trialVerify.Executable == FixedExecutable.LiveAudio);
+        Require(trialVerify.Arguments.SequenceEqual(
+        [
+            "verify", "--selector-stdin", "--mode", trial.Mode,
+            "--case", trial.Case, "--seconds", trial.Seconds.ToString(),
+        ], StringComparer.Ordinal));
+        Require(trialVerify.RequiresAuditedSecretChannel &&
+            trialVerify.Secret.AsSpan().SequenceEqual(trialSecret));
+        Require(FixedProcessCatalog.Validate(trialVerify));
+        CryptographicOperations.ZeroMemory(trialVerify.Secret);
+        CryptographicOperations.ZeroMemory(trialSecret);
+
         foreach (FixedProcessOperation installOperation in new[]
         {
             FixedProcessOperation.AddRootDevice,
             FixedProcessOperation.AddDriverPackage,
             FixedProcessOperation.LiveAudioAttestedProbe,
             FixedProcessOperation.ChappyInstallObserver,
+            FixedProcessOperation.LiveAudioTrialVerify,
+            FixedProcessOperation.ChappyTrialObserver,
         })
         {
             ExpectReason(
@@ -6654,6 +6809,8 @@ internal static class SelfTests
                     FixedProcessOperation.DeleteDriverPackage or
                     FixedProcessOperation.LiveAudioAttestedProbe or
                     FixedProcessOperation.ChappyInstallObserver or
+                    FixedProcessOperation.LiveAudioTrialVerify or
+                    FixedProcessOperation.ChappyTrialObserver or
                     FixedProcessOperation.SignRunCopySys or
                     FixedProcessOperation.RegenerateRunCopyCatalog or
                     FixedProcessOperation.SignRunCopyCatalog or
@@ -11747,6 +11904,124 @@ internal static class SelfTests
             return ValueTask.FromResult(Wvac.ProtectedReceipts.SelfTests
                 .InstallWindowCompleteEvidenceForOperatorSelfTest(_manifest)
                 .AnalyzerSelftest);
+        }
+
+        public ValueTask<bool> AbortAndDrainAsync()
+        {
+            AbortCalled = true;
+            return ValueTask.FromResult(drainSucceeds);
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FakeTrialSessionFactory(
+        bool verifyPass = true,
+        bool observerPass = true,
+        bool throwOnVerify = false,
+        bool drainSucceeds = true,
+        Action? beforeReadyReturn = null,
+        Action? beforeVerifyReturn = null,
+        Action? beforeObserverReturn = null) : ITrialSessionFactory
+    {
+        internal int OpenCount { get; private set; }
+
+        internal FakeTrialSession? Session { get; private set; }
+
+        public ValueTask<ITrialSession?> OpenAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(++OpenCount == 1);
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            RecoverySnapshot state = receiptAuthority.Verify();
+            Require(state.Phase == nameof(ProductionProofWorkflowPhase.Trials) &&
+                state.TrialStep == 0 && state.TrialIndex >= 0 &&
+                state.TrialIndex < TrialMatrix.All.Count &&
+                ProductionProofWorkflowDispatch.Select(state).Action ==
+                    ProductionProofWorkflowAction.RunOneTrial);
+            Session = new FakeTrialSession(
+                receiptAuthority,
+                state.TrialIndex,
+                verifyPass,
+                observerPass,
+                throwOnVerify,
+                drainSucceeds,
+                beforeReadyReturn,
+                beforeVerifyReturn,
+                beforeObserverReturn);
+            return ValueTask.FromResult<ITrialSession?>(Session);
+        }
+    }
+
+    private sealed class FakeTrialSession(
+        ReceiptOperatorFacade receiptAuthority,
+        int trialIndex,
+        bool verifyPass,
+        bool observerPass,
+        bool throwOnVerify,
+        bool drainSucceeds,
+        Action? beforeReadyReturn,
+        Action? beforeVerifyReturn,
+        Action? beforeObserverReturn) : ITrialSession
+    {
+        private readonly StoredManifest _manifest = receiptAuthority.ReadManifest();
+
+        internal int StartCount { get; private set; }
+
+        internal int VerifyCount { get; private set; }
+
+        internal int ObserverCompleteCount { get; private set; }
+
+        internal bool AbortCalled { get; private set; }
+
+        public ValueTask<TrialObserverReadyEvidenceV2> StartObserverAsync(
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(++StartCount == 1);
+            TrialObserverReadyEvidenceV2 evidence =
+                Wvac.ProtectedReceipts.SelfTests
+                    .TrialObserverReadyEvidenceForOperatorSelfTest(
+                        _manifest,
+                        trialIndex);
+            beforeReadyReturn?.Invoke();
+            return ValueTask.FromResult(evidence);
+        }
+
+        public ValueTask<TrialVerifyEvidenceV2> RunVerifyOnceAsync(
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(++VerifyCount == 1);
+            if (throwOnVerify)
+            {
+                throw new OperatorException(OperatorReason.EvidenceGateFailed);
+            }
+            TrialVerifyEvidenceV2 evidence = Wvac.ProtectedReceipts.SelfTests
+                .TrialVerifyEvidenceForOperatorSelfTest(
+                    _manifest,
+                    trialIndex,
+                    verifyPass);
+            beforeVerifyReturn?.Invoke();
+            return ValueTask.FromResult(evidence);
+        }
+
+        public ValueTask<TrialObserverCompleteEvidenceV2> CompleteObserverAsync(
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(++ObserverCompleteCount == 1);
+            TrialObserverCompleteEvidenceV2 evidence =
+                Wvac.ProtectedReceipts.SelfTests
+                    .TrialObserverCompleteEvidenceForOperatorSelfTest(
+                        _manifest,
+                        trialIndex,
+                        observerPass);
+            beforeObserverReturn?.Invoke();
+            return ValueTask.FromResult(evidence);
         }
 
         public ValueTask<bool> AbortAndDrainAsync()

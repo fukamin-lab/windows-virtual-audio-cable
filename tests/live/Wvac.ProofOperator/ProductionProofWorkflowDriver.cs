@@ -374,6 +374,7 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     private readonly ISecurityRestorationPort _securityRestorationPort;
     private readonly IFinalRestorationPort _finalRestorationPort;
     private readonly IInstallWindowSessionFactory _installWindowSessionFactory;
+    private readonly ITrialSessionFactory _trialSessionFactory;
     private readonly ProductionEphemeralProcessSafetyState _processSafetyState;
 
     internal ProductionReceiptStoreStepExecutor()
@@ -517,6 +518,41 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     }
 
     internal ProductionReceiptStoreStepExecutor(
+        ITrialSessionFactory trialSessionFactory)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            UnavailableDriverPackageRollbackPort.Instance,
+            UnavailableCertificateRollbackPort.Instance,
+            UnavailableSecurityRestorationPort.Instance,
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance,
+            UnavailableSignedAssetsCreationPort.Instance,
+            UnavailableBitLockerSuspensionPort.Instance,
+            installWindowSessionFactory: null,
+            processSafetyState: null,
+            trialSessionFactory: trialSessionFactory)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        ITrialSessionFactory trialSessionFactory,
+        ProductionEphemeralProcessSafetyState processSafetyState)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            UnavailableDriverPackageRollbackPort.Instance,
+            UnavailableCertificateRollbackPort.Instance,
+            UnavailableSecurityRestorationPort.Instance,
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance,
+            UnavailableSignedAssetsCreationPort.Instance,
+            UnavailableBitLockerSuspensionPort.Instance,
+            installWindowSessionFactory: null,
+            processSafetyState: processSafetyState,
+            trialSessionFactory: trialSessionFactory)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
         IRootDeviceRollbackPort rootDeviceRollbackPort,
         IInstallWindowSessionFactory installWindowSessionFactory,
         ProductionEphemeralProcessSafetyState processSafetyState)
@@ -618,7 +654,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         ISignedAssetsCreationPort signedAssetsCreationPort,
         IBitLockerSuspensionPort? bitLockerSuspensionPort = null,
         IInstallWindowSessionFactory? installWindowSessionFactory = null,
-        ProductionEphemeralProcessSafetyState? processSafetyState = null)
+        ProductionEphemeralProcessSafetyState? processSafetyState = null,
+        ITrialSessionFactory? trialSessionFactory = null)
     {
         _rootDeviceRollbackPort = rootDeviceRollbackPort ??
             throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
@@ -638,6 +675,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             throw new ArgumentNullException(nameof(finalRestorationPort));
         _installWindowSessionFactory = installWindowSessionFactory ??
             new ProductionInstallWindowSessionFactory();
+        _trialSessionFactory = trialSessionFactory ??
+            new ProductionTrialSessionFactory();
         _processSafetyState = processSafetyState ??
             new ProductionEphemeralProcessSafetyState();
     }
@@ -686,6 +725,9 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     internal bool UsesExactProductionInstallWindowSessionFactory() =>
         _installWindowSessionFactory.GetType() ==
             typeof(ProductionInstallWindowSessionFactory);
+
+    internal bool UsesExactProductionTrialSessionFactory() =>
+        _trialSessionFactory.GetType() == typeof(ProductionTrialSessionFactory);
 
     internal bool UsesExactProductionProcessSafetyState(
         IEphemeralProcessSafetyReader processSafetyReader) =>
@@ -772,6 +814,10 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RunInstallWindow =>
                 await ExecuteInstallWindowAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RunOneTrial =>
+                await ExecuteOneTrialAsync(
                     receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
@@ -1176,6 +1222,198 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             }
             return ProductionProofExecutionOutcome.FirstFailure(
                 OperatorReason.EvidenceGateFailed);
+        }
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome> ExecuteOneTrialAsync(
+        ReceiptOperatorFacade receiptAuthority,
+        CancellationToken cancellationToken)
+    {
+        RecoverySnapshot initial;
+        try
+        {
+            initial = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(initial).Action !=
+                    ProductionProofWorkflowAction.RunOneTrial ||
+                initial.Phase != nameof(ProductionProofWorkflowPhase.Trials) ||
+                initial.TrialStep != 0 || initial.TrialIndex < 0 ||
+                initial.TrialIndex >= TrialMatrix.All.Count)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        using ProductionEphemeralProcessSafetyState.ProcessActivity processActivity =
+            _processSafetyState.BeginProcessActivity();
+        ITrialSession? opened;
+        try
+        {
+            opened = await _trialSessionFactory.OpenAsync(
+                receiptAuthority,
+                initial.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            opened = null;
+        }
+        if (opened is null)
+        {
+            ProductionProofExecutionOutcome abort = ExecuteJournalAbort(
+                receiptAuthority,
+                ProductionProofWorkflowAction.RecordInterruptedTrialAbort);
+            return abort.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry
+                ? abort
+                : ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+        }
+
+        await using ITrialSession session = opened;
+        bool processActivityClosed = false;
+        async ValueTask<bool> DrainAndCloseProcessActivityAsync()
+        {
+            if (processActivityClosed)
+            {
+                return !_processSafetyState.Read().ProcessMayBeAlive;
+            }
+            bool drained = await session.AbortAndDrainAsync().ConfigureAwait(false);
+            if (drained)
+            {
+                processActivity.ConfirmNotCreatedOrDescendantsZero();
+            }
+            else
+            {
+                processActivity.Dispose();
+                _processSafetyState.MarkProcessUncertain();
+            }
+            processActivityClosed = true;
+            return drained;
+        }
+
+        async ValueTask<ProductionProofExecutionOutcome> CloseFailedTrialAsync(
+            ProductionProofWorkflowAction abortAction)
+        {
+            _ = await DrainAndCloseProcessActivityAsync().ConfigureAwait(false);
+            ProductionProofExecutionOutcome abort = ExecuteJournalAbort(
+                receiptAuthority,
+                abortAction);
+            return abort.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry
+                ? abort
+                : ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+        }
+
+        try
+        {
+            RecoverySnapshot fresh = receiptAuthority.Verify();
+            if (fresh.RunId != initial.RunId ||
+                ProductionProofWorkflowDispatch.Select(fresh).Action !=
+                    ProductionProofWorkflowAction.RunOneTrial ||
+                fresh.TrialIndex != initial.TrialIndex || fresh.TrialStep != 0)
+            {
+                return await CloseFailedTrialAsync(
+                    ProductionProofWorkflowAction.RecordInterruptedTrialAbort)
+                    .ConfigureAwait(false);
+            }
+
+            TrialObserverReadyEvidenceV2 ready = await session.StartObserverAsync(
+                cancellationToken).ConfigureAwait(false);
+            RecoverySnapshot afterReady = AppendTrialRecord(
+                receiptAuthority,
+                initial,
+                expectedBeforeStep: 0,
+                append: () => receiptAuthority.RecordTrialObserverReady(ready),
+                after => after.TrialIndex == initial.TrialIndex &&
+                    after.TrialStep == 1 && !after.FailureRecorded);
+            if (afterReady.FailureRecorded)
+            {
+                return await CloseFailedTrialAsync(
+                    ProductionProofWorkflowAction.RecordFailureAbort)
+                    .ConfigureAwait(false);
+            }
+
+            TrialVerifyEvidenceV2 verify = await session.RunVerifyOnceAsync(
+                cancellationToken).ConfigureAwait(false);
+            RecoverySnapshot afterVerify = AppendTrialRecord(
+                receiptAuthority,
+                initial,
+                expectedBeforeStep: 1,
+                append: () => receiptAuthority.RecordTrialVerifyComplete(verify),
+                after => after.TrialIndex == initial.TrialIndex &&
+                    ((after.TrialStep == 2 && !after.FailureRecorded) ||
+                     (after.TrialStep == 1 && after.FailureRecorded)));
+            if (afterVerify.FailureRecorded)
+            {
+                return await CloseFailedTrialAsync(
+                    ProductionProofWorkflowAction.RecordFailureAbort)
+                    .ConfigureAwait(false);
+            }
+
+            TrialObserverCompleteEvidenceV2 observer =
+                await session.CompleteObserverAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            RecoverySnapshot afterObserver = AppendTrialRecord(
+                receiptAuthority,
+                initial,
+                expectedBeforeStep: 2,
+                append: () => receiptAuthority.RecordTrialObserverComplete(observer),
+                after =>
+                    (after.TrialIndex == initial.TrialIndex + 1 &&
+                     after.TrialStep == 0 && !after.FailureRecorded) ||
+                    (after.TrialIndex == initial.TrialIndex &&
+                     after.TrialStep == 2 && after.FailureRecorded));
+            if (afterObserver.FailureRecorded)
+            {
+                return await CloseFailedTrialAsync(
+                    ProductionProofWorkflowAction.RecordFailureAbort)
+                    .ConfigureAwait(false);
+            }
+
+            processActivity.ConfirmNotCreatedOrDescendantsZero();
+            processActivityClosed = true;
+            return ProductionProofExecutionOutcome.TrialCompleted();
+        }
+        catch
+        {
+            return await CloseFailedTrialAsync(
+                ProductionProofWorkflowAction.RecordInterruptedTrialAbort)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static RecoverySnapshot AppendTrialRecord(
+        ReceiptOperatorFacade receiptAuthority,
+        RecoverySnapshot initial,
+        int expectedBeforeStep,
+        Func<RecoverySnapshot> append,
+        Func<RecoverySnapshot, bool> exactPostcondition)
+    {
+        RecoverySnapshot before = receiptAuthority.Verify();
+        if (before.RunId != initial.RunId ||
+            before.Phase != nameof(ProductionProofWorkflowPhase.Trials) ||
+            before.TrialIndex != initial.TrialIndex ||
+            before.TrialStep != expectedBeforeStep || before.Aborted)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        try
+        {
+            return append();
+        }
+        catch (ReceiptException)
+        {
+            RecoverySnapshot fresh = receiptAuthority.Verify();
+            if (fresh.RunId == initial.RunId && exactPostcondition(fresh))
+            {
+                return fresh;
+            }
+            throw;
         }
     }
 
@@ -5932,6 +6170,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactProductionInstallWindowSessionFactory() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
         receiptExecutor.UsesExactProductionInstallWindowSessionFactory();
+
+    internal bool UsesExactProductionTrialSessionFactory() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactProductionTrialSessionFactory();
 
     internal bool UsesExactProductionProcessSafetyState(
         IEphemeralProcessSafetyReader processSafetyReader) =>

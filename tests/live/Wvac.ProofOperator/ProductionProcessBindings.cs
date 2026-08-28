@@ -1102,7 +1102,9 @@ internal sealed class PinBoundProcessSession : IDisposable
         lock (_gate)
         {
             if (_disposed || !_pinSamplesTransferred || !_controller.IsActive ||
-                request.Operation != FixedProcessOperation.ChappyInstallObserver ||
+                request.Operation is not (
+                    FixedProcessOperation.ChappyInstallObserver or
+                    FixedProcessOperation.ChappyTrialObserver) ||
                 _runner is not IFixedReadyProcessRunner readyRunner)
             {
                 CryptographicOperations.ZeroMemory(request.Stdin);
@@ -2289,12 +2291,14 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.ProtectedReceiptsSelftest,
         FixedProcessOperation.LiveAudioSnapshotDigest,
         FixedProcessOperation.LiveAudioAttestedProbe,
+        FixedProcessOperation.LiveAudioTrialVerify,
         FixedProcessOperation.LiveAudioProbe,
         FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke,
         FixedProcessOperation.LiveAudioOrdinaryAudioSmoke,
         FixedProcessOperation.LiveAudioSelftest,
         FixedProcessOperation.ChappyObserverPreflight,
         FixedProcessOperation.ChappyInstallObserver,
+        FixedProcessOperation.ChappyTrialObserver,
     ];
     private static readonly string[] RequiredReadinessLogicalIds =
     [
@@ -2463,7 +2467,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             _ => throw new OperatorException(OperatorReason.ProcessRejected),
         };
         string workingDirectory = operation is FixedProcessOperation.ChappyObserverPreflight or
-                FixedProcessOperation.ChappyInstallObserver
+                FixedProcessOperation.ChappyInstallObserver or
+                FixedProcessOperation.ChappyTrialObserver
                 ? _observerRoot
                 : _wvacRoot;
         return new FixedProcessLocation(
@@ -2729,6 +2734,12 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             .. outputMemberships,
             .. loaderSearchClosure,
             .. dotnetNonLoaderClosure]));
+        result.Add(FixedProcessOperation.LiveAudioTrialVerify, Unique([
+            .. liveClosure.Where(static path =>
+                path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
+            .. outputMemberships,
+            .. loaderSearchClosure,
+            .. dotnetNonLoaderClosure]));
         result.Add(FixedProcessOperation.LiveAudioProbe, Unique([
             .. liveClosure.Where(static path =>
                 path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
@@ -2756,6 +2767,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         result.Add(FixedProcessOperation.ChappyObserverPreflight, Unique([
             .. observerClosure, .. outputMemberships, .. loaderSearchClosure]));
         result.Add(FixedProcessOperation.ChappyInstallObserver, Unique([
+            .. observerClosure, .. outputMemberships, .. loaderSearchClosure]));
+        result.Add(FixedProcessOperation.ChappyTrialObserver, Unique([
             .. observerClosure, .. outputMemberships, .. loaderSearchClosure]));
         if (SessionOperationValues.Any(operation =>
                 !result.TryGetValue(operation, out IReadOnlyList<FixedBindingPath>? paths) ||
@@ -3147,11 +3160,13 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.ResumeBitLockerSystemVolume =>
             FixedExecutable.WindowsPowerShell,
         FixedProcessOperation.ChappyObserverPreflight or
-        FixedProcessOperation.ChappyInstallObserver => FixedExecutable.Node,
+        FixedProcessOperation.ChappyInstallObserver or
+        FixedProcessOperation.ChappyTrialObserver => FixedExecutable.Node,
         FixedProcessOperation.ProtectedReceiptsRootAbsent or
         FixedProcessOperation.ProtectedReceiptsSelftest => FixedExecutable.ProtectedReceipts,
         FixedProcessOperation.LiveAudioSnapshotDigest or
         FixedProcessOperation.LiveAudioAttestedProbe or
+        FixedProcessOperation.LiveAudioTrialVerify or
         FixedProcessOperation.LiveAudioProbe or
         FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke or
         FixedProcessOperation.LiveAudioOrdinaryAudioSmoke or

@@ -604,6 +604,48 @@ internal sealed class ReceiptStore
         });
     }
 
+    internal StoreOutcome RecordTrialObserverReady(
+        string runId,
+        TrialObserverReadyEvidenceV2 evidence) =>
+        MutateExisting(runId, (runPath, key, state, records) =>
+        {
+            JsonElement payload = state.CreateTrialObserverReadyPayload(evidence);
+            AppendLocked(
+                runPath,
+                key,
+                state,
+                records,
+                new AppendRequest(runId, "observer-ready", payload));
+        });
+
+    internal StoreOutcome RecordTrialVerifyComplete(
+        string runId,
+        TrialVerifyEvidenceV2 evidence) =>
+        MutateExisting(runId, (runPath, key, state, records) =>
+        {
+            JsonElement payload = state.CreateTrialVerifyPayload(evidence);
+            AppendLocked(
+                runPath,
+                key,
+                state,
+                records,
+                new AppendRequest(runId, "verify-complete", payload));
+        });
+
+    internal StoreOutcome RecordTrialObserverComplete(
+        string runId,
+        TrialObserverCompleteEvidenceV2 evidence) =>
+        MutateExisting(runId, (runPath, key, state, records) =>
+        {
+            JsonElement payload = state.CreateTrialObserverCompletePayload(evidence);
+            AppendLocked(
+                runPath,
+                key,
+                state,
+                records,
+                new AppendRequest(runId, "observer-complete", payload));
+        });
+
     internal StoreOutcome RecordSignedAssets(string runId)
     {
         return MutateExisting(runId, (runPath, key, state, records) =>

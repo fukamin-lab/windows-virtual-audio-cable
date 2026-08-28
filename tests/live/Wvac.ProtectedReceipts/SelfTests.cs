@@ -6604,6 +6604,51 @@ internal static class SelfTests
                 TestSourceVerification()["liveHarnessSelftest"]));
     }
 
+    internal static TrialObserverReadyEvidenceV2
+        TrialObserverReadyEvidenceForOperatorSelfTest(
+            StoredManifest manifest,
+            int trialIndex = 0)
+    {
+        _ = manifest;
+        TrialDefinition trial = TrialMatrix.All[trialIndex];
+        return new TrialObserverReadyEvidenceV2(
+            ObserverRunSetId(trial.Order),
+            StrictJson.ToElement(ObserverPublicReady()));
+    }
+
+    internal static TrialVerifyEvidenceV2
+        TrialVerifyEvidenceForOperatorSelfTest(
+            StoredManifest manifest,
+            int trialIndex = 0,
+            bool pass = true)
+    {
+        _ = manifest;
+        TrialDefinition trial = TrialMatrix.All[trialIndex];
+        return new TrialVerifyEvidenceV2(
+            StrictJson.ToElement(VerifyPublicResult(
+                trial,
+                Hash("attestation"),
+                pass ? "verify_pass" : "runtime_failure",
+                pass)),
+            pass ? 0 : 8);
+    }
+
+    internal static TrialObserverCompleteEvidenceV2
+        TrialObserverCompleteEvidenceForOperatorSelfTest(
+            StoredManifest manifest,
+            int trialIndex = 0,
+            bool pass = true)
+    {
+        _ = manifest;
+        TrialDefinition trial = TrialMatrix.All[trialIndex];
+        string runSetId = ObserverRunSetId(trial.Order);
+        return new TrialObserverCompleteEvidenceV2(
+            runSetId,
+            StrictJson.ToElement(ObserverPublicReady()),
+            StrictJson.ToElement(ObserverPublicSummary(pass)),
+            pass ? 0 : 3);
+    }
+
     internal static byte[] JsonBytes<T>(T value)
     {
         return JsonSerializer.SerializeToUtf8Bytes(value);
