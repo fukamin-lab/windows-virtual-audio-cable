@@ -653,6 +653,10 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RequestSecureBootDisable =>
                 ExecuteSecureBootDisableRequest(receiptAuthority),
+            ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable =>
+                await ExecuteReconcileStartedSecureBootDisableAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -770,6 +774,93 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             return RecoverAppendFailure(
                 receiptAuthority,
                 ProductionProofWorkflowAction.RequestSecureBootDisable,
+                before,
+                intended);
+        }
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteReconcileStartedSecureBootDisableAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        SecurityRestorationReadback readback;
+        try
+        {
+            readback = await _securityRestorationPort.CollectReadbackAsync(
+                "secure-boot-off",
+                before.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        if (!readback.Valid || readback.Payload is null)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        System.Text.Json.JsonElement payload = readback.Payload.Value;
+        string evidenceSha256 = CanonicalSha256(payload);
+        SecureBootDisableReconciliationStatus status;
+        try
+        {
+            status = receiptAuthority.ClassifySecureBootDisableReconciliation(
+                payload,
+                evidenceSha256);
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        if (status == SecureBootDisableReconciliationStatus.PhysicalActionPending)
+        {
+            return ProductionProofExecutionOutcome.PhysicalActionRequired();
+        }
+        if (status != SecureBootDisableReconciliationStatus.Ready)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        ProductionProofExecutionOutcome intended =
+            ProductionProofExecutionOutcome.StepCompleted();
+        try
+        {
+            _ = receiptAuthority.RecordSecureBootDisableMutationComplete(
+                evidenceSha256);
+            return intended;
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable,
                 before,
                 intended);
         }

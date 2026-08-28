@@ -4986,10 +4986,14 @@ internal static class SelfTests
         bool pass = true,
         string? bootTimeOverride = null,
         StoredManifest? manifest = null,
-        string? bitLockerVolumeIdentitySha256 = null)
+        string? bitLockerVolumeIdentitySha256 = null,
+        bool? secureBootOverride = null)
     {
         StoredManifest selectedManifest = manifest ?? TestStoredManifest();
-        JsonElement sample = TestReadinessSample(phase, drift: !pass);
+        JsonElement sample = TestReadinessSample(
+            phase,
+            drift: !pass,
+            secureBootOverride);
         JsonElement pin = selectedManifest.PreflightEvidence.GetProperty("pinSamples")[0];
         string bootTime = bootTimeOverride ?? phase switch
         {
@@ -5018,13 +5022,15 @@ internal static class SelfTests
         bool pass = true,
         string? bootTimeOverride = null,
         StoredManifest? manifest = null,
-        string? bitLockerVolumeIdentitySha256 = null) =>
+        string? bitLockerVolumeIdentitySha256 = null,
+        bool? secureBootOverride = null) =>
         SecurityPayload(
             phase,
             pass,
             bootTimeOverride,
             manifest,
-            bitLockerVolumeIdentitySha256);
+            bitLockerVolumeIdentitySha256,
+            secureBootOverride);
 
     internal static JsonElement ReadinessForOperatorSelfTest(
         string phase,
@@ -6432,10 +6438,14 @@ internal static class SelfTests
         };
     }
 
-    private static JsonElement TestReadinessSample(string phase, bool drift = false)
+    private static JsonElement TestReadinessSample(
+        string phase,
+        bool drift = false,
+        bool? secureBootOverride = null)
     {
-        bool secureBoot = phase is "pre-security" or "bitlocker-suspended" or
-            "testsigning-restored" or "secure-boot-on" or "bitlocker-on";
+        bool secureBoot = secureBootOverride ??
+            phase is "pre-security" or "bitlocker-suspended" or
+                "testsigning-restored" or "secure-boot-on" or "bitlocker-on";
         bool testSigning = phase == "testsigning-on";
         string protection = phase is "pre-security" or "bitlocker-on" ? "On" : "Off";
         bool bcdPresent = testSigning;

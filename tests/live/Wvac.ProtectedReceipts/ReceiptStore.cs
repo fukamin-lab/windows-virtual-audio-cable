@@ -364,6 +364,49 @@ internal sealed class ReceiptStore
                     StringComparer.Ordinal);
         });
 
+    internal SecureBootDisableReconciliationStatus
+        ClassifySecureBootDisableReconciliation(
+        JsonElement completionPayload,
+        JsonElement readbackPayload) =>
+        WithVerifiedActiveRun((_, _, state) =>
+        {
+            RecoverySnapshot before = state.ToRecoverySnapshot();
+            try
+            {
+                state.Apply("mutation-complete", completionPayload.Clone());
+            }
+            catch (ReceiptException)
+            {
+                return SecureBootDisableReconciliationStatus.Invalid;
+            }
+            RecoverySnapshot completed = state.ToRecoverySnapshot();
+            SecureBootDisableReconciliationStatus status =
+                state.ClassifySecureBootDisableReadback(readbackPayload);
+            if (status != SecureBootDisableReconciliationStatus.Ready)
+            {
+                return status;
+            }
+            state.Apply("security-readback", readbackPayload.Clone());
+            RecoverySnapshot readBack = state.ToRecoverySnapshot();
+            return before.Phase == nameof(ForwardPhase.SecureBootCompleted) &&
+                completed.Phase == nameof(ForwardPhase.SecureBootOffReadback) &&
+                readBack.Phase == nameof(ForwardPhase.TestSigningStarted) &&
+                before.ActiveMutationIds.SequenceEqual(
+                    completed.ActiveMutationIds,
+                    StringComparer.Ordinal) &&
+                completed.ActiveMutationIds.SequenceEqual(
+                    readBack.ActiveMutationIds,
+                    StringComparer.Ordinal) &&
+                before.RequiredSecurityReadbacks.SequenceEqual(
+                    readBack.RequiredSecurityReadbacks,
+                    StringComparer.Ordinal) &&
+                before.PendingRollbackAttempts.SequenceEqual(
+                    readBack.PendingRollbackAttempts,
+                    StringComparer.Ordinal)
+                ? SecureBootDisableReconciliationStatus.Ready
+                : SecureBootDisableReconciliationStatus.Invalid;
+        });
+
     private void AppendLocked(
         string runPath,
         byte[] key,

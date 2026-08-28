@@ -903,6 +903,49 @@ internal sealed class JournalState
         Phase = next;
     }
 
+    internal SecureBootDisableReconciliationStatus
+        ClassifySecureBootDisableReadback(JsonElement payload)
+    {
+        if (Phase != ForwardPhase.SecureBootOffReadback)
+        {
+            return SecureBootDisableReconciliationStatus.Invalid;
+        }
+
+        SecurityReadbackValidation validation;
+        try
+        {
+            validation = ManifestV2.ValidateSecurityReadback(
+                payload,
+                "secure-boot-off",
+                Manifest.SecurityBaseline,
+                Manifest.ApprovedPinSetSha256);
+        }
+        catch (ReceiptException)
+        {
+            return SecureBootDisableReconciliationStatus.Invalid;
+        }
+
+        if (!SecurityVolumeIdentityMatches(
+                validation.BitLockerVolumeIdentitySha256))
+        {
+            return SecureBootDisableReconciliationStatus.Invalid;
+        }
+        if (validation.Passed)
+        {
+            return SecurityBootTransitionMatches(
+                    "secure-boot-off",
+                    validation.BootIdentitySha256)
+                ? SecureBootDisableReconciliationStatus.Ready
+                : SecureBootDisableReconciliationStatus.PhysicalActionPending;
+        }
+
+        return ManifestV2.IsSecureBootDisablePhysicalActionPending(
+                validation,
+                Manifest.SecurityBaseline)
+            ? SecureBootDisableReconciliationStatus.PhysicalActionPending
+            : SecureBootDisableReconciliationStatus.Invalid;
+    }
+
     private bool SecurityBootTransitionMatches(string phase, string bootIdentitySha256)
     {
         if (_lastSecurityBootIdentitySha256 is null)

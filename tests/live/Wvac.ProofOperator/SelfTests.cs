@@ -910,6 +910,20 @@ internal static class SelfTests
                 PreSecurityReadbackPayload(scope),
                 PreSecurityVolumeIdentitySha256()));
 
+    private static FakeSecurityRestorationPort SecureBootDisabledReadbackPort(
+        TempReceiptScope scope,
+        bool pass = true) => new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('a', 64)),
+            new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    "secure-boot-off",
+                    manifest: scope.Facade.ReadManifest(),
+                    secureBootOverride: pass ? null : true)));
+
     private static void ProductionBitLockerSuspensionDriverIntegrationTests()
     {
         byte[] inf = Encoding.UTF8.GetBytes("bitlocker-forward-test-inf");
@@ -992,6 +1006,107 @@ internal static class SelfTests
             suspendedReadbackPort.RestoreCount == 0 &&
             suspendedReadbackPort.BitLockerRestoreCount == 0);
 
+        int secureBootCompletionRecordCount = scope.RecordCount;
+        FakeSecurityRestorationPort secureBootInvalidPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('a', 64)),
+            new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    "secure-boot-off",
+                    pass: false,
+                    manifest: scope.Facade.ReadManifest())));
+        WorkflowStepResult secureBootInvalid = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(secureBootInvalidPort)).AdvanceAsync(
+                scope.Facade,
+                afterSecureBootRequest,
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(!secureBootInvalid.Succeeded &&
+            secureBootInvalid.Reason == OperatorReason.StateUnavailable &&
+            secureBootInvalid.Stop ==
+                ProductionProofAdvanceStop.AppendFailureNoRetry);
+        Require(secureBootInvalidPort.ReadbackCount == 1);
+        Require(scope.RecordCount == secureBootCompletionRecordCount);
+        Require(scope.Facade.Verify().Phase ==
+            nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
+
+        FakeSecurityRestorationPort secureBootNotReadyPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('a', 64)),
+            new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    "secure-boot-off",
+                    manifest: scope.Facade.ReadManifest(),
+                    secureBootOverride: true)));
+        WorkflowStepResult secureBootWaiting = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(secureBootNotReadyPort)).AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(secureBootWaiting.Succeeded &&
+            secureBootWaiting.Reason == OperatorReason.Ok &&
+            secureBootWaiting.Stop ==
+                ProductionProofAdvanceStop.PhysicalActionRequired);
+        Require(secureBootNotReadyPort.ReadbackCount == 1);
+        Require(scope.RecordCount == secureBootCompletionRecordCount);
+        Require(scope.Facade.Verify().Phase ==
+            nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
+
+        FakeSecurityRestorationPort secureBootSameBootPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('a', 64)),
+            new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    "secure-boot-off",
+                    bootTimeOverride: "2026-08-22T00:00:00Z",
+                    manifest: scope.Facade.ReadManifest())));
+        WorkflowStepResult sameBootWaiting = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(secureBootSameBootPort)).AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(sameBootWaiting.Succeeded &&
+            sameBootWaiting.Stop ==
+                ProductionProofAdvanceStop.PhysicalActionRequired);
+        Require(secureBootSameBootPort.ReadbackCount == 1);
+        Require(scope.RecordCount == secureBootCompletionRecordCount);
+        Require(scope.Facade.Verify().Phase ==
+            nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
+
+        FakeSecurityRestorationPort secureBootOffPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('a', 64)),
+            new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    "secure-boot-off",
+                    manifest: scope.Facade.ReadManifest())));
+        WorkflowStepResult secureBootCompleted = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(secureBootOffPort)).AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot afterSecureBootCompletion = scope.Facade.Verify();
+        Require(secureBootCompleted.Succeeded &&
+            secureBootCompleted.Reason == OperatorReason.Ok &&
+            secureBootCompleted.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(secureBootOffPort.ReadbackCount == 1);
+        Require(scope.RecordCount == secureBootCompletionRecordCount + 2);
+        Require(afterSecureBootCompletion.Phase ==
+            nameof(ProductionProofWorkflowPhase.SecureBootOffReadback));
+        Require(ProductionProofWorkflowDispatch.Select(afterSecureBootCompletion).Action ==
+            ProductionProofWorkflowAction.ReadSecureBootDisabled);
+
         using (TempReceiptScope secureBootWrongAction = new())
         {
             AdvanceToBitLockerSuspendedReadback(
@@ -1042,14 +1157,51 @@ internal static class SelfTests
             Require(recoveredState.Phase ==
                 nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
 
-            WorkflowStepResult freshStopped = new ProductionProofWorkflowDriver(
-                new ProductionReceiptStoreStepExecutor()).AdvanceAsync(
+            FakeSecurityRestorationPort waitingPort =
+                SecureBootDisabledReadbackPort(
+                    secureBootPreWriteFailure,
+                    pass: false);
+            WorkflowStepResult freshWaiting = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(waitingPort)).AdvanceAsync(
                     secureBootPreWriteFailure.Facade,
                     recoveredState,
                     CancellationToken.None).GetAwaiter().GetResult();
-            Require(!freshStopped.Succeeded &&
-                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(freshWaiting.Succeeded &&
+                freshWaiting.Stop == ProductionProofAdvanceStop.PhysicalActionRequired);
+            Require(waitingPort.ReadbackCount == 1);
             Require(secureBootPreWriteFailure.RecordCount == recordCountBefore + 2);
+
+            secureBootPreWriteFailure.Store.CrashPoint =
+                AtomicWriteCrashPoint.BeforeTempCreate;
+            FakeSecurityRestorationPort completionFailurePort =
+                SecureBootDisabledReadbackPort(secureBootPreWriteFailure);
+            WorkflowStepResult completionFailure = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(completionFailurePort)).AdvanceAsync(
+                    secureBootPreWriteFailure.Facade,
+                    secureBootPreWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!completionFailure.Succeeded &&
+                completionFailure.Reason == OperatorReason.StateUnavailable &&
+                completionFailure.Stop ==
+                    ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(completionFailurePort.ReadbackCount == 1);
+            Require(secureBootPreWriteFailure.RecordCount == recordCountBefore + 2);
+            Require(secureBootPreWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
+
+            FakeSecurityRestorationPort freshCompletionPort =
+                SecureBootDisabledReadbackPort(secureBootPreWriteFailure);
+            WorkflowStepResult completed = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(freshCompletionPort)).AdvanceAsync(
+                    secureBootPreWriteFailure.Facade,
+                    secureBootPreWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(completed.Succeeded &&
+                completed.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(freshCompletionPort.ReadbackCount == 1);
+            Require(secureBootPreWriteFailure.RecordCount == recordCountBefore + 4);
+            Require(secureBootPreWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.SecureBootOffReadback));
         }
 
         using (TempReceiptScope secureBootCommittedBeforeThrow = new())
@@ -1073,15 +1225,26 @@ internal static class SelfTests
             Require(committedState.Phase ==
                 nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
 
-            WorkflowStepResult freshStopped = new ProductionProofWorkflowDriver(
-                new ProductionReceiptStoreStepExecutor()).AdvanceAsync(
+            secureBootCommittedBeforeThrow.Store.CrashPoint =
+                AtomicWriteCrashPoint.AfterCommitAtomicRename;
+            FakeSecurityRestorationPort completionPort =
+                SecureBootDisabledReadbackPort(secureBootCommittedBeforeThrow);
+            WorkflowStepResult reconciled = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(completionPort)).AdvanceAsync(
                     secureBootCommittedBeforeThrow.Facade,
                     committedState,
                     CancellationToken.None).GetAwaiter().GetResult();
-            Require(!freshStopped.Succeeded &&
-                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(reconciled.Succeeded &&
+                reconciled.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(completionPort.ReadbackCount == 1);
             Require(secureBootCommittedBeforeThrow.RecordCount ==
-                recordCountBefore + 2);
+                recordCountBefore + 4);
+            RecoverySnapshot reconciledState =
+                secureBootCommittedBeforeThrow.Facade.Verify();
+            Require(reconciledState.Phase ==
+                nameof(ProductionProofWorkflowPhase.SecureBootOffReadback));
+            Require(ProductionProofWorkflowDispatch.Select(reconciledState).Action ==
+                ProductionProofWorkflowAction.ReadSecureBootDisabled);
         }
 
         using (TempReceiptScope wrongAction = new())
@@ -2971,6 +3134,19 @@ internal static class SelfTests
                     .ReadinessForOperatorSelfTest("bitlocker-suspended"),
                 ["mutatesSystem"] = false,
             });
+        byte[] secureBootOffReadback = JsonBytes(
+            new Dictionary<string, object?>
+            {
+                ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
+                ["bootIdentityReadSucceeded"] = true,
+                ["bootTimeUtc"] = "2026-08-22T00:01:00.0000000Z",
+                ["bitLockerVolumeIdentityReadSucceeded"] = true,
+                ["bitLockerVolumeIdentitySha256"] =
+                    PreSecurityVolumeIdentitySha256(),
+                ["readiness"] = Wvac.ProtectedReceipts.SelfTests
+                    .ReadinessForOperatorSelfTest("secure-boot-off"),
+                ["mutatesSystem"] = false,
+            });
         try
         {
             FakeSecurityRestorationProcessSession restoreSession = new(
@@ -3002,6 +3178,15 @@ internal static class SelfTests
                 CompletedProcess(new FakeProcessDefinition(
                     0, bitLockerSuspendedReadback)),
             ]);
+            FakeSecurityRestorationProcessSession secureBootOffSession = new(
+                pinBytes,
+                pinBytes,
+            [
+                CompletedProcess(new FakeProcessDefinition(
+                    0, secureBootOffReadback)),
+                CompletedProcess(new FakeProcessDefinition(
+                    0, secureBootOffReadback)),
+            ]);
             WindowsSecurityRestorationPort port = new(
                 new FakeSecurityRestorationProcessSessionFactory(
                     [
@@ -3009,6 +3194,7 @@ internal static class SelfTests
                         readbackSession,
                         preSecuritySession,
                         bitLockerSuspendedSession,
+                        secureBootOffSession,
                     ]));
             TestSigningRestorationObservation restored =
                 port.RestoreTestSigningOnceAsync(
@@ -3071,6 +3257,24 @@ internal static class SelfTests
                 PreSecurityVolumeIdentitySha256());
             Require(bitLockerSuspendedSession.Requests.Count == 2);
             Require(bitLockerSuspendedSession.Requests.All(request =>
+                request.Operation ==
+                    FixedProcessOperation.CollectPrivateSecurityReadback));
+
+            SecurityRestorationReadback secureBootOff = port.CollectReadbackAsync(
+                "secure-boot-off",
+                manifest.ApprovedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(secureBootOff.Valid && secureBootOff.Payload is not null);
+            JsonElement secureBootOffPayload = secureBootOff.Payload ??
+                throw new InvalidOperationException();
+            Require(secureBootOffPayload.GetProperty("phase").GetString() ==
+                "secure-boot-off");
+            Require(!secureBootOffPayload.GetProperty("first")
+                .GetProperty("secureBoot").GetBoolean());
+            Require(secureBootOff.BitLockerVolumeIdentitySha256 ==
+                PreSecurityVolumeIdentitySha256());
+            Require(secureBootOffSession.Requests.Count == 2);
+            Require(secureBootOffSession.Requests.All(request =>
                 request.Operation ==
                     FixedProcessOperation.CollectPrivateSecurityReadback));
 
@@ -3302,6 +3506,7 @@ internal static class SelfTests
             CryptographicOperations.ZeroMemory(pinBytes);
             CryptographicOperations.ZeroMemory(privateReadback);
             CryptographicOperations.ZeroMemory(bitLockerSuspendedReadback);
+            CryptographicOperations.ZeroMemory(secureBootOffReadback);
         }
     }
 
@@ -10045,7 +10250,8 @@ internal static class SelfTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Require(phase is "pre-security" or "bitlocker-suspended" or
-                "testsigning-restored" or "secure-boot-on" or "bitlocker-on");
+                "secure-boot-off" or "testsigning-restored" or
+                "secure-boot-on" or "bitlocker-on");
             Require(ContractPatterns.IsSha256(expectedPinSetSha256));
             ReadbackCount++;
             return ValueTask.FromResult(

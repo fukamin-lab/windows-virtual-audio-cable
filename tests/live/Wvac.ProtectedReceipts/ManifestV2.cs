@@ -50,6 +50,13 @@ internal sealed record SecurityReadbackValidation(
     JsonElement FirstReadiness,
     JsonElement SecondReadiness);
 
+internal enum SecureBootDisableReconciliationStatus
+{
+    Ready,
+    PhysicalActionPending,
+    Invalid,
+}
+
 internal sealed record ObserverProcessValidation(
     JsonElement Normalized,
     string ReadyPublicSha256,
@@ -415,6 +422,39 @@ internal static class ManifestV2
             ManifestInput.RequireSha256(value["bitLockerVolumeIdentitySha256"]),
             first.Canonical.Clone(),
             second.Canonical.Clone());
+    }
+
+    internal static bool IsSecureBootDisablePhysicalActionPending(
+        SecurityReadbackValidation validation,
+        JsonElement securityBaseline)
+    {
+        try
+        {
+            ReadinessFacts first = ParseReadiness(
+                validation.FirstReadiness,
+                Reason.TransitionRejected);
+            ReadinessFacts second = ParseReadiness(
+                validation.SecondReadiness,
+                Reason.TransitionRejected);
+            if (!CanonicalEqual(first.Canonical, second.Canonical) ||
+                !first.SecureBoot ||
+                !second.SecureBoot)
+            {
+                return false;
+            }
+
+            ReadinessFacts baseline = ParseSecurityBaseline(
+                securityBaseline,
+                Reason.JournalInvalid);
+            return SecurityPhaseMatches(
+                first with { SecureBoot = false },
+                baseline,
+                "secure-boot-off");
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
     }
 
     internal static JsonElement SecurityReadbackPayload(

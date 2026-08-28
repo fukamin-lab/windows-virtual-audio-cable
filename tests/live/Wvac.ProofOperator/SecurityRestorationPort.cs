@@ -349,7 +349,8 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
         CancellationToken cancellationToken)
     {
         if (phase is not ("pre-security" or "bitlocker-suspended" or
-                "testsigning-restored" or "secure-boot-on" or "bitlocker-on") ||
+                "secure-boot-off" or "testsigning-restored" or
+                "secure-boot-on" or "bitlocker-on") ||
             !ContractPatterns.IsSha256(expectedPinSetSha256))
         {
             return SecurityRestorationReadback.Unknown;

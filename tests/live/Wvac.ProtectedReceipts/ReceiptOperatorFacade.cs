@@ -1013,6 +1013,35 @@ internal sealed class ReceiptOperatorFacade
         return Append("mutation-started", payload);
     }
 
+    internal SecureBootDisableReconciliationStatus
+        ClassifySecureBootDisableReconciliation(
+        JsonElement readbackPayload,
+        string evidenceSha256)
+    {
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        JsonElement completionPayload = SecureBootDisableMutationCompletePayload(
+            manifest,
+            evidenceSha256);
+        return _store.ClassifySecureBootDisableReconciliation(
+            completionPayload,
+            readbackPayload);
+    }
+
+    internal RecoverySnapshot RecordSecureBootDisableMutationComplete(
+        string evidenceSha256)
+    {
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        JsonElement selectorData = SecureBootDisableSelectorData(manifest);
+        return AppendCompletedMutation(
+            manifest,
+            "disable-secure-boot",
+            "enable-secure-boot",
+            "secure-boot",
+            selectorData,
+            evidenceSha256,
+            pass: true);
+    }
+
     internal RecoverySnapshot RecordBitLockerMutationComplete(
         string evidenceSha256,
         bool pass)
@@ -1228,6 +1257,46 @@ internal sealed class ReceiptOperatorFacade
         string evidenceSha256,
         bool pass)
     {
+        JsonElement payload = CompletedMutationPayload(
+            manifest,
+            forwardId,
+            inverseId,
+            selectorType,
+            selectorData,
+            evidenceSha256,
+            pass);
+        return Append("mutation-complete", payload);
+    }
+
+    private static JsonElement SecureBootDisableMutationCompletePayload(
+        StoredManifest manifest,
+        string evidenceSha256) => CompletedMutationPayload(
+            manifest,
+            "disable-secure-boot",
+            "enable-secure-boot",
+            "secure-boot",
+            SecureBootDisableSelectorData(manifest),
+            evidenceSha256,
+            pass: true);
+
+    private static JsonElement SecureBootDisableSelectorData(
+        StoredManifest manifest) => StrictJson.ToElement(
+            new Dictionary<string, object?>
+            {
+                ["baselineReadbackSha256"] = manifest.BaselineSha256,
+                ["baselineEnabled"] = manifest.SecurityBaseline
+                    .GetProperty("secureBoot").GetBoolean(),
+            });
+
+    private static JsonElement CompletedMutationPayload(
+        StoredManifest manifest,
+        string forwardId,
+        string inverseId,
+        string selectorType,
+        JsonElement selectorData,
+        string evidenceSha256,
+        bool pass)
+    {
         byte[] manifestBytes = StrictJson.Canonicalize(StrictJson.ToElement(manifest));
         string manifestSha256;
         try
@@ -1271,6 +1340,6 @@ internal sealed class ReceiptOperatorFacade
             ["evidenceSha256"] = evidenceSha256,
             ["pass"] = pass,
         });
-        return Append("mutation-complete", payload);
+        return payload;
     }
 }
