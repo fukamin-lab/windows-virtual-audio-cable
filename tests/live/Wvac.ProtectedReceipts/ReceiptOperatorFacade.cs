@@ -741,6 +741,21 @@ internal sealed record ExactTestSigningRollbackBinding(
     public override string ToString() => nameof(ExactTestSigningRollbackBinding);
 }
 
+internal sealed record ExactTestSigningForwardBinding(
+    string RunId,
+    string ManifestSha256,
+    string TargetScopeSha256,
+    string SourceAndPackageBindingSha256,
+    string BaselineReadbackSha256,
+    string VolumeIdentitySha256,
+    string BootIdentitySha256,
+    bool ElementPresent,
+    bool? ElementValue,
+    JsonElement SecurityBaseline)
+{
+    public override string ToString() => nameof(ExactTestSigningForwardBinding);
+}
+
 internal sealed record ExactBitLockerRollbackBinding(
     ExactRollbackSelector Selector,
     string RunId,
@@ -991,6 +1006,9 @@ internal sealed class ReceiptOperatorFacade
     internal ExactBitLockerForwardBinding ReadExactBitLockerForwardBinding() =>
         _store.ReadExactBitLockerForwardBinding();
 
+    internal ExactTestSigningForwardBinding ReadExactTestSigningForwardBinding() =>
+        _store.ReadExactTestSigningForwardBinding();
+
     internal RecoverySnapshot RecordBitLockerMutationStarted(string evidenceSha256)
     {
         JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
@@ -1014,6 +1032,55 @@ internal sealed class ReceiptOperatorFacade
             ["pass"] = true,
         });
         return Append("mutation-started", payload);
+    }
+
+    internal RecoverySnapshot RecordTestSigningMutationStarted(
+        string evidenceSha256)
+    {
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = "enable-testsigning",
+            ["inverseId"] = "restore-testsigning",
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = true,
+        });
+        return Append("mutation-started", payload);
+    }
+
+    internal TestSigningEnablementReconciliationStatus
+        ClassifyTestSigningEnablementReconciliation(
+        JsonElement readbackPayload,
+        string evidenceSha256)
+    {
+        ExactTestSigningForwardBinding binding =
+            _store.ReadExactTestSigningForwardBinding();
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        JsonElement completionPayload = TestSigningMutationCompletePayload(
+            manifest,
+            binding,
+            evidenceSha256,
+            pass: true);
+        return _store.ClassifyTestSigningEnablementReconciliation(
+            completionPayload,
+            readbackPayload);
+    }
+
+    internal RecoverySnapshot RecordTestSigningMutationComplete(
+        string evidenceSha256,
+        bool pass)
+    {
+        ExactTestSigningForwardBinding binding =
+            _store.ReadExactTestSigningForwardBinding();
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        JsonElement selectorData = TestSigningSelectorData(manifest, binding);
+        return AppendCompletedMutation(
+            manifest,
+            "enable-testsigning",
+            "restore-testsigning",
+            "testsigning",
+            selectorData,
+            evidenceSha256,
+            pass);
     }
 
     internal SecureBootDisableReconciliationStatus
@@ -1290,6 +1357,40 @@ internal sealed class ReceiptOperatorFacade
                 ["baselineEnabled"] = manifest.SecurityBaseline
                     .GetProperty("secureBoot").GetBoolean(),
             });
+
+    private static JsonElement TestSigningMutationCompletePayload(
+        StoredManifest manifest,
+        ExactTestSigningForwardBinding binding,
+        string evidenceSha256,
+        bool pass) => CompletedMutationPayload(
+            manifest,
+            "enable-testsigning",
+            "restore-testsigning",
+            "testsigning",
+            TestSigningSelectorData(manifest, binding),
+            evidenceSha256,
+            pass);
+
+    private static JsonElement TestSigningSelectorData(
+        StoredManifest manifest,
+        ExactTestSigningForwardBinding binding)
+    {
+        if (binding.RunId != manifest.RunId ||
+            binding.ManifestSha256 != ManifestSha256(manifest) ||
+            binding.TargetScopeSha256 != manifest.TargetScopeSha256 ||
+            binding.SourceAndPackageBindingSha256 !=
+                BindingDigests.SourceAndPackage(manifest) ||
+            binding.BaselineReadbackSha256 != manifest.BaselineSha256)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["baselineReadbackSha256"] = binding.BaselineReadbackSha256,
+            ["elementPresent"] = binding.ElementPresent,
+            ["elementValue"] = binding.ElementValue,
+        });
+    }
 
     private static JsonElement CompletedMutationPayload(
         StoredManifest manifest,

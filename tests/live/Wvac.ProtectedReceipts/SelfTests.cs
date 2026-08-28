@@ -4987,13 +4987,17 @@ internal static class SelfTests
         string? bootTimeOverride = null,
         StoredManifest? manifest = null,
         string? bitLockerVolumeIdentitySha256 = null,
-        bool? secureBootOverride = null)
+        bool? secureBootOverride = null,
+        bool testSigningConfiguredWithoutRuntime = false,
+        bool testSigningNotApplied = false)
     {
         StoredManifest selectedManifest = manifest ?? TestStoredManifest();
         JsonElement sample = TestReadinessSample(
             phase,
             drift: !pass,
-            secureBootOverride);
+            secureBootOverride,
+            testSigningConfiguredWithoutRuntime,
+            testSigningNotApplied);
         JsonElement pin = selectedManifest.PreflightEvidence.GetProperty("pinSamples")[0];
         string bootTime = bootTimeOverride ?? phase switch
         {
@@ -5023,14 +5027,18 @@ internal static class SelfTests
         string? bootTimeOverride = null,
         StoredManifest? manifest = null,
         string? bitLockerVolumeIdentitySha256 = null,
-        bool? secureBootOverride = null) =>
+        bool? secureBootOverride = null,
+        bool testSigningConfiguredWithoutRuntime = false,
+        bool testSigningNotApplied = false) =>
         SecurityPayload(
             phase,
             pass,
             bootTimeOverride,
             manifest,
             bitLockerVolumeIdentitySha256,
-            secureBootOverride);
+            secureBootOverride,
+            testSigningConfiguredWithoutRuntime,
+            testSigningNotApplied);
 
     internal static JsonElement ReadinessForOperatorSelfTest(
         string phase,
@@ -6441,14 +6449,18 @@ internal static class SelfTests
     private static JsonElement TestReadinessSample(
         string phase,
         bool drift = false,
-        bool? secureBootOverride = null)
+        bool? secureBootOverride = null,
+        bool testSigningConfiguredWithoutRuntime = false,
+        bool testSigningNotApplied = false)
     {
         bool secureBoot = secureBootOverride ??
             phase is "pre-security" or "bitlocker-suspended" or
                 "testsigning-restored" or "secure-boot-on" or "bitlocker-on";
-        bool testSigning = phase == "testsigning-on";
+        bool testSigning = phase == "testsigning-on" &&
+            !testSigningConfiguredWithoutRuntime &&
+            !testSigningNotApplied;
         string protection = phase is "pre-security" or "bitlocker-on" ? "On" : "Off";
-        bool bcdPresent = testSigning;
+        bool bcdPresent = phase == "testsigning-on" && !testSigningNotApplied;
         return StrictJson.ToElement(new Dictionary<string, object?>
         {
             ["code"] = "WVAC_READINESS_V1",

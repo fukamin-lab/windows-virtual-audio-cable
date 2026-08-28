@@ -57,6 +57,14 @@ internal enum SecureBootDisableReconciliationStatus
     Invalid,
 }
 
+internal enum TestSigningEnablementReconciliationStatus
+{
+    Ready,
+    RebootPending,
+    NotApplied,
+    Invalid,
+}
+
 internal sealed record ObserverProcessValidation(
     JsonElement Normalized,
     string ReadyPublicSha256,
@@ -450,6 +458,67 @@ internal static class ManifestV2
                 first with { SecureBoot = false },
                 baseline,
                 "secure-boot-off");
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsTestSigningEnablementRebootPending(
+        SecurityReadbackValidation validation,
+        JsonElement securityBaseline)
+    {
+        try
+        {
+            ReadinessFacts first = ParseReadiness(
+                validation.FirstReadiness,
+                Reason.TransitionRejected);
+            ReadinessFacts second = ParseReadiness(
+                validation.SecondReadiness,
+                Reason.TransitionRejected);
+            if (!CanonicalEqual(first.Canonical, second.Canonical) ||
+                first.TestSigningRuntimeEnabled ||
+                second.TestSigningRuntimeEnabled)
+            {
+                return false;
+            }
+
+            ReadinessFacts baseline = ParseSecurityBaseline(
+                securityBaseline,
+                Reason.JournalInvalid);
+            return SecurityPhaseMatches(
+                first with { TestSigningRuntimeEnabled = true },
+                baseline,
+                "testsigning-on");
+        }
+        catch (ReceiptException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsTestSigningEnablementNotApplied(
+        SecurityReadbackValidation validation,
+        JsonElement securityBaseline)
+    {
+        try
+        {
+            ReadinessFacts first = ParseReadiness(
+                validation.FirstReadiness,
+                Reason.TransitionRejected);
+            ReadinessFacts second = ParseReadiness(
+                validation.SecondReadiness,
+                Reason.TransitionRejected);
+            if (!CanonicalEqual(first.Canonical, second.Canonical))
+            {
+                return false;
+            }
+
+            ReadinessFacts baseline = ParseSecurityBaseline(
+                securityBaseline,
+                Reason.JournalInvalid);
+            return SecurityPhaseMatches(first, baseline, "secure-boot-off");
         }
         catch (ReceiptException)
         {

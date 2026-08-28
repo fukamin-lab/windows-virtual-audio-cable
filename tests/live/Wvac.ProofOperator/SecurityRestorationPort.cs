@@ -19,6 +19,27 @@ internal sealed record TestSigningRestorationObservation(
     public override string ToString() => nameof(TestSigningRestorationObservation);
 }
 
+internal enum TestSigningEnablementInvocation
+{
+    Succeeded,
+    Failed,
+    OutcomeUnknown,
+}
+
+internal sealed record TestSigningEnablementObservation(
+    TestSigningEnablementInvocation Invocation,
+    int? ActionExitCode,
+    string ProcessEvidenceSha256)
+{
+    public override string ToString() => nameof(TestSigningEnablementObservation);
+}
+
+internal interface IPreparedTestSigningEnablement : IDisposable
+{
+    ValueTask<TestSigningEnablementObservation> ExecuteOnceAsync(
+        CancellationToken cancellationToken);
+}
+
 internal enum BitLockerRestorationInvocation
 {
     NotNeeded,
@@ -48,6 +69,11 @@ internal sealed record SecurityRestorationReadback(
 
 internal interface ISecurityRestorationPort
 {
+    ValueTask<IPreparedTestSigningEnablement?> PrepareTestSigningEnablementAsync(
+        ExactTestSigningForwardBinding binding,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken);
+
     ValueTask<TestSigningRestorationObservation> RestoreTestSigningOnceAsync(
         ExactTestSigningRollbackBinding binding,
         string expectedPinSetSha256,
@@ -71,6 +97,13 @@ internal sealed class UnavailableSecurityRestorationPort : ISecurityRestorationP
     private UnavailableSecurityRestorationPort()
     {
     }
+
+    public ValueTask<IPreparedTestSigningEnablement?>
+        PrepareTestSigningEnablementAsync(
+            ExactTestSigningForwardBinding binding,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken) =>
+        throw new OperatorException(OperatorReason.MutationNotImplemented);
 
     public ValueTask<TestSigningRestorationObservation> RestoreTestSigningOnceAsync(
         ExactTestSigningRollbackBinding binding,
@@ -137,6 +170,89 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
     internal bool UsesExactProductionDependencies() =>
         _sessionFactory.GetType() ==
             typeof(ProductionSecurityRestorationProcessSessionFactory);
+
+    public async ValueTask<IPreparedTestSigningEnablement?>
+        PrepareTestSigningEnablementAsync(
+            ExactTestSigningForwardBinding binding,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (!ContractPatterns.IsSha256(expectedPinSetSha256) ||
+            !ContractPatterns.IsSha256(binding.ManifestSha256) ||
+            !ContractPatterns.IsSha256(binding.TargetScopeSha256) ||
+            !ContractPatterns.IsSha256(binding.SourceAndPackageBindingSha256) ||
+            !ContractPatterns.IsSha256(binding.BaselineReadbackSha256) ||
+            !ContractPatterns.IsSha256(binding.VolumeIdentitySha256) ||
+            !ContractPatterns.IsSha256(binding.BootIdentitySha256) ||
+            binding.ElementPresent != binding.ElementValue.HasValue ||
+            binding.ElementValue == true)
+        {
+            return null;
+        }
+
+        ISecurityRestorationProcessSession? session;
+        try
+        {
+            session = await _sessionFactory.OpenAsync(
+                expectedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            session = null;
+        }
+        if (session is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            JsonElement firstPin = ParseSingleJson(session.CloneFirstPinSample());
+            JsonElement secondPin = ParseSingleJson(session.CloneSecondPinSample());
+            PrivateSecuritySample? first = await ReadSampleAsync(
+                session,
+                cancellationToken).ConfigureAwait(false);
+            PrivateSecuritySample? second = await ReadSampleAsync(
+                session,
+                cancellationToken).ConfigureAwait(false);
+            if (first is null || second is null ||
+                first.BitLockerVolumeIdentitySha256 != binding.VolumeIdentitySha256 ||
+                second.BitLockerVolumeIdentitySha256 != binding.VolumeIdentitySha256)
+            {
+                session.Dispose();
+                return null;
+            }
+            JsonElement payload = CreateReadbackPayload(
+                "secure-boot-off",
+                expectedPinSetSha256,
+                firstPin,
+                secondPin,
+                first,
+                second);
+            SecurityReadbackValidation validation =
+                ManifestV2.ValidateSecurityReadback(
+                    payload,
+                    "secure-boot-off",
+                    binding.SecurityBaseline,
+                    expectedPinSetSha256);
+            if (!validation.Passed ||
+                validation.BitLockerVolumeIdentitySha256 !=
+                    binding.VolumeIdentitySha256 ||
+                validation.BootIdentitySha256 != binding.BootIdentitySha256)
+            {
+                session.Dispose();
+                return null;
+            }
+            return new PreparedTestSigningEnablement(session);
+        }
+        catch
+        {
+            session.Dispose();
+            return null;
+        }
+    }
 
     public async ValueTask<TestSigningRestorationObservation>
         RestoreTestSigningOnceAsync(
@@ -349,7 +465,7 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
         CancellationToken cancellationToken)
     {
         if (phase is not ("pre-security" or "bitlocker-suspended" or
-                "secure-boot-off" or "testsigning-restored" or
+                "secure-boot-off" or "testsigning-on" or "testsigning-restored" or
                 "secure-boot-on" or "bitlocker-on") ||
             !ContractPatterns.IsSha256(expectedPinSetSha256))
         {
@@ -637,6 +753,51 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
         BitLockerRestorationInvocation.OutcomeUnknown,
         null,
         EmptySha256);
+
+    private sealed class PreparedTestSigningEnablement(
+        ISecurityRestorationProcessSession session) :
+        IPreparedTestSigningEnablement
+    {
+        private ISecurityRestorationProcessSession? _session = session;
+        private int _executed;
+
+        public async ValueTask<TestSigningEnablementObservation> ExecuteOnceAsync(
+            CancellationToken cancellationToken)
+        {
+            ISecurityRestorationProcessSession current = _session ??
+                throw new ObjectDisposedException(
+                    nameof(PreparedTestSigningEnablement));
+            if (Interlocked.Exchange(ref _executed, 1) != 0)
+            {
+                throw new OperatorException(OperatorReason.ProcessRejected);
+            }
+
+            using ProcessExecutionResult result = await current.RunAsync(
+                FixedProcessCatalog.Create(FixedProcessOperation.EnableTestSigning),
+                cancellationToken).ConfigureAwait(false);
+            string evidence = ProcessEvidenceSha256(result);
+            bool stable = result.Status == ProcessExecutionStatus.Completed &&
+                result.ExitCode is >= 0 and <= 65_535 &&
+                result.ProcessMayHaveRun && !result.ProcessMayBeAlive &&
+                !result.ExitDrainUncertain;
+            if (!stable)
+            {
+                return new TestSigningEnablementObservation(
+                    TestSigningEnablementInvocation.OutcomeUnknown,
+                    null,
+                    evidence);
+            }
+            return new TestSigningEnablementObservation(
+                result.ExitCode == 0
+                    ? TestSigningEnablementInvocation.Succeeded
+                    : TestSigningEnablementInvocation.Failed,
+                result.ExitCode,
+                evidence);
+        }
+
+        public void Dispose() =>
+            Interlocked.Exchange(ref _session, null)?.Dispose();
+    }
 
     private sealed record TestSigningSelector(bool ElementPresent);
 

@@ -2254,6 +2254,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.VerifyRunCopyCatalogSignature,
         FixedProcessOperation.VerifyRunCopySysCatalogMembership,
         FixedProcessOperation.VerifyRunCopyInfCatalogMembership,
+        FixedProcessOperation.EnableTestSigning,
         FixedProcessOperation.RestoreTestSigningAbsent,
         FixedProcessOperation.RestoreTestSigningExplicitOff,
         FixedProcessOperation.SuspendBitLockerSystemVolume,
@@ -2654,6 +2655,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         result.Add(FixedProcessOperation.RestoreTestSigningAbsent, Unique([
             .. bcdeditClosure, .. outputMemberships]));
         result.Add(FixedProcessOperation.RestoreTestSigningExplicitOff, Unique([
+            .. bcdeditClosure, .. outputMemberships]));
+        result.Add(FixedProcessOperation.EnableTestSigning, Unique([
             .. bcdeditClosure, .. outputMemberships]));
         result.Add(FixedProcessOperation.ResumeBitLockerSystemVolume, Unique([
             PathFile("system/powershell.exe", _powershell),
@@ -3088,6 +3091,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.VerifyRunCopyCatalogSignature or
         FixedProcessOperation.VerifyRunCopySysCatalogMembership or
         FixedProcessOperation.VerifyRunCopyInfCatalogMembership => FixedExecutable.SignTool,
+        FixedProcessOperation.EnableTestSigning or
         FixedProcessOperation.RestoreTestSigningAbsent or
         FixedProcessOperation.RestoreTestSigningExplicitOff => FixedExecutable.BcdEdit,
         FixedProcessOperation.SuspendBitLockerSystemVolume or

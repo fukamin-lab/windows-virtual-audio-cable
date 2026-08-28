@@ -35,6 +35,7 @@ internal enum FixedProcessOperation
     VerifyRunCopyCatalogSignature,
     VerifyRunCopySysCatalogMembership,
     VerifyRunCopyInfCatalogMembership,
+    EnableTestSigning,
     RestoreTestSigningAbsent,
     RestoreTestSigningExplicitOff,
     SuspendBitLockerSystemVolume,
@@ -491,6 +492,16 @@ internal static class FixedProcessCatalog
                 maximumStderrBytes: 16 * 1024,
                 timeout: TimeSpan.FromMinutes(2),
                 secret: secret),
+            FixedProcessOperation.EnableTestSigning => new FixedProcessRequest(
+                operation,
+                FixedExecutable.BcdEdit,
+                ["/set", "{current}", "testsigning", "on"],
+                [],
+                maximumStdinBytes: 0,
+                maximumStdoutBytes: 16 * 1024,
+                maximumStderrBytes: 16 * 1024,
+                timeout: TimeSpan.FromMinutes(2),
+                secret: secret),
             FixedProcessOperation.RestoreTestSigningAbsent => new FixedProcessRequest(
                 operation,
                 FixedExecutable.BcdEdit,
@@ -673,6 +684,7 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.VerifyRunCopyCatalogSignature or
             FixedProcessOperation.VerifyRunCopySysCatalogMembership or
             FixedProcessOperation.VerifyRunCopyInfCatalogMembership or
+            FixedProcessOperation.EnableTestSigning or
             FixedProcessOperation.RestoreTestSigningAbsent or
             FixedProcessOperation.RestoreTestSigningExplicitOff or
             FixedProcessOperation.SuspendBitLockerSystemVolume or

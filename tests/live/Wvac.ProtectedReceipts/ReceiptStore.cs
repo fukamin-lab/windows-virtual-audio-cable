@@ -426,6 +426,58 @@ internal sealed class ReceiptStore
                 : SecureBootDisableReconciliationStatus.Invalid;
         });
 
+    internal TestSigningEnablementReconciliationStatus
+        ClassifyTestSigningEnablementReconciliation(
+        JsonElement completionPayload,
+        JsonElement readbackPayload) =>
+        WithVerifiedActiveRun((_, _, state) =>
+        {
+            RecoverySnapshot before = state.ToRecoverySnapshot();
+            try
+            {
+                state.Apply("mutation-complete", completionPayload.Clone());
+            }
+            catch (ReceiptException)
+            {
+                return TestSigningEnablementReconciliationStatus.Invalid;
+            }
+            RecoverySnapshot completed = state.ToRecoverySnapshot();
+            TestSigningEnablementReconciliationStatus status =
+                state.ClassifyTestSigningEnablementReadback(readbackPayload);
+            if (status != TestSigningEnablementReconciliationStatus.Ready)
+            {
+                return before.Phase == nameof(ForwardPhase.TestSigningCompleted) &&
+                    completed.Phase == nameof(ForwardPhase.TestSigningOnReadback) &&
+                    before.ActiveMutationIds.SequenceEqual(
+                        completed.ActiveMutationIds,
+                        StringComparer.Ordinal) &&
+                    before.RequiredSecurityReadbacks.SequenceEqual(
+                        completed.RequiredSecurityReadbacks,
+                        StringComparer.Ordinal) &&
+                    before.PendingRollbackAttempts.SequenceEqual(
+                        completed.PendingRollbackAttempts,
+                        StringComparer.Ordinal)
+                        ? status
+                        : TestSigningEnablementReconciliationStatus.Invalid;
+            }
+            state.Apply("security-readback", readbackPayload.Clone());
+            RecoverySnapshot readBack = state.ToRecoverySnapshot();
+            return before.Phase == nameof(ForwardPhase.TestSigningCompleted) &&
+                completed.Phase == nameof(ForwardPhase.TestSigningOnReadback) &&
+                readBack.Phase == nameof(ForwardPhase.InstallWindowStart) &&
+                before.ActiveMutationIds.SequenceEqual(
+                    readBack.ActiveMutationIds,
+                    StringComparer.Ordinal) &&
+                before.RequiredSecurityReadbacks.SequenceEqual(
+                    readBack.RequiredSecurityReadbacks,
+                    StringComparer.Ordinal) &&
+                before.PendingRollbackAttempts.SequenceEqual(
+                    readBack.PendingRollbackAttempts,
+                    StringComparer.Ordinal)
+                    ? TestSigningEnablementReconciliationStatus.Ready
+                    : TestSigningEnablementReconciliationStatus.Invalid;
+        });
+
     private void AppendLocked(
         string runPath,
         byte[] key,
@@ -973,6 +1025,10 @@ internal sealed class ReceiptStore
     internal ExactBitLockerForwardBinding ReadExactBitLockerForwardBinding() =>
         WithVerifiedActiveRun((_, _, state) =>
             state.ReadExactBitLockerForwardBinding());
+
+    internal ExactTestSigningForwardBinding ReadExactTestSigningForwardBinding() =>
+        WithVerifiedActiveRun((_, _, state) =>
+            state.ReadExactTestSigningForwardBinding());
 
     internal string? ReadHistoricalBitLockerVolumeIdentitySha256() =>
         WithVerifiedActiveRun((_, _, state) =>

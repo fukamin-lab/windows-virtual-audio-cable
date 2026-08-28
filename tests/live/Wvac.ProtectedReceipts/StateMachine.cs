@@ -362,6 +362,42 @@ internal sealed class JournalState
             Manifest.SecurityBaseline.Clone());
     }
 
+    internal ExactTestSigningForwardBinding ReadExactTestSigningForwardBinding()
+    {
+        bool beforeStart = Phase == ForwardPhase.TestSigningStarted &&
+            !_activeMutations.Contains("enable-testsigning");
+        bool afterStart = Phase == ForwardPhase.TestSigningCompleted &&
+            _activeMutations.Contains("enable-testsigning") &&
+            !_exactMutationSelectors.ContainsKey("enable-testsigning");
+        if ((!beforeStart && !afterStart) ||
+            _lastSecurityPhase != "secure-boot-off" ||
+            _securityBitLockerVolumeIdentitySha256 is null ||
+            _lastSecurityBootIdentitySha256 is null)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        JsonElement baselinePresent = Manifest.SecurityBaseline.GetProperty(
+            "bcdTestSigningElementPresent");
+        JsonElement baselineValue = Manifest.SecurityBaseline.GetProperty(
+            "bcdTestSigningValue");
+        bool elementPresent = baselinePresent.GetBoolean();
+        bool? elementValue = baselineValue.ValueKind == JsonValueKind.Null
+            ? null
+            : baselineValue.GetBoolean();
+        return new ExactTestSigningForwardBinding(
+            Manifest.RunId,
+            ManifestSha256,
+            Manifest.TargetScopeSha256,
+            BindingDigests.SourceAndPackage(Manifest),
+            Manifest.BaselineSha256,
+            _securityBitLockerVolumeIdentitySha256,
+            _lastSecurityBootIdentitySha256,
+            elementPresent,
+            elementValue,
+            Manifest.SecurityBaseline.Clone());
+    }
+
     internal IReadOnlyList<string> PendingRollbackInverseOrder => Array.AsReadOnly(
         RollbackOrder
             .Where(inverse =>
@@ -944,6 +980,60 @@ internal sealed class JournalState
                 Manifest.SecurityBaseline)
             ? SecureBootDisableReconciliationStatus.PhysicalActionPending
             : SecureBootDisableReconciliationStatus.Invalid;
+    }
+
+    internal TestSigningEnablementReconciliationStatus
+        ClassifyTestSigningEnablementReadback(JsonElement payload)
+    {
+        if (Phase != ForwardPhase.TestSigningOnReadback)
+        {
+            return TestSigningEnablementReconciliationStatus.Invalid;
+        }
+
+        SecurityReadbackValidation validation;
+        try
+        {
+            validation = ManifestV2.ValidateSecurityReadback(
+                payload,
+                "testsigning-on",
+                Manifest.SecurityBaseline,
+                Manifest.ApprovedPinSetSha256);
+        }
+        catch (ReceiptException)
+        {
+            return TestSigningEnablementReconciliationStatus.Invalid;
+        }
+        if (!SecurityVolumeIdentityMatches(
+                validation.BitLockerVolumeIdentitySha256))
+        {
+            return TestSigningEnablementReconciliationStatus.Invalid;
+        }
+
+        bool sameBoot = _lastSecurityBootIdentitySha256 is not null &&
+            validation.BootIdentitySha256 == _lastSecurityBootIdentitySha256;
+        if (validation.Passed)
+        {
+            return SecurityBootTransitionMatches(
+                    "testsigning-on",
+                    validation.BootIdentitySha256)
+                ? TestSigningEnablementReconciliationStatus.Ready
+                : TestSigningEnablementReconciliationStatus.Invalid;
+        }
+        if (!sameBoot)
+        {
+            return TestSigningEnablementReconciliationStatus.Invalid;
+        }
+        if (ManifestV2.IsTestSigningEnablementRebootPending(
+                validation,
+                Manifest.SecurityBaseline))
+        {
+            return TestSigningEnablementReconciliationStatus.RebootPending;
+        }
+        return ManifestV2.IsTestSigningEnablementNotApplied(
+                validation,
+                Manifest.SecurityBaseline)
+            ? TestSigningEnablementReconciliationStatus.NotApplied
+            : TestSigningEnablementReconciliationStatus.Invalid;
     }
 
     private bool SecurityBootTransitionMatches(string phase, string bootIdentitySha256)

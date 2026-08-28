@@ -664,6 +664,14 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     "secure-boot-off",
                     ProductionProofAdvanceStop.AppendFailureNoRetry,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.EnableTestSigning =>
+                await ExecuteEnableTestSigningAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable =>
+                await ExecuteReconcileStartedTestSigningEnableAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -868,6 +876,225 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             return RecoverAppendFailure(
                 receiptAuthority,
                 ProductionProofWorkflowAction.ReconcileStartedSecureBootDisable,
+                before,
+                intended);
+        }
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteEnableTestSigningAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        ExactTestSigningForwardBinding binding;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.EnableTestSigning)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            binding = receiptAuthority.ReadExactTestSigningForwardBinding();
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        IPreparedTestSigningEnablement? prepared;
+        try
+        {
+            prepared = await _securityRestorationPort
+                .PrepareTestSigningEnablementAsync(
+                    binding,
+                    before.ApprovedPinSetSha256,
+                    cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            prepared = null;
+        }
+        if (prepared is null)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+
+        using (prepared)
+        {
+            string startedEvidenceSha256 = BindingDigests.Utf8(
+                $"WVAC_TESTSIGNING_ENABLEMENT_STARTED_V1\0{before.RunId}\0" +
+                $"{binding.VolumeIdentitySha256}\0{binding.BootIdentitySha256}");
+            try
+            {
+                _ = receiptAuthority.RecordTestSigningMutationStarted(
+                    startedEvidenceSha256);
+            }
+            catch (ReceiptException)
+            {
+                return RecoverAppendFailure(
+                    receiptAuthority,
+                    ProductionProofWorkflowAction.EnableTestSigning,
+                    before,
+                    ProductionProofExecutionOutcome.AppendFailure(
+                        OperatorReason.StateUnavailable));
+            }
+
+            TestSigningEnablementObservation observation;
+            try
+            {
+                observation = await prepared.ExecuteOnceAsync(
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            if (!Enum.IsDefined(observation.Invocation) ||
+                !ContractPatterns.IsSha256(observation.ProcessEvidenceSha256) ||
+                (observation.Invocation ==
+                    TestSigningEnablementInvocation.OutcomeUnknown
+                    ? observation.ActionExitCode is not null
+                    : observation.ActionExitCode is < 0 or > 65_535))
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            if (observation.Invocation ==
+                TestSigningEnablementInvocation.OutcomeUnknown)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            if (observation.Invocation == TestSigningEnablementInvocation.Succeeded &&
+                observation.ActionExitCode == 0)
+            {
+                return ProductionProofExecutionOutcome.RebootRequired();
+            }
+
+            ProductionProofExecutionOutcome intended =
+                ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+            try
+            {
+                _ = receiptAuthority.RecordTestSigningMutationComplete(
+                    observation.ProcessEvidenceSha256,
+                    pass: false);
+                return intended;
+            }
+            catch (ReceiptException)
+            {
+                return RecoverAppendFailure(
+                    receiptAuthority,
+                    ProductionProofWorkflowAction.EnableTestSigning,
+                    before,
+                    intended);
+            }
+        }
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteReconcileStartedTestSigningEnableAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            _ = receiptAuthority.ReadExactTestSigningForwardBinding();
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        SecurityRestorationReadback readback;
+        try
+        {
+            readback = await _securityRestorationPort.CollectReadbackAsync(
+                "testsigning-on",
+                before.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        if (!readback.Valid || readback.Payload is null)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        System.Text.Json.JsonElement payload = readback.Payload.Value;
+        string evidenceSha256 = CanonicalSha256(payload);
+        TestSigningEnablementReconciliationStatus status;
+        try
+        {
+            status = receiptAuthority
+                .ClassifyTestSigningEnablementReconciliation(
+                    payload,
+                    evidenceSha256);
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        if (status == TestSigningEnablementReconciliationStatus.RebootPending)
+        {
+            return ProductionProofExecutionOutcome.RebootRequired();
+        }
+        if (status == TestSigningEnablementReconciliationStatus.Invalid)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        bool succeeded = status ==
+            TestSigningEnablementReconciliationStatus.Ready;
+        ProductionProofExecutionOutcome intended = succeeded
+            ? ProductionProofExecutionOutcome.StepCompleted()
+            : ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        try
+        {
+            _ = receiptAuthority.RecordTestSigningMutationComplete(
+                evidenceSha256,
+                succeeded);
+            return intended;
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable,
                 before,
                 intended);
         }
@@ -3606,7 +3833,14 @@ internal static class ProductionProofWorkflowDispatch
                          after,
                          ProductionProofWorkflowPhase.BitLockerStarted,
                          ProductionProofWorkflowPhase.BitLockerCompleted,
-                         SuspendBitLocker)),
+                         SuspendBitLocker)) ||
+                    (action == ProductionProofWorkflowAction.EnableTestSigning &&
+                     ForwardMutationStarted(
+                         before,
+                         after,
+                         ProductionProofWorkflowPhase.TestSigningStarted,
+                         ProductionProofWorkflowPhase.TestSigningCompleted,
+                         EnableTestSigning)),
                 ProductionProofAdvanceStop.FirstFailure =>
                     FailurePostcondition(action, before, after),
                 _ => false,
