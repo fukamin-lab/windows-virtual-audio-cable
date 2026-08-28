@@ -870,6 +870,54 @@ internal sealed class ReceiptOperatorFacade
     internal bool CanAppendSecurityReadbackAsPass(JsonElement payload) =>
         _store.CanAppendSecurityReadbackAsPass(payload);
 
+    internal RecoverySnapshot RecordCertificateMutationStarted(string evidenceSha256)
+    {
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = "create-test-certificate",
+            ["inverseId"] = "remove-test-certificate",
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = true,
+        });
+        return Append("mutation-started", payload);
+    }
+
+    internal RecoverySnapshot RecordCertificateMutationComplete(
+        PartialCertificateRealizationV2 realization,
+        string evidenceSha256)
+    {
+        ArgumentNullException.ThrowIfNull(realization);
+        if (!realization.KeyPresent ||
+            !realization.MyStorePresent ||
+            !realization.RootStorePresent ||
+            !realization.TrustedPublisherStorePresent ||
+            realization.Thumbprint is null ||
+            realization.PublicDerSha256 is null)
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        string keyContainerName = BindingDigests.CertificateKeyContainerName(manifest.RunId);
+        JsonElement selectorData = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["subject"] = $"CN=WVAC Test {manifest.RunId}",
+            ["friendlyName"] = $"WVAC Test {manifest.RunId}",
+            ["thumbprint"] = realization.Thumbprint,
+            ["publicDerSha256"] = realization.PublicDerSha256,
+            ["keyContainerSha256"] = BindingDigests.Utf8(keyContainerName),
+            ["storeSetSha256"] = BindingDigests.CertificateRollbackScope(),
+        });
+        return AppendCompletedMutation(
+            manifest,
+            "create-test-certificate",
+            "remove-test-certificate",
+            "certificate",
+            selectorData,
+            evidenceSha256,
+            pass: true);
+    }
+
     internal RecoverySnapshot RecordPartialCertificateMutationFailure(
         PartialCertificateRealizationV2 realization,
         string evidenceSha256)
@@ -1048,6 +1096,25 @@ internal sealed class ReceiptOperatorFacade
         JsonElement selectorData,
         string evidenceSha256)
     {
+        return AppendCompletedMutation(
+            manifest,
+            forwardId,
+            inverseId,
+            selectorType,
+            selectorData,
+            evidenceSha256,
+            pass: false);
+    }
+
+    private RecoverySnapshot AppendCompletedMutation(
+        StoredManifest manifest,
+        string forwardId,
+        string inverseId,
+        string selectorType,
+        JsonElement selectorData,
+        string evidenceSha256,
+        bool pass)
+    {
         byte[] manifestBytes = StrictJson.Canonicalize(StrictJson.ToElement(manifest));
         string manifestSha256;
         try
@@ -1089,7 +1156,7 @@ internal sealed class ReceiptOperatorFacade
             ["selectorSha256"] = selectorSha256,
             ["selector"] = selector,
             ["evidenceSha256"] = evidenceSha256,
-            ["pass"] = false,
+            ["pass"] = pass,
         });
         return Append("mutation-complete", payload);
     }

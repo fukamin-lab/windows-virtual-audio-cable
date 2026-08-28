@@ -366,6 +366,7 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         "WVAC_PRODUCTION_SECURITY_RESTORATION_V1";
     private readonly IRootDeviceRollbackPort _rootDeviceRollbackPort;
     private readonly IDriverPackageRollbackPort _driverPackageRollbackPort;
+    private readonly ICertificateCreationPort _certificateCreationPort;
     private readonly ICertificateRollbackPort _certificateRollbackPort;
     private readonly ISecurityRestorationPort _securityRestorationPort;
     private readonly IFinalRestorationPort _finalRestorationPort;
@@ -376,7 +377,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             new WindowsDriverPackageRollbackPort(),
             new WindowsCertificateRollbackPort(),
             new WindowsSecurityRestorationPort(),
-            new WindowsFinalRestorationPort())
+            new WindowsFinalRestorationPort(),
+            new WindowsCertificateCreationPort())
     {
     }
 
@@ -387,7 +389,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             UnavailableDriverPackageRollbackPort.Instance,
             UnavailableCertificateRollbackPort.Instance,
             UnavailableSecurityRestorationPort.Instance,
-            UnavailableFinalRestorationPort.Instance)
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance)
     {
     }
 
@@ -399,7 +402,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             driverPackageRollbackPort,
             UnavailableCertificateRollbackPort.Instance,
             UnavailableSecurityRestorationPort.Instance,
-            UnavailableFinalRestorationPort.Instance)
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance)
     {
     }
 
@@ -412,7 +416,20 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             driverPackageRollbackPort,
             certificateRollbackPort,
             UnavailableSecurityRestorationPort.Instance,
-            UnavailableFinalRestorationPort.Instance)
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        ICertificateCreationPort certificateCreationPort)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            new WindowsDriverPackageRollbackPort(),
+            new WindowsCertificateRollbackPort(),
+            new WindowsSecurityRestorationPort(),
+            new WindowsFinalRestorationPort(),
+            certificateCreationPort)
     {
     }
 
@@ -423,7 +440,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             new WindowsDriverPackageRollbackPort(),
             new WindowsCertificateRollbackPort(),
             securityRestorationPort,
-            UnavailableFinalRestorationPort.Instance)
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance)
     {
     }
 
@@ -435,7 +453,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             new WindowsDriverPackageRollbackPort(),
             new WindowsCertificateRollbackPort(),
             securityRestorationPort,
-            finalRestorationPort)
+            finalRestorationPort,
+            UnavailableCertificateCreationPort.Instance)
     {
     }
 
@@ -449,7 +468,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             driverPackageRollbackPort,
             certificateRollbackPort,
             securityRestorationPort,
-            UnavailableFinalRestorationPort.Instance)
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance)
     {
     }
 
@@ -459,6 +479,23 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         ICertificateRollbackPort certificateRollbackPort,
         ISecurityRestorationPort securityRestorationPort,
         IFinalRestorationPort finalRestorationPort)
+        : this(
+            rootDeviceRollbackPort,
+            driverPackageRollbackPort,
+            certificateRollbackPort,
+            securityRestorationPort,
+            finalRestorationPort,
+            UnavailableCertificateCreationPort.Instance)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IRootDeviceRollbackPort rootDeviceRollbackPort,
+        IDriverPackageRollbackPort driverPackageRollbackPort,
+        ICertificateRollbackPort certificateRollbackPort,
+        ISecurityRestorationPort securityRestorationPort,
+        IFinalRestorationPort finalRestorationPort,
+        ICertificateCreationPort certificateCreationPort)
     {
         _rootDeviceRollbackPort = rootDeviceRollbackPort ??
             throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
@@ -466,6 +503,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             throw new ArgumentNullException(nameof(driverPackageRollbackPort));
         _certificateRollbackPort = certificateRollbackPort ??
             throw new ArgumentNullException(nameof(certificateRollbackPort));
+        _certificateCreationPort = certificateCreationPort ??
+            throw new ArgumentNullException(nameof(certificateCreationPort));
         _securityRestorationPort = securityRestorationPort ??
             throw new ArgumentNullException(nameof(securityRestorationPort));
         _finalRestorationPort = finalRestorationPort ??
@@ -487,6 +526,11 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         ((WindowsCertificateRollbackPort)_certificateRollbackPort)
             .UsesExactWindowsNativeApi();
 
+    internal bool UsesExactWindowsCertificateCreationPort() =>
+        _certificateCreationPort.GetType() == typeof(WindowsCertificateCreationPort) &&
+        ((WindowsCertificateCreationPort)_certificateCreationPort)
+            .UsesExactProductionDependencies();
+
     internal bool UsesExactWindowsSecurityRestorationPort() =>
         _securityRestorationPort.GetType() == typeof(WindowsSecurityRestorationPort) &&
         ((WindowsSecurityRestorationPort)_securityRestorationPort)
@@ -506,6 +550,10 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         cancellationToken.ThrowIfCancellationRequested();
         return action switch
         {
+            ProductionProofWorkflowAction.CreateTestCertificate =>
+                ExecuteCreateTestCertificate(receiptAuthority),
+            ProductionProofWorkflowAction.ReconcileStartedTestCertificate =>
+                ExecuteReconcileStartedTestCertificate(receiptAuthority),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -585,6 +633,166 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 ExecuteSeal(receiptAuthority),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
+    }
+
+    private ProductionProofExecutionOutcome ExecuteCreateTestCertificate(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        StoredManifest manifest;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.CreateTestCertificate)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            manifest = receiptAuthority.ReadManifest();
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        string startedEvidenceSha256 = BindingDigests.Utf8(
+            $"WVAC_CERTIFICATE_MUTATION_STARTED_V1\0{manifest.RunId}");
+        try
+        {
+            _ = receiptAuthority.RecordCertificateMutationStarted(
+                startedEvidenceSha256);
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                ProductionProofWorkflowAction.CreateTestCertificate,
+                before,
+                ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable));
+        }
+
+        CertificateCreationObservation observation;
+        try
+        {
+            observation = _certificateCreationPort.CreateOnceAndReadBack(manifest);
+        }
+        catch (OperatorException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        return AppendCertificateObservation(
+            receiptAuthority,
+            ProductionProofWorkflowAction.CreateTestCertificate,
+            before,
+            observation);
+    }
+
+    private ProductionProofExecutionOutcome ExecuteReconcileStartedTestCertificate(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        StoredManifest manifest;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.ReconcileStartedTestCertificate)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            manifest = receiptAuthority.ReadManifest();
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        CertificateCreationObservation observation;
+        try
+        {
+            observation = _certificateCreationPort.ReadBack(manifest);
+        }
+        catch (OperatorException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        return AppendCertificateObservation(
+            receiptAuthority,
+            ProductionProofWorkflowAction.ReconcileStartedTestCertificate,
+            before,
+            observation);
+    }
+
+    private static ProductionProofExecutionOutcome AppendCertificateObservation(
+        ReceiptOperatorFacade receiptAuthority,
+        ProductionProofWorkflowAction action,
+        RecoverySnapshot before,
+        CertificateCreationObservation observation)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        if (observation.State == CertificateCreationReadbackState.Unknown)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        ProductionProofExecutionOutcome intended = observation.Complete
+            ? ProductionProofExecutionOutcome.StepCompleted()
+            : ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        try
+        {
+            _ = observation.Complete
+                ? receiptAuthority.RecordCertificateMutationComplete(
+                    observation.Realization,
+                    observation.EvidenceSha256)
+                : receiptAuthority.RecordPartialCertificateMutationFailure(
+                    observation.Realization,
+                    observation.EvidenceSha256);
+            return intended;
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                action,
+                before,
+                intended);
+        }
+    }
+
+    private static ProductionProofExecutionOutcome RecoverAppendFailure(
+        ReceiptOperatorFacade receiptAuthority,
+        ProductionProofWorkflowAction action,
+        RecoverySnapshot before,
+        ProductionProofExecutionOutcome committedOutcome)
+    {
+        try
+        {
+            RecoverySnapshot after = receiptAuthority.Verify();
+            return ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                action,
+                before,
+                after,
+                committedOutcome)
+                    ? committedOutcome
+                    : ProductionProofExecutionOutcome.AppendFailure(
+                        OperatorReason.StateUnavailable);
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
     }
 
     private static ProductionProofExecutionOutcome ExecuteReceiptIndex(
@@ -2730,7 +2938,14 @@ internal static class ProductionProofWorkflowDispatch
                 ProductionProofAdvanceStop.AppendFailureNoRetry =>
                     SameDispatchState(before, after) ||
                     (IsJournalOnlyAbortAction(action) &&
-                     FailurePostcondition(action, before, after)),
+                     FailurePostcondition(action, before, after)) ||
+                    (action == ProductionProofWorkflowAction.CreateTestCertificate &&
+                     ForwardMutationStarted(
+                         before,
+                         after,
+                         ProductionProofWorkflowPhase.CertificateStarted,
+                         ProductionProofWorkflowPhase.CertificateCompleted,
+                         CreateTestCertificate)),
                 ProductionProofAdvanceStop.FirstFailure =>
                     FailurePostcondition(action, before, after),
                 _ => false,
@@ -4255,6 +4470,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactWindowsCertificateRollbackPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
         receiptExecutor.UsesExactWindowsCertificateRollbackPort();
+
+    internal bool UsesExactWindowsCertificateCreationPort() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactWindowsCertificateCreationPort();
 
     internal bool UsesExactWindowsSecurityRestorationPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&

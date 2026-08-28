@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -20,6 +21,7 @@ internal static class SelfTests
                 productionWorkflowDriver,
                 productionProcessSafetyReader);
             ProductionReceiptStoreStepExecutorTests();
+            ProductionCertificateCreationDriverIntegrationTests();
             ProductionReceiptIndexDriverIntegrationTests();
             ProductionJournalAbortDriverIntegrationTests();
             ProductionRootDeviceRollbackDriverIntegrationTests();
@@ -28,6 +30,7 @@ internal static class SelfTests
             WindowsRootDeviceRollbackPortPureTests();
             WindowsDriverPackageRollbackPortPureTests();
             WindowsCertificateRollbackPortPureTests();
+            WindowsCertificateCreationPortPureTests();
             WindowsSecurityRestorationPortPureTests();
             WindowsFinalRestorationPortPureTests();
             ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests();
@@ -158,6 +161,316 @@ internal static class SelfTests
             Require(ProductionProofWorkflowDispatch.Select(commitAfter).Action ==
                 ProductionProofWorkflowAction.Seal);
         }
+    }
+
+    private static void ProductionCertificateCreationDriverIntegrationTests()
+    {
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            FakeCertificateCreationPort port = new(
+                CompleteCertificateCreationObservation());
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                ProductionProofWorkflowAction.CreateTestCertificate);
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+
+            Require(result.Succeeded && result.Reason == OperatorReason.Ok);
+            Require(result.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(scope.RecordCount == recordCountBefore + 4);
+            Require(after.Phase ==
+                nameof(ProductionProofWorkflowPhase.SignedAssetsStarted));
+            Require(port.CreateCallCount == 1 && port.ReadCallCount == 0);
+
+            ProductionProofExecutionOutcome wrongAction =
+                new ProductionReceiptStoreStepExecutor(port).ExecuteAsync(
+                    scope.Facade,
+                    ProductionProofWorkflowAction.CreateTestCertificate,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!wrongAction.Succeeded &&
+                wrongAction.Reason == OperatorReason.StateUnavailable &&
+                wrongAction.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.CreateCallCount == 1 && port.ReadCallCount == 0);
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            FakeCertificateCreationPort port = new(
+                CompleteCertificateCreationObservation());
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+
+            Require(!result.Succeeded &&
+                result.Reason == OperatorReason.StateUnavailable &&
+                result.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(scope.RecordCount == recordCountBefore);
+            Require(after.Phase ==
+                nameof(ProductionProofWorkflowPhase.CertificateStarted));
+            Require(port.CreateCallCount == 0 && port.ReadCallCount == 0);
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            FakeCertificateCreationPort initialPort = new(
+                CompleteCertificateCreationObservation());
+            ProductionProofWorkflowDriver initialDriver = new(
+                new ProductionReceiptStoreStepExecutor(initialPort));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.AfterCommitAtomicRename;
+
+            WorkflowStepResult stopped = initialDriver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot started = scope.Facade.Verify();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(started.Phase ==
+                nameof(ProductionProofWorkflowPhase.CertificateCompleted));
+            Require(ProductionProofWorkflowDispatch.Select(started).Action ==
+                ProductionProofWorkflowAction.ReconcileStartedTestCertificate);
+            Require(initialPort.CreateCallCount == 0 && initialPort.ReadCallCount == 0);
+
+            FakeCertificateCreationPort freshPort = new(
+                CompleteCertificateCreationObservation(),
+                AbsentCertificateCreationObservation());
+            ProductionProofWorkflowDriver freshDriver = new(
+                new ProductionReceiptStoreStepExecutor(freshPort));
+            WorkflowStepResult reconciled = freshDriver.AdvanceAsync(
+                scope.Facade,
+                started,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot failed = scope.Facade.Verify();
+            Require(!reconciled.Succeeded &&
+                reconciled.Reason == OperatorReason.EvidenceGateFailed &&
+                reconciled.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(scope.RecordCount == recordCountBefore + 4);
+            Require(failed.FailureRecorded && failed.Phase ==
+                nameof(ProductionProofWorkflowPhase.Rollback));
+            Require(freshPort.CreateCallCount == 0 && freshPort.ReadCallCount == 1);
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            FakeCertificateCreationPort port = new(
+                PartialCertificateCreationObservation());
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!result.Succeeded &&
+                result.Reason == OperatorReason.EvidenceGateFailed &&
+                result.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(scope.RecordCount == recordCountBefore + 4);
+            Require(after.FailureRecorded && after.Phase ==
+                nameof(ProductionProofWorkflowPhase.Rollback));
+            Require(port.CreateCallCount == 1 && port.ReadCallCount == 0);
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            FakeCertificateCreationPort initialPort = new(
+                UnknownCertificateCreationObservation());
+            ProductionProofWorkflowDriver initialDriver = new(
+                new ProductionReceiptStoreStepExecutor(initialPort));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult stopped = initialDriver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot started = scope.Facade.Verify();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(started.Phase ==
+                nameof(ProductionProofWorkflowPhase.CertificateCompleted));
+            Require(initialPort.CreateCallCount == 1 &&
+                initialPort.ReadCallCount == 0);
+
+            FakeCertificateCreationPort freshPort = new(
+                CompleteCertificateCreationObservation(),
+                UnknownCertificateCreationObservation());
+            ProductionProofWorkflowDriver freshDriver = new(
+                new ProductionReceiptStoreStepExecutor(freshPort));
+            WorkflowStepResult freshStopped = freshDriver.AdvanceAsync(
+                scope.Facade,
+                started,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot stillStarted = scope.Facade.Verify();
+            Require(!freshStopped.Succeeded &&
+                freshStopped.Reason == OperatorReason.StateUnavailable &&
+                freshStopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(stillStarted.Phase ==
+                nameof(ProductionProofWorkflowPhase.CertificateCompleted));
+            Require(freshPort.CreateCallCount == 0 && freshPort.ReadCallCount == 1);
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            FakeCertificateCreationPort port = new(
+                CompleteCertificateCreationObservation(),
+                onCreate: () => scope.Store.CrashPoint =
+                    AtomicWriteCrashPoint.BeforeTempCreate);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult stopped = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot started = scope.Facade.Verify();
+            Require(!stopped.Succeeded &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(started.Phase ==
+                nameof(ProductionProofWorkflowPhase.CertificateCompleted));
+            Require(port.CreateCallCount == 1 && port.ReadCallCount == 0);
+
+            FakeCertificateCreationPort freshPort = new(
+                CompleteCertificateCreationObservation());
+            ProductionProofWorkflowDriver freshDriver = new(
+                new ProductionReceiptStoreStepExecutor(freshPort));
+            WorkflowStepResult recovered = freshDriver.AdvanceAsync(
+                scope.Facade,
+                started,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(recovered.Succeeded && recovered.Reason == OperatorReason.Ok);
+            Require(scope.RecordCount == recordCountBefore + 4);
+            Require(scope.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.SignedAssetsStarted));
+            Require(freshPort.CreateCallCount == 0 && freshPort.ReadCallCount == 1);
+        }
+
+        using (TempReceiptScope scope = new())
+        {
+            InitializeReceipt(scope, out _);
+            FakeCertificateCreationPort port = new(
+                CompleteCertificateCreationObservation(),
+                onCreate: () => scope.Store.CrashPoint =
+                    AtomicWriteCrashPoint.AfterCommitAtomicRename);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult committed = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(committed.Succeeded && committed.Reason == OperatorReason.Ok);
+            Require(committed.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(scope.RecordCount == recordCountBefore + 4);
+            Require(scope.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.SignedAssetsStarted));
+            Require(port.CreateCallCount == 1 && port.ReadCallCount == 0);
+        }
+    }
+
+    private static void WindowsCertificateCreationPortPureTests()
+    {
+        using TempReceiptScope scope = new();
+        InitializeReceipt(scope, out _);
+        StoredManifest manifest = scope.Facade.ReadManifest();
+        var clock = new FakeCertificateCreationClock(
+            DateTimeOffset.Parse(
+                "2026-08-28T01:02:03Z",
+                System.Globalization.CultureInfo.InvariantCulture));
+        FakeCertificateCreationNativeApi native = new(
+            [
+                AbsentCertificateRealization(),
+                CompleteCertificateRealization(),
+            ]);
+        WindowsCertificateCreationPort port = new(native, clock);
+
+        CertificateCreationObservation completed =
+            port.CreateOnceAndReadBack(manifest);
+        Require(completed.Complete);
+        Require(native.Calls.SequenceEqual(
+            ["read", "create-My", "add-Root", "add-TrustedPublisher", "read"],
+            StringComparer.Ordinal));
+        Require(native.NotBefore == clock.UtcNow.AddMinutes(-5));
+        Require(native.NotAfter - native.NotBefore == TimeSpan.FromDays(2));
+        Require(completed.ToString() == nameof(CertificateCreationObservation));
+
+        FakeCertificateCreationNativeApi preexisting = new(
+            [PartialCertificateRealization()]);
+        CertificateCreationObservation rejected =
+            new WindowsCertificateCreationPort(preexisting, clock)
+                .CreateOnceAndReadBack(manifest);
+        Require(rejected.State == CertificateCreationReadbackState.Unknown);
+        Require(preexisting.Calls.SequenceEqual(["read"], StringComparer.Ordinal));
+
+        FakeCertificateCreationNativeApi failed = new(
+            [
+                AbsentCertificateRealization(),
+                PartialCertificateRealization(),
+            ],
+            throwOn: "add-Root");
+        CertificateCreationObservation partial =
+            new WindowsCertificateCreationPort(failed, clock)
+                .CreateOnceAndReadBack(manifest);
+        Require(partial.State == CertificateCreationReadbackState.Partial);
+        Require(failed.Calls.SequenceEqual(
+            ["read", "create-My", "add-Root", "read"],
+            StringComparer.Ordinal));
+
+        FakeCertificateCreationNativeApi preCommitFailure = new(
+            [
+                AbsentCertificateRealization(),
+                AbsentCertificateRealization(),
+            ],
+            throwOn: "create-My");
+        CertificateCreationObservation unchanged =
+            new WindowsCertificateCreationPort(preCommitFailure, clock)
+                .CreateOnceAndReadBack(manifest);
+        Require(unchanged.State == CertificateCreationReadbackState.Partial);
+        Require(preCommitFailure.Calls.SequenceEqual(
+            ["read", "create-My", "read"],
+            StringComparer.Ordinal));
+
+        FakeCertificateCreationNativeApi recovery = new(
+            [CompleteCertificateRealization()]);
+        CertificateCreationObservation recovered =
+            new WindowsCertificateCreationPort(recovery, clock).ReadBack(manifest);
+        Require(recovered.Complete);
+        Require(recovery.Calls.SequenceEqual(["read"], StringComparer.Ordinal));
     }
 
     private static void ProductionRootDeviceRollbackDriverIntegrationTests()
@@ -2049,6 +2362,8 @@ internal static class SelfTests
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsDriverPackageRollbackPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactWindowsCertificateCreationPort());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsCertificateRollbackPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsSecurityRestorationPort());
@@ -2077,6 +2392,19 @@ internal static class SelfTests
                         new WindowsRootDeviceRollbackPort(),
                         new FakeDriverPackageRollbackPort(
                             DriverPackageReconciledObservation()))),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new WindowsRootDeviceRollbackPort(),
+                        new WindowsDriverPackageRollbackPort(),
+                        new WindowsCertificateRollbackPort(),
+                        new WindowsSecurityRestorationPort(),
+                        new WindowsFinalRestorationPort(),
+                        new FakeCertificateCreationPort(
+                            CompleteCertificateCreationObservation()))),
                 new ProductionEphemeralProcessSafetyState()),
             OperatorReason.ProcessRejected);
         ExpectReason(
@@ -2203,20 +2531,28 @@ internal static class SelfTests
         using (TempReceiptScope scope = new())
         {
             InitializeReceipt(scope, out _);
+            FakeCertificateCreationPort creationPort = new(
+                CompleteCertificateCreationObservation());
+            ProductionReceiptStoreStepExecutor creationExecutor = new(creationPort);
             RecoverySnapshot before = scope.Facade.Verify();
-            ProductionProofExecutionOutcome outcome = executor.ExecuteAsync(
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                ProductionProofWorkflowAction.CreateTestCertificate);
+            ProductionProofExecutionOutcome outcome = creationExecutor.ExecuteAsync(
                 scope.Facade,
                 ProductionProofWorkflowAction.CreateTestCertificate,
                 CancellationToken.None).GetAwaiter().GetResult();
             RecoverySnapshot after = scope.Facade.Verify();
-            Require(!outcome.Succeeded);
-            Require(outcome.Reason == OperatorReason.MutationNotImplemented);
-            Require(outcome.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(outcome.Succeeded);
+            Require(outcome.Reason == OperatorReason.Ok);
+            Require(outcome.Stop == ProductionProofAdvanceStop.StepBoundary);
             Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
                 ProductionProofWorkflowAction.CreateTestCertificate,
                 before,
                 after,
                 outcome));
+            Require(after.Phase == nameof(ProductionProofWorkflowPhase.SignedAssetsStarted));
+            Require(creationPort.CreateCallCount == 1);
+            Require(creationPort.ReadCallCount == 0);
         }
 
         using (TempReceiptScope scope = new())
@@ -7713,6 +8049,147 @@ internal static class SelfTests
         }
     }
 
+    private static CertificateCreationObservation
+        CompleteCertificateCreationObservation() => new(
+            CertificateCreationReadbackState.Complete,
+            CompleteCertificateRealization(),
+            new string('c', 64));
+
+    private static CertificateCreationObservation
+        PartialCertificateCreationObservation() => new(
+            CertificateCreationReadbackState.Partial,
+            PartialCertificateRealization(),
+            new string('d', 64));
+
+    private static CertificateCreationObservation
+        AbsentCertificateCreationObservation() => new(
+            CertificateCreationReadbackState.Partial,
+            AbsentCertificateRealization(),
+            new string('e', 64));
+
+    private static CertificateCreationObservation
+        UnknownCertificateCreationObservation() => new(
+            CertificateCreationReadbackState.Unknown,
+            AbsentCertificateRealization(),
+            new string('f', 64));
+
+    private static PartialCertificateRealizationV2
+        CompleteCertificateRealization() => new(
+            keyPresent: true,
+            myStorePresent: true,
+            rootStorePresent: true,
+            trustedPublisherStorePresent: true,
+            thumbprint: new string('A', 40),
+            publicDerSha256: new string('b', 64));
+
+    private static PartialCertificateRealizationV2
+        PartialCertificateRealization() => new(
+            keyPresent: true,
+            myStorePresent: false,
+            rootStorePresent: false,
+            trustedPublisherStorePresent: false,
+            thumbprint: null,
+            publicDerSha256: null);
+
+    private static PartialCertificateRealizationV2
+        AbsentCertificateRealization() => new(
+            keyPresent: false,
+            myStorePresent: false,
+            rootStorePresent: false,
+            trustedPublisherStorePresent: false,
+            thumbprint: null,
+            publicDerSha256: null);
+
+    private sealed class FakeCertificateCreationClock(DateTimeOffset utcNow) :
+        ICertificateCreationClock
+    {
+        public DateTimeOffset UtcNow => utcNow;
+    }
+
+    private sealed class FakeCertificateCreationNativeApi(
+        IEnumerable<PartialCertificateRealizationV2> observations,
+        string? throwOn = null) : ICertificateCreationNativeApi
+    {
+        private readonly Queue<PartialCertificateRealizationV2> _observations =
+            new(observations);
+
+        internal List<string> Calls { get; } = [];
+
+        internal DateTimeOffset NotBefore { get; private set; }
+
+        internal DateTimeOffset NotAfter { get; private set; }
+
+        public PartialCertificateRealizationV2 ReadBack(
+            CertificateCreationBinding binding)
+        {
+            Require(binding.ToString() == nameof(CertificateCreationBinding));
+            Calls.Add("read");
+            if (_observations.Count == 0)
+            {
+                throw new InvalidOperationException();
+            }
+            return _observations.Dequeue();
+        }
+
+        public void CreateMyCertificate(
+            CertificateCreationBinding binding,
+            DateTimeOffset notBefore,
+            DateTimeOffset notAfter)
+        {
+            Require(binding.KeyContainerName.StartsWith(
+                "WVAC_Test_Key_", StringComparison.Ordinal));
+            Calls.Add("create-My");
+            NotBefore = notBefore;
+            NotAfter = notAfter;
+            ThrowIfRequested("create-My");
+        }
+
+        public void AddPublicCertificateCopy(
+            CertificateCreationBinding binding,
+            StoreName storeName)
+        {
+            Require(binding.Subject.StartsWith("CN=WVAC Test ",
+                StringComparison.Ordinal));
+            string call = $"add-{storeName}";
+            Calls.Add(call);
+            ThrowIfRequested(call);
+        }
+
+        private void ThrowIfRequested(string call)
+        {
+            if (string.Equals(throwOn, call, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException();
+            }
+        }
+    }
+
+    private sealed class FakeCertificateCreationPort(
+        CertificateCreationObservation createObservation,
+        CertificateCreationObservation? readObservation = null,
+        Action? onCreate = null) : ICertificateCreationPort
+    {
+        internal int CreateCallCount { get; private set; }
+
+        internal int ReadCallCount { get; private set; }
+
+        public CertificateCreationObservation CreateOnceAndReadBack(
+            StoredManifest manifest)
+        {
+            Require(Guid.TryParseExact(manifest.RunId, "D", out _));
+            CreateCallCount++;
+            onCreate?.Invoke();
+            return createObservation;
+        }
+
+        public CertificateCreationObservation ReadBack(StoredManifest manifest)
+        {
+            Require(Guid.TryParseExact(manifest.RunId, "D", out _));
+            ReadCallCount++;
+            return readObservation ?? createObservation;
+        }
+    }
+
     private sealed class FakeCertificateRollbackPort(
         CertificateRollbackObservation observation,
         Action? onCall = null) : ICertificateRollbackPort
@@ -8054,6 +8531,18 @@ internal static class SelfTests
         internal ReceiptStore Store { get; }
 
         internal ReceiptOperatorFacade Facade { get; }
+
+        internal int RecordCount => Directory.Exists(RootPath)
+            ? Directory.GetDirectories(RootPath)
+                .SelectMany(static runPath =>
+                {
+                    string recordsPath = Path.Combine(runPath, "records");
+                    return Directory.Exists(recordsPath)
+                        ? Directory.GetFiles(recordsPath, "*.json", SearchOption.TopDirectoryOnly)
+                        : [];
+                })
+                .Count()
+            : 0;
 
         public void Dispose()
         {

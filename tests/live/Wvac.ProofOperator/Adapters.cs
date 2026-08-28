@@ -198,6 +198,7 @@ internal static class ProductionWiringGuard
             !productionDriver.UsesExactExecutor<ProductionReceiptStoreStepExecutor>() ||
             !productionDriver.UsesExactWindowsRootDeviceRollbackPort() ||
             !productionDriver.UsesExactWindowsDriverPackageRollbackPort() ||
+            !productionDriver.UsesExactWindowsCertificateCreationPort() ||
             !productionDriver.UsesExactWindowsCertificateRollbackPort() ||
             !productionDriver.UsesExactWindowsSecurityRestorationPort() ||
             !productionDriver.UsesExactWindowsFinalRestorationPort() ||
