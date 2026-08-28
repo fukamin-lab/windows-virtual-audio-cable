@@ -383,6 +383,25 @@ internal sealed class ReceiptStore
                     StringComparer.Ordinal);
         });
 
+    internal bool CanAppendTestSigningOnReadbackAsPass(JsonElement payload) =>
+        WithVerifiedActiveRun((_, _, state) =>
+        {
+            RecoverySnapshot before = state.ToRecoverySnapshot();
+            state.Apply("security-readback", payload.Clone());
+            RecoverySnapshot after = state.ToRecoverySnapshot();
+            return before.Phase == nameof(ForwardPhase.TestSigningOnReadback) &&
+                after.Phase == nameof(ForwardPhase.InstallWindowStart) &&
+                before.ActiveMutationIds.SequenceEqual(
+                    after.ActiveMutationIds,
+                    StringComparer.Ordinal) &&
+                before.RequiredSecurityReadbacks.SequenceEqual(
+                    after.RequiredSecurityReadbacks,
+                    StringComparer.Ordinal) &&
+                before.PendingRollbackAttempts.SequenceEqual(
+                    after.PendingRollbackAttempts,
+                    StringComparer.Ordinal);
+        });
+
     internal SecureBootDisableReconciliationStatus
         ClassifySecureBootDisableReconciliation(
         JsonElement completionPayload,

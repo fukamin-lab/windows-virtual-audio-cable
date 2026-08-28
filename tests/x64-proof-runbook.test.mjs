@@ -316,6 +316,11 @@ test("security restoration is attempt-first, fixed-argv, physical, and fresh-rea
   assert.match(runbook, /attempt-outcome-ambiguous/iu);
   assert.match(runbook, /Secure Boot remains a physical Owner action/iu);
   assert.match(runbook, /private security-readback mode/iu);
+  assert.match(runbook, /Freshly replay again and require `ReadTestSigningEnabled`/u);
+  assert.match(runbook, /exactly two new private `testsigning-on` samples/iu);
+  assert.match(runbook, /preserve active mutations, required security readbacks and pending rollback attempts/iu);
+  assert.match(runbook, /advancing only from `TestSigningOnReadback` to `InstallWindowStart`/u);
+  assert.match(runbook, /current next unimplemented dispatcher action is `RunInstallWindow`/u);
 });
 
 test("every proof executable is resolved from a fixed path and never launched by bare name", () => {

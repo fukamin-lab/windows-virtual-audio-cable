@@ -672,6 +672,13 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 await ExecuteReconcileStartedTestSigningEnableAsync(
                     receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.ReadTestSigningEnabled =>
+                await VerifySecurityReadbackAsync(
+                    receiptAuthority,
+                    action,
+                    "testsigning-on",
+                    ProductionProofAdvanceStop.AppendFailureNoRetry,
+                    cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -2795,6 +2802,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     receiptAuthority.CanAppendBitLockerSuspendedReadbackAsPass(payload),
                 ProductionProofWorkflowAction.ReadSecureBootDisabled =>
                     receiptAuthority.CanAppendSecureBootOffReadbackAsPass(payload),
+                ProductionProofWorkflowAction.ReadTestSigningEnabled =>
+                    receiptAuthority.CanAppendTestSigningOnReadbackAsPass(payload),
                 _ => receiptAuthority.CanAppendSecurityReadbackAsPass(payload),
             };
         }

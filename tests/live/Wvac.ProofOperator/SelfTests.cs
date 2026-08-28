@@ -929,6 +929,22 @@ internal static class SelfTests
                 0,
                 new string('e', 64)));
 
+    private static FakeSecurityRestorationPort TestSigningEnabledReadbackPort(
+        TempReceiptScope scope,
+        bool pass = true,
+        string? bootTimeOverride = null) => new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('a', 64)),
+            new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    "testsigning-on",
+                    pass,
+                    bootTimeOverride,
+                    manifest: scope.Facade.ReadManifest())));
+
     private static void ProductionBitLockerSuspensionDriverIntegrationTests()
     {
         byte[] inf = Encoding.UTF8.GetBytes("bitlocker-forward-test-inf");
@@ -1172,6 +1188,159 @@ internal static class SelfTests
         Require(ProductionProofWorkflowDispatch.Select(
                 afterTestSigningReconcile).Action ==
             ProductionProofWorkflowAction.ReadTestSigningEnabled);
+        int testSigningReadbackRecordCount = scope.RecordCount;
+        FakeSecurityRestorationPort freshTestSigningReadbackPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('a', 64)),
+            new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    "testsigning-on",
+                    manifest: scope.Facade.ReadManifest())));
+        WorkflowStepResult testSigningReadback = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(freshTestSigningReadbackPort))
+            .AdvanceAsync(
+                scope.Facade,
+                afterTestSigningReconcile,
+                CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot afterTestSigningReadback = scope.Facade.Verify();
+        Require(testSigningReadback.Succeeded &&
+            testSigningReadback.Reason == OperatorReason.Ok &&
+            testSigningReadback.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(freshTestSigningReadbackPort.ReadbackCount == 1);
+        Require(scope.RecordCount == testSigningReadbackRecordCount + 2);
+        Require(afterTestSigningReadback.Phase ==
+            nameof(ProductionProofWorkflowPhase.InstallWindowStart));
+        Require(ProductionProofWorkflowDispatch.Select(
+                afterTestSigningReadback).Action ==
+            ProductionProofWorkflowAction.RunInstallWindow);
+        FakeSecurityRestorationPort duplicateTestSigningReadbackPort =
+            TestSigningEnabledReadbackPort(scope);
+        ProductionProofExecutionOutcome duplicateTestSigningReadback =
+            new ProductionReceiptStoreStepExecutor(duplicateTestSigningReadbackPort)
+                .ExecuteAsync(
+                    scope.Facade,
+                    ProductionProofWorkflowAction.ReadTestSigningEnabled,
+                    CancellationToken.None).GetAwaiter().GetResult();
+        Require(!duplicateTestSigningReadback.Succeeded &&
+            duplicateTestSigningReadback.Stop ==
+                ProductionProofAdvanceStop.AppendFailureNoRetry);
+        Require(duplicateTestSigningReadbackPort.ReadbackCount == 0);
+        Require(scope.RecordCount == testSigningReadbackRecordCount + 2);
+
+        using (TempReceiptScope invalidTestSigningReadback = new())
+        {
+            AdvanceToTestSigningOnReadback(
+                invalidTestSigningReadback, inf, sys, cat);
+            int recordCountBefore = invalidTestSigningReadback.RecordCount;
+            FakeSecurityRestorationPort invalidPort =
+                TestSigningEnabledReadbackPort(
+                    invalidTestSigningReadback,
+                    pass: false);
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(invalidPort)).AdvanceAsync(
+                    invalidTestSigningReadback.Facade,
+                    invalidTestSigningReadback.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.EvidenceGateFailed &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(invalidPort.ReadbackCount == 1);
+            Require(invalidTestSigningReadback.RecordCount == recordCountBefore);
+            Require(invalidTestSigningReadback.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.TestSigningOnReadback));
+        }
+
+        using (TempReceiptScope sameBootTestSigningReadback = new())
+        {
+            AdvanceToTestSigningOnReadback(
+                sameBootTestSigningReadback, inf, sys, cat);
+            int recordCountBefore = sameBootTestSigningReadback.RecordCount;
+            FakeSecurityRestorationPort sameBootPort =
+                TestSigningEnabledReadbackPort(
+                    sameBootTestSigningReadback,
+                    bootTimeOverride: "2026-08-22T00:01:00Z");
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(sameBootPort)).AdvanceAsync(
+                    sameBootTestSigningReadback.Facade,
+                    sameBootTestSigningReadback.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.EvidenceGateFailed &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(sameBootPort.ReadbackCount == 1);
+            Require(sameBootTestSigningReadback.RecordCount == recordCountBefore);
+            Require(sameBootTestSigningReadback.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.TestSigningOnReadback));
+        }
+
+        using (TempReceiptScope testSigningReadbackPreWriteFailure = new())
+        {
+            AdvanceToTestSigningOnReadback(
+                testSigningReadbackPreWriteFailure, inf, sys, cat);
+            int recordCountBefore = testSigningReadbackPreWriteFailure.RecordCount;
+            testSigningReadbackPreWriteFailure.Store.CrashPoint =
+                AtomicWriteCrashPoint.BeforeTempCreate;
+            FakeSecurityRestorationPort firstPort =
+                TestSigningEnabledReadbackPort(
+                    testSigningReadbackPreWriteFailure);
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(firstPort)).AdvanceAsync(
+                    testSigningReadbackPreWriteFailure.Facade,
+                    testSigningReadbackPreWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(firstPort.ReadbackCount == 1);
+            Require(testSigningReadbackPreWriteFailure.RecordCount ==
+                recordCountBefore);
+            Require(testSigningReadbackPreWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.TestSigningOnReadback));
+
+            FakeSecurityRestorationPort freshPort =
+                TestSigningEnabledReadbackPort(
+                    testSigningReadbackPreWriteFailure);
+            WorkflowStepResult recovered = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(freshPort)).AdvanceAsync(
+                    testSigningReadbackPreWriteFailure.Facade,
+                    testSigningReadbackPreWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(recovered.Succeeded &&
+                recovered.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(freshPort.ReadbackCount == 1);
+            Require(testSigningReadbackPreWriteFailure.RecordCount ==
+                recordCountBefore + 2);
+            Require(testSigningReadbackPreWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.InstallWindowStart));
+        }
+
+        using (TempReceiptScope testSigningReadbackCommittedBeforeThrow = new())
+        {
+            AdvanceToTestSigningOnReadback(
+                testSigningReadbackCommittedBeforeThrow, inf, sys, cat);
+            int recordCountBefore =
+                testSigningReadbackCommittedBeforeThrow.RecordCount;
+            testSigningReadbackCommittedBeforeThrow.Store.CrashPoint =
+                AtomicWriteCrashPoint.AfterCommitAtomicRename;
+            FakeSecurityRestorationPort committedPort =
+                TestSigningEnabledReadbackPort(
+                    testSigningReadbackCommittedBeforeThrow);
+            WorkflowStepResult committed = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(committedPort)).AdvanceAsync(
+                    testSigningReadbackCommittedBeforeThrow.Facade,
+                    testSigningReadbackCommittedBeforeThrow.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(committed.Succeeded &&
+                committed.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(committedPort.ReadbackCount == 1);
+            Require(testSigningReadbackCommittedBeforeThrow.RecordCount ==
+                recordCountBefore + 2);
+            Require(testSigningReadbackCommittedBeforeThrow.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.InstallWindowStart));
+        }
 
         using (TempReceiptScope testSigningRebootPending = new())
         {
@@ -2149,6 +2318,27 @@ internal static class SelfTests
             port.TestSigningExecuteCount == 1);
         Require(scope.Facade.Verify().Phase ==
             nameof(ProductionProofWorkflowPhase.TestSigningCompleted));
+    }
+
+    private static void AdvanceToTestSigningOnReadback(
+        TempReceiptScope scope,
+        byte[] inf,
+        byte[] sys,
+        byte[] cat)
+    {
+        AdvanceToTestSigningCompleted(scope, inf, sys, cat);
+        FakeSecurityRestorationPort port =
+            TestSigningEnabledReadbackPort(scope);
+        WorkflowStepResult reconciled = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(port)).AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(reconciled.Succeeded &&
+            reconciled.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(port.ReadbackCount == 1);
+        Require(scope.Facade.Verify().Phase ==
+            nameof(ProductionProofWorkflowPhase.TestSigningOnReadback));
     }
 
     private static string PreSecurityVolumeIdentitySha256() =>
