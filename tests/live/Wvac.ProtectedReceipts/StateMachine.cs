@@ -334,6 +334,34 @@ internal sealed class JournalState
 
     internal IReadOnlyList<string> FixedRollbackInverseOrder => Array.AsReadOnly(RollbackOrder.ToArray());
 
+    internal ExactBitLockerForwardBinding ReadExactBitLockerForwardBinding()
+    {
+        bool beforeStart = Phase == ForwardPhase.BitLockerStarted &&
+            !_activeMutations.Contains("suspend-bitlocker");
+        bool afterStart = Phase == ForwardPhase.BitLockerCompleted &&
+            _activeMutations.Contains("suspend-bitlocker") &&
+            !_exactMutationSelectors.ContainsKey("suspend-bitlocker");
+        string baselineProtection = Manifest.SecurityBaseline
+            .GetProperty("bitLockerProtection").GetString() ?? string.Empty;
+        if ((!beforeStart && !afterStart) ||
+            _lastSecurityPhase != "pre-security" ||
+            _securityBitLockerVolumeIdentitySha256 is null ||
+            baselineProtection != "On")
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        return new ExactBitLockerForwardBinding(
+            Manifest.RunId,
+            ManifestSha256,
+            Manifest.TargetScopeSha256,
+            BindingDigests.SourceAndPackage(Manifest),
+            Manifest.BaselineSha256,
+            _securityBitLockerVolumeIdentitySha256,
+            baselineProtection,
+            Manifest.SecurityBaseline.Clone());
+    }
+
     internal IReadOnlyList<string> PendingRollbackInverseOrder => Array.AsReadOnly(
         RollbackOrder
             .Where(inverse =>

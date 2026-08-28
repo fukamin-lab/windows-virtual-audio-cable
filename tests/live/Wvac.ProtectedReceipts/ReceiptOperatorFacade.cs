@@ -755,6 +755,19 @@ internal sealed record ExactBitLockerRollbackBinding(
     public override string ToString() => nameof(ExactBitLockerRollbackBinding);
 }
 
+internal sealed record ExactBitLockerForwardBinding(
+    string RunId,
+    string ManifestSha256,
+    string TargetScopeSha256,
+    string SourceAndPackageBindingSha256,
+    string BaselineReadbackSha256,
+    string VolumeIdentitySha256,
+    string BaselineProtection,
+    JsonElement SecurityBaseline)
+{
+    public override string ToString() => nameof(ExactBitLockerForwardBinding);
+}
+
 /// <summary>
 /// Opaque, in-process approval capability. It cannot be parsed from JSON, argv,
 /// environment variables, or caller-supplied booleans. A trusted authority must
@@ -969,6 +982,55 @@ internal sealed class ReceiptOperatorFacade
         return Append("mutation-started", payload);
     }
 
+    internal ExactBitLockerForwardBinding ReadExactBitLockerForwardBinding() =>
+        _store.ReadExactBitLockerForwardBinding();
+
+    internal RecoverySnapshot RecordBitLockerMutationStarted(string evidenceSha256)
+    {
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = "suspend-bitlocker",
+            ["inverseId"] = "resume-bitlocker",
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = true,
+        });
+        return Append("mutation-started", payload);
+    }
+
+    internal RecoverySnapshot RecordBitLockerMutationComplete(
+        string evidenceSha256,
+        bool pass)
+    {
+        ExactBitLockerForwardBinding binding =
+            _store.ReadExactBitLockerForwardBinding();
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        if (binding.RunId != manifest.RunId ||
+            binding.ManifestSha256 != ManifestSha256(manifest) ||
+            binding.TargetScopeSha256 != manifest.TargetScopeSha256 ||
+            binding.SourceAndPackageBindingSha256 !=
+                BindingDigests.SourceAndPackage(manifest) ||
+            binding.BaselineReadbackSha256 != manifest.BaselineSha256 ||
+            binding.BaselineProtection != "On")
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        JsonElement selectorData = StrictJson.ToElement(
+            new Dictionary<string, object?>
+            {
+                ["volumeIdentitySha256"] = binding.VolumeIdentitySha256,
+                ["baselineReadbackSha256"] = binding.BaselineReadbackSha256,
+                ["baselineProtection"] = binding.BaselineProtection,
+            });
+        return AppendCompletedMutation(
+            manifest,
+            "suspend-bitlocker",
+            "resume-bitlocker",
+            "bitlocker",
+            selectorData,
+            evidenceSha256,
+            pass);
+    }
+
     internal RecoverySnapshot RecordPartialSignedAssetsMutationFailure(string evidenceSha256)
     {
         PartialSignedPackageRealizationV2 realization =
@@ -1109,6 +1171,19 @@ internal sealed class ReceiptOperatorFacade
 
     internal string? ReadHistoricalBitLockerVolumeIdentitySha256() =>
         _store.ReadHistoricalBitLockerVolumeIdentitySha256();
+
+    private static string ManifestSha256(StoredManifest manifest)
+    {
+        byte[] bytes = StrictJson.Canonicalize(StrictJson.ToElement(manifest));
+        try
+        {
+            return StrictJson.Sha256Hex(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
 
     private RecoverySnapshot AppendPartialMutationFailure(
         StoredManifest manifest,

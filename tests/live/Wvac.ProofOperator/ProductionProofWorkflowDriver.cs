@@ -368,6 +368,7 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     private readonly IDriverPackageRollbackPort _driverPackageRollbackPort;
     private readonly ICertificateCreationPort _certificateCreationPort;
     private readonly ISignedAssetsCreationPort _signedAssetsCreationPort;
+    private readonly IBitLockerSuspensionPort _bitLockerSuspensionPort;
     private readonly ICertificateRollbackPort _certificateRollbackPort;
     private readonly ISecurityRestorationPort _securityRestorationPort;
     private readonly IFinalRestorationPort _finalRestorationPort;
@@ -380,7 +381,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             new WindowsSecurityRestorationPort(),
             new WindowsFinalRestorationPort(),
             new WindowsCertificateCreationPort(),
-            new WindowsSignedAssetsCreationPort())
+            new WindowsSignedAssetsCreationPort(),
+            new WindowsBitLockerSuspensionPort())
     {
     }
 
@@ -446,6 +448,20 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             new WindowsFinalRestorationPort(),
             certificateCreationPort,
             signedAssetsCreationPort)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IBitLockerSuspensionPort bitLockerSuspensionPort)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            new WindowsDriverPackageRollbackPort(),
+            new WindowsCertificateRollbackPort(),
+            new WindowsSecurityRestorationPort(),
+            new WindowsFinalRestorationPort(),
+            UnavailableCertificateCreationPort.Instance,
+            UnavailableSignedAssetsCreationPort.Instance,
+            bitLockerSuspensionPort)
     {
     }
 
@@ -530,7 +546,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         ISecurityRestorationPort securityRestorationPort,
         IFinalRestorationPort finalRestorationPort,
         ICertificateCreationPort certificateCreationPort,
-        ISignedAssetsCreationPort signedAssetsCreationPort)
+        ISignedAssetsCreationPort signedAssetsCreationPort,
+        IBitLockerSuspensionPort? bitLockerSuspensionPort = null)
     {
         _rootDeviceRollbackPort = rootDeviceRollbackPort ??
             throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
@@ -542,6 +559,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             throw new ArgumentNullException(nameof(certificateCreationPort));
         _signedAssetsCreationPort = signedAssetsCreationPort ??
             throw new ArgumentNullException(nameof(signedAssetsCreationPort));
+        _bitLockerSuspensionPort = bitLockerSuspensionPort ??
+            UnavailableBitLockerSuspensionPort.Instance;
         _securityRestorationPort = securityRestorationPort ??
             throw new ArgumentNullException(nameof(securityRestorationPort));
         _finalRestorationPort = finalRestorationPort ??
@@ -571,6 +590,12 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     internal bool UsesExactWindowsSignedAssetsCreationPort() =>
         _signedAssetsCreationPort.GetType() == typeof(WindowsSignedAssetsCreationPort) &&
         ((WindowsSignedAssetsCreationPort)_signedAssetsCreationPort)
+            .UsesExactProductionDependencies();
+
+    internal bool UsesExactWindowsBitLockerSuspensionPort() =>
+        _bitLockerSuspensionPort.GetType() ==
+            typeof(WindowsBitLockerSuspensionPort) &&
+        ((WindowsBitLockerSuspensionPort)_bitLockerSuspensionPort)
             .UsesExactProductionDependencies();
 
     internal bool UsesExactWindowsSecurityRestorationPort() =>
@@ -610,6 +635,14 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     action,
                     "pre-security",
                     ProductionProofAdvanceStop.AppendFailureNoRetry,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.SuspendBitLocker =>
+                await ExecuteSuspendBitLockerAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.ReconcileStartedBitLockerSuspension =>
+                await ExecuteReconcileStartedBitLockerSuspensionAsync(
+                    receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
@@ -724,6 +757,193 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             return RecoverAppendFailure(
                 receiptAuthority,
                 ProductionProofWorkflowAction.RecordSignedAssets,
+                before,
+                intended);
+        }
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteSuspendBitLockerAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        ExactBitLockerForwardBinding binding;
+        string expectedPinSetSha256;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.SuspendBitLocker)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            binding = receiptAuthority.ReadExactBitLockerForwardBinding();
+            expectedPinSetSha256 = receiptAuthority.ReadManifest()
+                .ApprovedPinSetSha256;
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        IPreparedBitLockerSuspension? prepared;
+        try
+        {
+            prepared = await _bitLockerSuspensionPort.PrepareAsync(
+                binding,
+                expectedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            prepared = null;
+        }
+        if (prepared is null)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+
+        using (prepared)
+        {
+            string startedEvidenceSha256 = BindingDigests.Utf8(
+                $"WVAC_BITLOCKER_SUSPENSION_STARTED_V1\0{before.RunId}\0" +
+                binding.VolumeIdentitySha256);
+            try
+            {
+                _ = receiptAuthority.RecordBitLockerMutationStarted(
+                    startedEvidenceSha256);
+            }
+            catch (ReceiptException)
+            {
+                return RecoverAppendFailure(
+                    receiptAuthority,
+                    ProductionProofWorkflowAction.SuspendBitLocker,
+                    before,
+                    ProductionProofExecutionOutcome.AppendFailure(
+                        OperatorReason.StateUnavailable));
+            }
+
+            BitLockerSuspensionObservation observation;
+            try
+            {
+                observation = await prepared.ExecuteOnceAsync(
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            if (observation.Invocation ==
+                BitLockerSuspensionInvocation.OutcomeUnknown)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+
+            return AppendBitLockerSuspensionObservation(
+                receiptAuthority,
+                ProductionProofWorkflowAction.SuspendBitLocker,
+                before,
+                observation.Invocation == BitLockerSuspensionInvocation.Succeeded,
+                observation.ProcessEvidenceSha256);
+        }
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteReconcileStartedBitLockerSuspensionAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        ExactBitLockerForwardBinding binding;
+        string expectedPinSetSha256;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.ReconcileStartedBitLockerSuspension)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            binding = receiptAuthority.ReadExactBitLockerForwardBinding();
+            expectedPinSetSha256 = receiptAuthority.ReadManifest()
+                .ApprovedPinSetSha256;
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        BitLockerSuspensionReadback readback;
+        try
+        {
+            readback = await _bitLockerSuspensionPort.ReadBackAsync(
+                binding,
+                expectedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        if (readback.State == BitLockerSuspensionReadbackState.Unknown)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        return AppendBitLockerSuspensionObservation(
+            receiptAuthority,
+            ProductionProofWorkflowAction.ReconcileStartedBitLockerSuspension,
+            before,
+            readback.State == BitLockerSuspensionReadbackState.ProtectionOff,
+            readback.EvidenceSha256);
+    }
+
+    private static ProductionProofExecutionOutcome
+        AppendBitLockerSuspensionObservation(
+            ReceiptOperatorFacade receiptAuthority,
+            ProductionProofWorkflowAction action,
+            RecoverySnapshot before,
+            bool succeeded,
+            string evidenceSha256)
+    {
+        ProductionProofExecutionOutcome intended = succeeded
+            ? ProductionProofExecutionOutcome.StepCompleted()
+            : ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        try
+        {
+            _ = receiptAuthority.RecordBitLockerMutationComplete(
+                evidenceSha256,
+                succeeded);
+            return intended;
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                action,
                 before,
                 intended);
         }
@@ -3224,7 +3444,14 @@ internal static class ProductionProofWorkflowDispatch
                           ProductionProofWorkflowPhase.SignedAssetsStarted,
                           ProductionProofWorkflowPhase.SignedAssetsCompleted,
                           "create-signed-assets",
-                          "present"))),
+                          "present"))) ||
+                    (action == ProductionProofWorkflowAction.SuspendBitLocker &&
+                     ForwardMutationStarted(
+                         before,
+                         after,
+                         ProductionProofWorkflowPhase.BitLockerStarted,
+                         ProductionProofWorkflowPhase.BitLockerCompleted,
+                         SuspendBitLocker)),
                 ProductionProofAdvanceStop.FirstFailure =>
                     FailurePostcondition(action, before, after),
                 _ => false,
@@ -4757,6 +4984,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactWindowsSignedAssetsCreationPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
         receiptExecutor.UsesExactWindowsSignedAssetsCreationPort();
+
+    internal bool UsesExactWindowsBitLockerSuspensionPort() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactWindowsBitLockerSuspensionPort();
 
     internal bool UsesExactWindowsSecurityRestorationPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&

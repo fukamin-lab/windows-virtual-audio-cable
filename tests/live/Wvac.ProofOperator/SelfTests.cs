@@ -24,6 +24,7 @@ internal static class SelfTests
             ProductionCertificateCreationDriverIntegrationTests();
             ProductionSignedAssetsCreationDriverIntegrationTests();
             ProductionPreSecurityReadbackDriverIntegrationTests();
+            ProductionBitLockerSuspensionDriverIntegrationTests();
             WindowsSignedAssetsCreationPortPureTests();
             ProductionReceiptIndexDriverIntegrationTests();
             ProductionJournalAbortDriverIntegrationTests();
@@ -34,6 +35,7 @@ internal static class SelfTests
             WindowsDriverPackageRollbackPortPureTests();
             WindowsCertificateRollbackPortPureTests();
             WindowsCertificateCreationPortPureTests();
+            WindowsBitLockerSuspensionPortPureTests();
             WindowsSecurityRestorationPortPureTests();
             WindowsFinalRestorationPortPureTests();
             ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests();
@@ -890,7 +892,8 @@ internal static class SelfTests
                     after,
                     CancellationToken.None).GetAwaiter().GetResult();
             Require(!freshStopped.Succeeded &&
-                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+                freshStopped.Reason == OperatorReason.EvidenceGateFailed &&
+                freshStopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
             Require(freshPort.ReadbackCount == 0);
             Require(committedBeforeThrow.RecordCount == recordCountBefore + 2);
         }
@@ -906,6 +909,212 @@ internal static class SelfTests
                 true,
                 PreSecurityReadbackPayload(scope),
                 PreSecurityVolumeIdentitySha256()));
+
+    private static void ProductionBitLockerSuspensionDriverIntegrationTests()
+    {
+        byte[] inf = Encoding.UTF8.GetBytes("bitlocker-forward-test-inf");
+        byte[] sys = Encoding.UTF8.GetBytes("bitlocker-forward-test-sys");
+        byte[] cat = Encoding.UTF8.GetBytes("bitlocker-forward-test-cat");
+        using TempReceiptScope scope = new();
+        PreparePreSecurityReadbackScope(scope, inf, sys, cat);
+        WorkflowStepResult baseline = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(
+                PreSecurityReadbackPort(scope))).AdvanceAsync(
+                    scope.Facade,
+                    scope.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+        Require(baseline.Succeeded);
+
+        RecoverySnapshot before = scope.Facade.Verify();
+        Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+            ProductionProofWorkflowAction.SuspendBitLocker);
+        FakeBitLockerSuspensionPort port = new();
+        WorkflowStepResult result = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(port)).AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot after = scope.Facade.Verify();
+
+        Require(result.Succeeded && result.Reason == OperatorReason.Ok);
+        Require(result.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(after.Phase ==
+            nameof(ProductionProofWorkflowPhase.BitLockerSuspendedReadback));
+        Require(port.SuspendCount == 1 && port.ReadbackCount == 0);
+
+        using (TempReceiptScope preWriteFailure = new())
+        {
+            AdvanceToBitLockerStarted(preWriteFailure, inf, sys, cat);
+            int recordCountBefore = preWriteFailure.RecordCount;
+            preWriteFailure.Store.CrashPoint =
+                AtomicWriteCrashPoint.BeforeTempCreate;
+            FakeBitLockerSuspensionPort firstPort = new();
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(firstPort)).AdvanceAsync(
+                    preWriteFailure.Facade,
+                    preWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(firstPort.SuspendCount == 0 && firstPort.ReadbackCount == 0);
+            Require(preWriteFailure.RecordCount == recordCountBefore);
+            Require(preWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerStarted));
+
+            FakeBitLockerSuspensionPort freshPort = new();
+            WorkflowStepResult recovered = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(freshPort)).AdvanceAsync(
+                    preWriteFailure.Facade,
+                    preWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(recovered.Succeeded);
+            Require(freshPort.SuspendCount == 1 && freshPort.ReadbackCount == 0);
+            Require(preWriteFailure.RecordCount == recordCountBefore + 4);
+        }
+
+        using (TempReceiptScope startedCommittedBeforeThrow = new())
+        {
+            AdvanceToBitLockerStarted(startedCommittedBeforeThrow, inf, sys, cat);
+            int recordCountBefore = startedCommittedBeforeThrow.RecordCount;
+            startedCommittedBeforeThrow.Store.CrashPoint =
+                AtomicWriteCrashPoint.AfterCommitAtomicRename;
+            FakeBitLockerSuspensionPort firstPort = new();
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(firstPort)).AdvanceAsync(
+                    startedCommittedBeforeThrow.Facade,
+                    startedCommittedBeforeThrow.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(firstPort.SuspendCount == 0 && firstPort.ReadbackCount == 0);
+            Require(startedCommittedBeforeThrow.RecordCount == recordCountBefore + 2);
+            Require(startedCommittedBeforeThrow.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerCompleted));
+
+            FakeBitLockerSuspensionPort freshPort = new(
+                readback: new BitLockerSuspensionReadback(
+                    BitLockerSuspensionReadbackState.ProtectionOff,
+                    new string('c', 64)));
+            WorkflowStepResult recovered = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(freshPort)).AdvanceAsync(
+                    startedCommittedBeforeThrow.Facade,
+                    startedCommittedBeforeThrow.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(recovered.Succeeded);
+            Require(freshPort.SuspendCount == 0 && freshPort.ReadbackCount == 1);
+            Require(startedCommittedBeforeThrow.RecordCount == recordCountBefore + 4);
+        }
+
+        using (TempReceiptScope ambiguousProcess = new())
+        {
+            AdvanceToBitLockerStarted(ambiguousProcess, inf, sys, cat);
+            int recordCountBefore = ambiguousProcess.RecordCount;
+            FakeBitLockerSuspensionPort firstPort = new(
+                observation: new BitLockerSuspensionObservation(
+                    BitLockerSuspensionInvocation.OutcomeUnknown,
+                    null,
+                    new string('d', 64)));
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(firstPort)).AdvanceAsync(
+                    ambiguousProcess.Facade,
+                    ambiguousProcess.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(firstPort.SuspendCount == 1 && firstPort.ReadbackCount == 0);
+            Require(ambiguousProcess.RecordCount == recordCountBefore + 2);
+            Require(ambiguousProcess.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerCompleted));
+
+            FakeBitLockerSuspensionPort freshPort = new(
+                readback: new BitLockerSuspensionReadback(
+                    BitLockerSuspensionReadbackState.ProtectionOff,
+                    new string('e', 64)));
+            WorkflowStepResult recovered = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(freshPort)).AdvanceAsync(
+                    ambiguousProcess.Facade,
+                    ambiguousProcess.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(recovered.Succeeded);
+            Require(freshPort.SuspendCount == 0 && freshPort.ReadbackCount == 1);
+            Require(ambiguousProcess.RecordCount == recordCountBefore + 4);
+        }
+
+        using (TempReceiptScope completionPreWriteFailure = new())
+        {
+            AdvanceToBitLockerStarted(completionPreWriteFailure, inf, sys, cat);
+            int recordCountBefore = completionPreWriteFailure.RecordCount;
+            FakeBitLockerSuspensionPort firstPort = new(
+                beforeExecute: () => completionPreWriteFailure.Store.CrashPoint =
+                    AtomicWriteCrashPoint.BeforeTempCreate);
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(firstPort)).AdvanceAsync(
+                    completionPreWriteFailure.Facade,
+                    completionPreWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(firstPort.SuspendCount == 1 && firstPort.ReadbackCount == 0);
+            Require(completionPreWriteFailure.RecordCount == recordCountBefore + 2);
+            Require(completionPreWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerCompleted));
+
+            FakeBitLockerSuspensionPort freshPort = new(
+                readback: new BitLockerSuspensionReadback(
+                    BitLockerSuspensionReadbackState.ProtectionOff,
+                    new string('f', 64)));
+            WorkflowStepResult recovered = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(freshPort)).AdvanceAsync(
+                    completionPreWriteFailure.Facade,
+                    completionPreWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(recovered.Succeeded);
+            Require(freshPort.SuspendCount == 0 && freshPort.ReadbackCount == 1);
+            Require(completionPreWriteFailure.RecordCount == recordCountBefore + 4);
+        }
+
+        using (TempReceiptScope completionCommittedBeforeThrow = new())
+        {
+            AdvanceToBitLockerStarted(completionCommittedBeforeThrow, inf, sys, cat);
+            int recordCountBefore = completionCommittedBeforeThrow.RecordCount;
+            FakeBitLockerSuspensionPort committedPort = new(
+                beforeExecute: () => completionCommittedBeforeThrow.Store.CrashPoint =
+                    AtomicWriteCrashPoint.AfterCommitAtomicRename);
+            WorkflowStepResult committed = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(committedPort)).AdvanceAsync(
+                    completionCommittedBeforeThrow.Facade,
+                    completionCommittedBeforeThrow.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(committed.Succeeded &&
+                committed.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(committedPort.SuspendCount == 1 &&
+                committedPort.ReadbackCount == 0);
+            Require(completionCommittedBeforeThrow.RecordCount ==
+                recordCountBefore + 4);
+            Require(completionCommittedBeforeThrow.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerSuspendedReadback));
+        }
+    }
+
+    private static void AdvanceToBitLockerStarted(
+        TempReceiptScope scope,
+        byte[] inf,
+        byte[] sys,
+        byte[] cat)
+    {
+        PreparePreSecurityReadbackScope(scope, inf, sys, cat);
+        WorkflowStepResult baseline = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(
+                PreSecurityReadbackPort(scope))).AdvanceAsync(
+                    scope.Facade,
+                    scope.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+        Require(baseline.Succeeded);
+        Require(scope.Facade.Verify().Phase ==
+            nameof(ProductionProofWorkflowPhase.BitLockerStarted));
+    }
 
     private static string PreSecurityVolumeIdentitySha256() =>
         Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
@@ -2198,6 +2407,156 @@ internal static class SelfTests
         Require(uncertainAliveSession.Requests.Count == 1);
     }
 
+    private static void WindowsBitLockerSuspensionPortPureTests()
+    {
+        byte[] inf = Encoding.UTF8.GetBytes("bitlocker-port-test-inf");
+        byte[] sys = Encoding.UTF8.GetBytes("bitlocker-port-test-sys");
+        byte[] cat = Encoding.UTF8.GetBytes("bitlocker-port-test-cat");
+        using TempReceiptScope scope = new();
+        PreparePreSecurityReadbackScope(scope, inf, sys, cat);
+        WorkflowStepResult baseline = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(
+                PreSecurityReadbackPort(scope))).AdvanceAsync(
+                    scope.Facade,
+                    scope.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+        Require(baseline.Succeeded);
+
+        ExactBitLockerForwardBinding binding = scope.Facade
+            .ReadExactBitLockerForwardBinding();
+        StoredManifest manifest = scope.Facade.ReadManifest();
+        JsonElement pin = manifest.PreflightEvidence.GetProperty("pinSamples")[0];
+        byte[] pinBytes = StrictJson.Canonicalize(pin);
+        byte[] protectionOn = PrivateBitLockerReadbackBytes(
+            binding,
+            "pre-security");
+        byte[] protectionOff = PrivateBitLockerReadbackBytes(
+            binding,
+            "bitlocker-suspended");
+        try
+        {
+            FakeSecurityRestorationProcessSession successSession = new(
+                pinBytes,
+                pinBytes,
+            [
+                CompletedProcess(new FakeProcessDefinition(0, protectionOn)),
+                CompletedProcess(new FakeProcessDefinition(0, protectionOn)),
+                CompletedProcess(new FakeProcessDefinition(0, [])),
+            ]);
+            WindowsBitLockerSuspensionPort successPort = new(
+                new FakeSecurityRestorationProcessSessionFactory([successSession]));
+            using IPreparedBitLockerSuspension prepared = successPort.PrepareAsync(
+                    binding,
+                    manifest.ApprovedPinSetSha256,
+                    CancellationToken.None).GetAwaiter().GetResult() ??
+                throw new InvalidOperationException();
+            Require(successSession.Requests.Count == 2);
+            Require(successSession.Requests.All(request =>
+                request.Operation ==
+                    FixedProcessOperation.CollectPrivateSecurityReadback));
+            BitLockerSuspensionObservation observation = prepared.ExecuteOnceAsync(
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(observation.Invocation ==
+                BitLockerSuspensionInvocation.Succeeded);
+            Require(observation.ActionExitCode == 0);
+            Require(ContractPatterns.IsSha256(observation.ProcessEvidenceSha256));
+            Require(successSession.Requests.Count == 3);
+            FixedProcessRequest action = successSession.Requests[2];
+            Require(action.Operation ==
+                FixedProcessOperation.SuspendBitLockerSystemVolume);
+            Require(action.Executable == FixedExecutable.WindowsPowerShell);
+            Require(action.Stdin.Length == 0);
+            Require(action.Arguments.Any(argument => argument.Contains(
+                "Suspend-BitLocker -MountPoint 'C:' -RebootCount 0 " +
+                "-Confirm:$false -ErrorAction Stop | Out-Null",
+                StringComparison.Ordinal)));
+            ExpectReason(
+                () => _ = prepared.ExecuteOnceAsync(CancellationToken.None)
+                    .GetAwaiter().GetResult(),
+                OperatorReason.ProcessRejected);
+
+            FakeSecurityRestorationProcessSession offSession = new(
+                pinBytes,
+                pinBytes,
+            [
+                CompletedProcess(new FakeProcessDefinition(0, protectionOff)),
+                CompletedProcess(new FakeProcessDefinition(0, protectionOff)),
+            ]);
+            BitLockerSuspensionReadback off = new WindowsBitLockerSuspensionPort(
+                new FakeSecurityRestorationProcessSessionFactory([offSession]))
+                .ReadBackAsync(
+                    binding,
+                    manifest.ApprovedPinSetSha256,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(off.State == BitLockerSuspensionReadbackState.ProtectionOff);
+            Require(ContractPatterns.IsSha256(off.EvidenceSha256));
+            Require(offSession.Requests.Count == 2);
+
+            FakeSecurityRestorationProcessSession onSession = new(
+                pinBytes,
+                pinBytes,
+            [
+                CompletedProcess(new FakeProcessDefinition(0, protectionOn)),
+                CompletedProcess(new FakeProcessDefinition(0, protectionOn)),
+            ]);
+            BitLockerSuspensionReadback on = new WindowsBitLockerSuspensionPort(
+                new FakeSecurityRestorationProcessSessionFactory([onSession]))
+                .ReadBackAsync(
+                    binding,
+                    manifest.ApprovedPinSetSha256,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(on.State == BitLockerSuspensionReadbackState.ProtectionOn);
+            Require(onSession.Requests.Count == 2);
+
+            byte[] drift = PrivateBitLockerReadbackBytes(
+                binding with { VolumeIdentitySha256 = new string('d', 64) },
+                "pre-security");
+            try
+            {
+                FakeSecurityRestorationProcessSession driftSession = new(
+                    pinBytes,
+                    pinBytes,
+                [
+                    CompletedProcess(new FakeProcessDefinition(0, protectionOn)),
+                    CompletedProcess(new FakeProcessDefinition(0, drift)),
+                ]);
+                FakeSecurityRestorationProcessSessionFactory driftFactory = new(
+                    [driftSession]);
+                IPreparedBitLockerSuspension? rejected =
+                    new WindowsBitLockerSuspensionPort(driftFactory).PrepareAsync(
+                        binding,
+                        manifest.ApprovedPinSetSha256,
+                        CancellationToken.None).GetAwaiter().GetResult();
+                Require(rejected is null);
+                Require(driftSession.Requests.Count == 2);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(drift);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinBytes);
+            CryptographicOperations.ZeroMemory(protectionOn);
+            CryptographicOperations.ZeroMemory(protectionOff);
+        }
+    }
+
+    private static byte[] PrivateBitLockerReadbackBytes(
+        ExactBitLockerForwardBinding binding,
+        string phase) => JsonBytes(new Dictionary<string, object?>
+        {
+            ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
+            ["bootIdentityReadSucceeded"] = true,
+            ["bootTimeUtc"] = "2026-08-22T00:00:00.0000000Z",
+            ["bitLockerVolumeIdentityReadSucceeded"] = true,
+            ["bitLockerVolumeIdentitySha256"] = binding.VolumeIdentitySha256,
+            ["readiness"] = Wvac.ProtectedReceipts.SelfTests
+                .ReadinessForOperatorSelfTest(phase),
+            ["mutatesSystem"] = false,
+        });
+
     private static void WindowsSecurityRestorationPortPureTests()
     {
         using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope =
@@ -3052,6 +3411,8 @@ internal static class SelfTests
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsSignedAssetsCreationPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactWindowsBitLockerSuspensionPort());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsCertificateRollbackPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsSecurityRestorationPort());
@@ -3071,6 +3432,20 @@ internal static class SelfTests
         ExpectReason(
             () => ProductionWiringGuard.RequirePreApprovalComposition(
                 new UnavailableProofWorkflowDriver(),
+                new ProductionEphemeralProcessSafetyState()),
+            OperatorReason.ProcessRejected);
+        ExpectReason(
+            () => ProductionWiringGuard.RequirePreApprovalComposition(
+                new ProductionProofWorkflowDriver(
+                    new ProductionReceiptStoreStepExecutor(
+                        new WindowsRootDeviceRollbackPort(),
+                        new WindowsDriverPackageRollbackPort(),
+                        new WindowsCertificateRollbackPort(),
+                        new WindowsSecurityRestorationPort(),
+                        new WindowsFinalRestorationPort(),
+                        new WindowsCertificateCreationPort(),
+                        new WindowsSignedAssetsCreationPort(),
+                        new FakeBitLockerSuspensionPort())),
                 new ProductionEphemeralProcessSafetyState()),
             OperatorReason.ProcessRejected);
         ExpectReason(
@@ -9252,6 +9627,71 @@ internal static class SelfTests
                 readbackFactory?.Invoke(phase) ??
                 readback ??
                 SecurityRestorationReadback.Unknown);
+        }
+    }
+
+    private sealed class FakeBitLockerSuspensionPort : IBitLockerSuspensionPort
+    {
+        private readonly BitLockerSuspensionObservation _observation;
+        private readonly BitLockerSuspensionReadback _readback;
+        private readonly Action? _beforeExecute;
+
+        internal FakeBitLockerSuspensionPort(
+            BitLockerSuspensionObservation? observation = null,
+            BitLockerSuspensionReadback? readback = null,
+            Action? beforeExecute = null)
+        {
+            _observation = observation ?? new BitLockerSuspensionObservation(
+                BitLockerSuspensionInvocation.Succeeded,
+                0,
+                new string('b', 64));
+            _readback = readback ?? BitLockerSuspensionReadback.Unknown;
+            _beforeExecute = beforeExecute;
+        }
+
+        internal int SuspendCount { get; private set; }
+
+        internal int ReadbackCount { get; private set; }
+
+        public ValueTask<IPreparedBitLockerSuspension?> PrepareAsync(
+            ExactBitLockerForwardBinding binding,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = binding ?? throw new ArgumentNullException(nameof(binding));
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            return ValueTask.FromResult<IPreparedBitLockerSuspension?>(
+                new Prepared(this));
+        }
+
+        public ValueTask<BitLockerSuspensionReadback> ReadBackAsync(
+            ExactBitLockerForwardBinding binding,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = binding ?? throw new ArgumentNullException(nameof(binding));
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            ReadbackCount++;
+            return ValueTask.FromResult(_readback);
+        }
+
+        private sealed class Prepared(FakeBitLockerSuspensionPort owner) :
+            IPreparedBitLockerSuspension
+        {
+            public ValueTask<BitLockerSuspensionObservation> ExecuteOnceAsync(
+                CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                owner._beforeExecute?.Invoke();
+                owner.SuspendCount++;
+                return ValueTask.FromResult(owner._observation);
+            }
+
+            public void Dispose()
+            {
+            }
         }
     }
 

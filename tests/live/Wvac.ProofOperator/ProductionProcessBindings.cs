@@ -2256,6 +2256,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.VerifyRunCopyInfCatalogMembership,
         FixedProcessOperation.RestoreTestSigningAbsent,
         FixedProcessOperation.RestoreTestSigningExplicitOff,
+        FixedProcessOperation.SuspendBitLockerSystemVolume,
         FixedProcessOperation.ResumeBitLockerSystemVolume,
         FixedProcessOperation.ProtectedReceiptsRootAbsent,
         FixedProcessOperation.ProtectedReceiptsSelftest,
@@ -2655,6 +2656,10 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         result.Add(FixedProcessOperation.RestoreTestSigningExplicitOff, Unique([
             .. bcdeditClosure, .. outputMemberships]));
         result.Add(FixedProcessOperation.ResumeBitLockerSystemVolume, Unique([
+            PathFile("system/powershell.exe", _powershell),
+            .. bitLockerClosure,
+            .. outputMemberships]));
+        result.Add(FixedProcessOperation.SuspendBitLockerSystemVolume, Unique([
             PathFile("system/powershell.exe", _powershell),
             .. bitLockerClosure,
             .. outputMemberships]));
@@ -3085,6 +3090,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.VerifyRunCopyInfCatalogMembership => FixedExecutable.SignTool,
         FixedProcessOperation.RestoreTestSigningAbsent or
         FixedProcessOperation.RestoreTestSigningExplicitOff => FixedExecutable.BcdEdit,
+        FixedProcessOperation.SuspendBitLockerSystemVolume or
         FixedProcessOperation.ResumeBitLockerSystemVolume =>
             FixedExecutable.WindowsPowerShell,
         FixedProcessOperation.ChappyObserverPreflight => FixedExecutable.Node,

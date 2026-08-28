@@ -889,6 +889,10 @@ internal sealed class ReceiptStore
         });
     }
 
+    internal ExactBitLockerForwardBinding ReadExactBitLockerForwardBinding() =>
+        WithVerifiedActiveRun((_, _, state) =>
+            state.ReadExactBitLockerForwardBinding());
+
     internal string? ReadHistoricalBitLockerVolumeIdentitySha256() =>
         WithVerifiedActiveRun((_, _, state) =>
         {

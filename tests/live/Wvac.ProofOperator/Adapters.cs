@@ -200,6 +200,7 @@ internal static class ProductionWiringGuard
             !productionDriver.UsesExactWindowsDriverPackageRollbackPort() ||
             !productionDriver.UsesExactWindowsCertificateCreationPort() ||
             !productionDriver.UsesExactWindowsSignedAssetsCreationPort() ||
+            !productionDriver.UsesExactWindowsBitLockerSuspensionPort() ||
             !productionDriver.UsesExactWindowsCertificateRollbackPort() ||
             !productionDriver.UsesExactWindowsSecurityRestorationPort() ||
             !productionDriver.UsesExactWindowsFinalRestorationPort() ||

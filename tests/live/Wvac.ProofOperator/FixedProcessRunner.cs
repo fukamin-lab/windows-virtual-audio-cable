@@ -37,6 +37,7 @@ internal enum FixedProcessOperation
     VerifyRunCopyInfCatalogMembership,
     RestoreTestSigningAbsent,
     RestoreTestSigningExplicitOff,
+    SuspendBitLockerSystemVolume,
     ResumeBitLockerSystemVolume,
     ProtectedReceiptsRootAbsent,
     ProtectedReceiptsSelftest,
@@ -138,6 +139,10 @@ internal static class FixedProcessCatalog
         "$module=Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\Modules\\BitLocker\\BitLocker.psd1'; " +
         "Import-Module -Name $module -Force -ErrorAction Stop; " +
         "Resume-BitLocker -MountPoint 'C:' -Confirm:$false -ErrorAction Stop | Out-Null";
+    private const string SuspendBitLockerSystemVolumeCommand =
+        "$module=Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\Modules\\BitLocker\\BitLocker.psd1'; " +
+        "Import-Module -Name $module -Force -ErrorAction Stop; " +
+        "Suspend-BitLocker -MountPoint 'C:' -RebootCount 0 -Confirm:$false -ErrorAction Stop | Out-Null";
     private static readonly byte[] NativeSmokeChallenge =
         Encoding.UTF8.GetBytes("{\"schema\":\"WVAC_PROOF_OPERATOR_NATIVE_SMOKE_STDIN_V1\"}\n");
     private static readonly string[] WvacCoreTestArguments =
@@ -516,6 +521,16 @@ internal static class FixedProcessCatalog
                 maximumStderrBytes: 16 * 1024,
                 timeout: TimeSpan.FromMinutes(2),
                 secret: secret),
+            FixedProcessOperation.SuspendBitLockerSystemVolume => new FixedProcessRequest(
+                operation,
+                FixedExecutable.WindowsPowerShell,
+                [.. PowerShellCommandPrefix, SuspendBitLockerSystemVolumeCommand],
+                [],
+                maximumStdinBytes: 0,
+                maximumStdoutBytes: 16 * 1024,
+                maximumStderrBytes: 16 * 1024,
+                timeout: TimeSpan.FromMinutes(2),
+                secret: secret),
             FixedProcessOperation.ProtectedReceiptsRootAbsent => new FixedProcessRequest(
                 operation,
                 FixedExecutable.ProtectedReceipts,
@@ -660,6 +675,7 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.VerifyRunCopyInfCatalogMembership or
             FixedProcessOperation.RestoreTestSigningAbsent or
             FixedProcessOperation.RestoreTestSigningExplicitOff or
+            FixedProcessOperation.SuspendBitLockerSystemVolume or
             FixedProcessOperation.ResumeBitLockerSystemVolume => ["SystemRoot", "WINDIR"],
             FixedProcessOperation.WvacCoreTests or
             FixedProcessOperation.ChappyObserverPreflight or
