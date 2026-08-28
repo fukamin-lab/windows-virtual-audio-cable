@@ -5,7 +5,9 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
+using Wvac.ProtectedReceipts;
 
 namespace Wvac.ProofOperator;
 
@@ -16,6 +18,7 @@ internal enum FixedExecutable
     ProtectedReceipts,
     LiveAudio,
     ProofOperator,
+    DevGen,
     PnpUtil,
     BcdEdit,
     Inf2Cat,
@@ -27,6 +30,8 @@ internal enum FixedProcessOperation
     CollectPins,
     CollectReadiness,
     CollectPrivateSecurityReadback,
+    AddRootDevice,
+    AddDriverPackage,
     DeleteDriverPackage,
     SignRunCopySys,
     RegenerateRunCopyCatalog,
@@ -43,11 +48,13 @@ internal enum FixedProcessOperation
     ProtectedReceiptsRootAbsent,
     ProtectedReceiptsSelftest,
     LiveAudioSnapshotDigest,
+    LiveAudioAttestedProbe,
     LiveAudioProbe,
     LiveAudioTargetAbsentAttestorSmoke,
     LiveAudioOrdinaryAudioSmoke,
     LiveAudioSelftest,
     ChappyObserverPreflight,
+    ChappyInstallObserver,
     // These three fixed request shapes are available only to pure/source verification.
     // ProductionFixedProcessBindingCatalog deliberately issues no session capability for them.
     WvacCoreTests,
@@ -115,8 +122,16 @@ internal static class FixedProcessCatalog
         string PackageDirectory,
         string? CertificateThumbprint);
 
+    private sealed record InstallRequestRegistration(
+        string? RunId,
+        string? PackageInfPath,
+        string? ObserverRunSetId,
+        JsonElement? Selector);
+
     private static readonly ConditionalWeakTable<FixedProcessRequest,
         SignedAssetsRequestRegistration> SignedAssetsRequests = new();
+    private static readonly ConditionalWeakTable<FixedProcessRequest,
+        InstallRequestRegistration> InstallRequests = new();
     internal const string NativeSmokeChildSchema = "WVAC_PROOF_OPERATOR_NATIVE_SMOKE_CHILD_V1";
     private static readonly string[] PowerShellPrefix =
     [
@@ -168,7 +183,8 @@ internal static class FixedProcessCatalog
     {
         if (operation is FixedProcessOperation.CollectPins or
             FixedProcessOperation.DeleteDriverPackage ||
-            IsSignedAssetsOperation(operation))
+            IsSignedAssetsOperation(operation) ||
+            IsInstallDynamicOperation(operation))
         {
             throw new OperatorException(OperatorReason.ProcessRejected);
         }
@@ -220,6 +236,59 @@ internal static class FixedProcessCatalog
         }
 
         return request;
+    }
+
+    internal static FixedProcessRequest CreateAddRootDevice(string runId)
+    {
+        string exactRunId = RequireRunId(runId);
+        FixedProcessRequest request = ExpectedAddRootDevice(exactRunId);
+        InstallRequests.Add(request, new(exactRunId, null, null, null));
+        return Validate(request)
+            ? request
+            : throw new OperatorException(OperatorReason.ProcessRejected);
+    }
+
+    internal static FixedProcessRequest CreateAddDriverPackage(
+        ProtectedSignedPackageLease packageLease)
+    {
+        ArgumentNullException.ThrowIfNull(packageLease);
+        string infPath = packageLease.InfPath;
+        FixedProcessRequest request = ExpectedAddDriverPackage(infPath);
+        InstallRequests.Add(request, new(null, infPath, null, null));
+        return Validate(request)
+            ? request
+            : throw new OperatorException(OperatorReason.ProcessRejected);
+    }
+
+    internal static (FixedProcessRequest Request, string RunSetId)
+        CreateInstallObserver()
+    {
+        string runSetId = Guid.NewGuid().ToString("D");
+        FixedProcessRequest request = ExpectedInstallObserver(runSetId);
+        InstallRequests.Add(request, new(null, null, runSetId, null));
+        return Validate(request)
+            ? (request, runSetId)
+            : throw new OperatorException(OperatorReason.ProcessRejected);
+    }
+
+    internal static FixedProcessRequest CreateLiveAudioAttestedProbe(
+        EndpointSelectorAsset selector,
+        ReadOnlySpan<byte> secret)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        if (secret.Length != 32)
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+
+        JsonElement exactSelector = selector.ToJsonElement();
+        FixedProcessRequest request = ExpectedLiveAudioAttestedProbe(
+            exactSelector,
+            secret);
+        InstallRequests.Add(request, new(null, null, null, exactSelector.Clone()));
+        return Validate(request)
+            ? request
+            : throw new OperatorException(OperatorReason.ProcessRejected);
     }
 
     internal static FixedProcessRequest CreateSignRunCopySys(
@@ -286,6 +355,16 @@ internal static class FixedProcessCatalog
         {
             expected = request.Operation == FixedProcessOperation.DeleteDriverPackage
                 ? ExpectedDeleteDriverPackage(RequireDeleteDriverPackageSelector(request))
+                : IsInstallDynamicOperation(request.Operation)
+                    ? InstallRequests.TryGetValue(
+                        request,
+                        out InstallRequestRegistration? installRegistration)
+                            ? ExpectedInstallRequest(
+                                request.Operation,
+                                installRegistration,
+                                request.Secret)
+                            : throw new OperatorException(
+                                OperatorReason.ProcessRejected)
                 : IsSignedAssetsOperation(request.Operation)
                     ? SignedAssetsRequests.TryGetValue(
                         request,
@@ -444,6 +523,110 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.VerifyRunCopyCatalogSignature or
             FixedProcessOperation.VerifyRunCopySysCatalogMembership or
             FixedProcessOperation.VerifyRunCopyInfCatalogMembership;
+
+    private static bool IsInstallDynamicOperation(FixedProcessOperation operation) =>
+        operation is FixedProcessOperation.AddRootDevice or
+            FixedProcessOperation.AddDriverPackage or
+            FixedProcessOperation.LiveAudioAttestedProbe or
+            FixedProcessOperation.ChappyInstallObserver;
+
+    private static FixedProcessRequest ExpectedInstallRequest(
+        FixedProcessOperation operation,
+        InstallRequestRegistration registration,
+        ReadOnlySpan<byte> secret) => operation switch
+        {
+            FixedProcessOperation.AddRootDevice =>
+                ExpectedAddRootDevice(RequireRunId(registration.RunId)),
+            FixedProcessOperation.AddDriverPackage =>
+                ExpectedAddDriverPackage(RequireProtectedPackageInfPath(
+                    registration.PackageInfPath)),
+            FixedProcessOperation.ChappyInstallObserver =>
+                ExpectedInstallObserver(RequireRunId(registration.ObserverRunSetId)),
+            FixedProcessOperation.LiveAudioAttestedProbe when registration.Selector is not null =>
+                ExpectedLiveAudioAttestedProbe(registration.Selector.Value, secret),
+            _ => throw new OperatorException(OperatorReason.ProcessRejected),
+        };
+
+    private static FixedProcessRequest ExpectedAddRootDevice(string runId) => new(
+        FixedProcessOperation.AddRootDevice,
+        FixedExecutable.DevGen,
+        [
+            "/add", "/bus", "ROOT", "/instanceid",
+            "WVAC_" + runId.Replace("-", string.Empty, StringComparison.Ordinal)
+                .ToUpperInvariant(),
+            "/hardwareid", "Root\\FukaminVirtualAudioCable",
+        ],
+        [],
+        maximumStdinBytes: 0,
+        maximumStdoutBytes: 64 * 1024,
+        maximumStderrBytes: 16 * 1024,
+        timeout: TimeSpan.FromMinutes(2));
+
+    private static FixedProcessRequest ExpectedAddDriverPackage(string infPath) => new(
+        FixedProcessOperation.AddDriverPackage,
+        FixedExecutable.PnpUtil,
+        ["/add-driver", RequireProtectedPackageInfPath(infPath), "/install"],
+        [],
+        maximumStdinBytes: 0,
+        maximumStdoutBytes: 64 * 1024,
+        maximumStderrBytes: 16 * 1024,
+        timeout: TimeSpan.FromMinutes(2));
+
+    private static FixedProcessRequest ExpectedInstallObserver(string runSetId) =>
+        NodeReadOnly(
+            FixedProcessOperation.ChappyInstallObserver,
+            [
+                "scripts/windows/default-endpoint-observer.mjs", "check",
+                "--duration-ms", "600000", "--heartbeat-ms", "250",
+                "--run-set-id", RequireRunId(runSetId), "--emit-ready",
+            ],
+            TimeSpan.FromMinutes(11),
+            maximumStdoutBytes: 64 * 1024,
+            maximumStderrBytes: 16 * 1024);
+
+    private static FixedProcessRequest ExpectedLiveAudioAttestedProbe(
+        JsonElement selector,
+        ReadOnlySpan<byte> secret) => new(
+            FixedProcessOperation.LiveAudioAttestedProbe,
+            FixedExecutable.LiveAudio,
+            ["probe-attested", "--selector-stdin"],
+            StrictJson.Canonicalize(selector),
+            maximumStdinBytes: 2 * 1024,
+            maximumStdoutBytes: 64 * 1024,
+            maximumStderrBytes: 4096,
+            timeout: TimeSpan.FromMinutes(2),
+            requiresAuditedSecretChannel: true,
+            secret: secret);
+
+    private static string RequireRunId(string? value)
+    {
+        if (value is null || !Guid.TryParseExact(value, "D", out Guid parsed) ||
+            parsed.Version != 4 ||
+            !string.Equals(parsed.ToString("D"), value, StringComparison.Ordinal))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return value!;
+    }
+
+    private static string RequireProtectedPackageInfPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !Path.IsPathFullyQualified(value) ||
+            value.IndexOf('\0') >= 0)
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        string full = Path.GetFullPath(value);
+        if (!string.Equals(full, value, StringComparison.Ordinal) ||
+            !string.Equals(Path.GetFileName(full), "VirtualAudioCable.inf",
+                StringComparison.Ordinal) ||
+            !string.Equals(new FileInfo(full).Directory?.Name, "package",
+                StringComparison.Ordinal))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return full;
+    }
 
     private static FixedProcessRequest Expected(
         FixedProcessOperation operation,
@@ -677,6 +860,8 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.WvacNativeTests =>
                 ["ComSpec", "OS", "SystemDrive", "SystemRoot", "TEMP", "TMP", "WINDIR"],
             FixedProcessOperation.DeleteDriverPackage or
+            FixedProcessOperation.AddRootDevice or
+            FixedProcessOperation.AddDriverPackage or
             FixedProcessOperation.SignRunCopySys or
             FixedProcessOperation.RegenerateRunCopyCatalog or
             FixedProcessOperation.SignRunCopyCatalog or
@@ -691,6 +876,7 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.ResumeBitLockerSystemVolume => ["SystemRoot", "WINDIR"],
             FixedProcessOperation.WvacCoreTests or
             FixedProcessOperation.ChappyObserverPreflight or
+            FixedProcessOperation.ChappyInstallObserver or
             FixedProcessOperation.ChappyTests =>
                 [
                     "ComSpec", "LOCALAPPDATA", "OS", "SystemDrive", "SystemRoot", "TEMP",
@@ -699,6 +885,7 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.ProtectedReceiptsRootAbsent or
             FixedProcessOperation.ProtectedReceiptsSelftest or
             FixedProcessOperation.LiveAudioSnapshotDigest or
+            FixedProcessOperation.LiveAudioAttestedProbe or
             FixedProcessOperation.LiveAudioProbe or
             FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke or
             FixedProcessOperation.LiveAudioOrdinaryAudioSmoke or
@@ -909,6 +1096,19 @@ internal interface IFixedProcessRunner
         CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Narrow streaming seam used only by the fixed install observer. The callback
+/// receives exactly the first complete stdout line while the same contained
+/// child remains alive; it cannot select a command, path, argument or environment.
+/// </summary>
+internal interface IFixedReadyProcessRunner
+{
+    ValueTask<ProcessExecutionResult> RunWithReadySignalAsync(
+        FixedProcessRequest request,
+        Action<ReadOnlyMemory<byte>> onFirstStdoutLine,
+        CancellationToken cancellationToken);
+}
+
 internal interface IFixedChildProcess : IDisposable
 {
     Stream StandardOutput { get; }
@@ -1030,7 +1230,7 @@ internal sealed class SystemProcessRunnerClock : IProcessRunnerClock
         CancellationToken cancellationToken) => Task.Delay(delay, cancellationToken);
 }
 
-internal sealed class FixedProcessRunner : IFixedProcessRunner
+internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProcessRunner
 {
     private static readonly TimeSpan CleanupDeadline = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AccountingPollInterval = TimeSpan.FromMilliseconds(25);
@@ -1085,9 +1285,34 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
         }
     }
 
+    public async ValueTask<ProcessExecutionResult> RunWithReadySignalAsync(
+        FixedProcessRequest request,
+        Action<ReadOnlyMemory<byte>> onFirstStdoutLine,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(onFirstStdoutLine);
+        if (request.Operation != FixedProcessOperation.ChappyInstallObserver)
+        {
+            CryptographicOperations.ZeroMemory(request.Stdin);
+            CryptographicOperations.ZeroMemory(request.Secret);
+            return Empty(ProcessExecutionStatus.Rejected);
+        }
+        try
+        {
+            return await RunCoreAsync(request, cancellationToken, onFirstStdoutLine)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(request.Stdin);
+            CryptographicOperations.ZeroMemory(request.Secret);
+        }
+    }
+
     private async ValueTask<ProcessExecutionResult> RunCoreAsync(
         FixedProcessRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine = null)
     {
         if (!FixedProcessCatalog.Validate(request))
         {
@@ -1126,21 +1351,28 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
             binding,
             location,
             request,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            onFirstStdoutLine).ConfigureAwait(false);
     }
 
     private async ValueTask<ProcessExecutionResult> RunWithBindingAsync(
         IFixedProcessBindingLease binding,
         FixedProcessLocation location,
         FixedProcessRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine)
     {
         using (binding)
         {
             ProcessExecutionResult result;
             try
             {
-                result = await RunBoundCoreAsync(binding, location, request, cancellationToken)
+                result = await RunBoundCoreAsync(
+                    binding,
+                    location,
+                    request,
+                    cancellationToken,
+                    onFirstStdoutLine)
                     .ConfigureAwait(false);
             }
             catch
@@ -1178,7 +1410,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
         IFixedProcessBindingLease binding,
         FixedProcessLocation location,
         FixedProcessRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine)
     {
         IKillOnCloseJob? createdJob;
         try
@@ -1331,7 +1564,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
                 process,
                 request,
                 cancellationToken,
-                binding.BreakRequested)
+                binding.BreakRequested,
+                onFirstStdoutLine)
                 .ConfigureAwait(false);
         }
         catch
@@ -1414,7 +1648,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
         IFixedChildProcess process,
         FixedProcessRequest request,
         CancellationToken cancellationToken,
-        Task bindingBreakTask)
+        Task bindingBreakTask,
+        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine)
     {
         // This one task is the absolute operation deadline. It is created before
         // any redirected-stream work and is reused for write, close and exit.
@@ -1430,12 +1665,14 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
             process.StandardOutput,
             request.MaximumStdoutBytes,
             retainBytes: true,
-            overflow);
+            overflow,
+            onFirstStdoutLine);
         Task<CapturedStream> stderrTask = CaptureAsync(
             process.StandardError,
             request.MaximumStderrBytes,
             retainBytes: false,
-            overflow);
+            overflow,
+            onFirstLine: null);
         Task exitTask = process.WaitForExitAsync(CancellationToken.None);
         using SensitiveWriteLease stdinLease = new(request.Stdin);
         using SensitiveWriteLease secretLease = new(request.Secret);
@@ -2089,7 +2326,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
         Stream stream,
         int maximumBytes,
         bool retainBytes,
-        TaskCompletionSource<bool> overflow)
+        TaskCompletionSource<bool> overflow,
+        Action<ReadOnlyMemory<byte>>? onFirstLine)
     {
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using MemoryStream? bounded = retainBytes
@@ -2098,6 +2336,10 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
         byte[] buffer = new byte[4096];
         long total = 0;
         bool exceeded = false;
+        bool firstLineDelivered = onFirstLine is null;
+        using MemoryStream? firstLine = onFirstLine is null
+            ? null
+            : new MemoryStream(capacity: Math.Min(maximumBytes, 4096));
         try
         {
             while (true)
@@ -2116,6 +2358,34 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner
                     if (remaining > 0)
                     {
                         bounded.Write(buffer, 0, Math.Min(remaining, read));
+                    }
+                }
+
+                if (!firstLineDelivered && firstLine is not null)
+                {
+                    int newline = Array.IndexOf(buffer, (byte)'\n', 0, read);
+                    int take = newline >= 0 ? newline + 1 : read;
+                    if (firstLine.Length + take > maximumBytes)
+                    {
+                        exceeded = true;
+                        overflow.TrySetResult(true);
+                    }
+                    else
+                    {
+                        firstLine.Write(buffer, 0, take);
+                        if (newline >= 0)
+                        {
+                            byte[] line = firstLine.ToArray();
+                            try
+                            {
+                                onFirstLine!(line);
+                                firstLineDelivered = true;
+                            }
+                            finally
+                            {
+                                CryptographicOperations.ZeroMemory(line);
+                            }
+                        }
                     }
                 }
 

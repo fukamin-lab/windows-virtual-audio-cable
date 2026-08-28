@@ -326,6 +326,10 @@ internal sealed class JournalState
 
     internal bool InstallWindowCompleted => _installWindowCompleted;
 
+    internal string? TestSigningOnReadbackSha256 => _testSigningOnReadbackSha256;
+
+    internal string? InstallObserverRunSetId => _installObserverRunSetId;
+
     internal IReadOnlyList<string> ActiveMutationIds => Array.AsReadOnly(
         ContractConstants.MutationPairs
             .Select(static pair => pair.Forward)
@@ -488,7 +492,9 @@ internal sealed class JournalState
         ActiveMutationIds,
         FixedRollbackInverseOrder,
         PendingRollbackInverseOrder,
-        RecoveryMutations);
+        RecoveryMutations,
+        TestSigningOnReadbackSha256,
+        InstallObserverRunSetId);
 
     internal bool RestorationRequired =>
         !Sealed &&

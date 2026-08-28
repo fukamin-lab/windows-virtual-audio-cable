@@ -1369,7 +1369,9 @@ internal static class ProductionProofWorkflowDriverSelfTests
             ActiveMutationIds: Array.AsReadOnly(active.ToArray()),
             FixedRollbackOrder: Array.AsReadOnly(FixedRollbackOrder.ToArray()),
             PendingRollbackOrder: Array.AsReadOnly(pendingOrder.ToArray()),
-            Mutations: Array.AsReadOnly(mutations));
+            Mutations: Array.AsReadOnly(mutations),
+            TestSigningOnReadbackSha256: null,
+            InstallObserverRunSetId: null);
     }
 
     private static bool PhaseOwnsUncompletedMutation(string phase) =>

@@ -45,10 +45,40 @@ internal sealed record RecoverySnapshot(
     IReadOnlyList<string> ActiveMutationIds,
     IReadOnlyList<string> FixedRollbackOrder,
     IReadOnlyList<string> PendingRollbackOrder,
-    IReadOnlyList<RecoveryMutationSnapshot> Mutations)
+    IReadOnlyList<RecoveryMutationSnapshot> Mutations,
+    string? TestSigningOnReadbackSha256,
+    string? InstallObserverRunSetId)
 {
     public override string ToString() => nameof(RecoverySnapshot);
 }
+
+internal sealed record InstallWindowStartEvidenceV2(
+    string ObserverRunSetId,
+    JsonElement ReadyPublic,
+    JsonElement SnapshotFirst,
+    int SnapshotFirstExitCode,
+    JsonElement SnapshotSecond,
+    int SnapshotSecondExitCode);
+
+internal sealed record PostInstallProbeEvidenceV2(
+    JsonElement SnapshotResult,
+    int SnapshotExitCode,
+    JsonElement AttestationResult,
+    int AttestationExitCode);
+
+internal sealed record InstallWindowCompleteEvidenceV2(
+    JsonElement ReadyPublic,
+    JsonElement FinalPublic,
+    int ProcessExitCode,
+    JsonElement SnapshotFirst,
+    int SnapshotFirstExitCode,
+    JsonElement SnapshotSecond,
+    int SnapshotSecondExitCode,
+    JsonElement DiagnosticProbeFirst,
+    int DiagnosticProbeFirstExitCode,
+    JsonElement DiagnosticProbeSecond,
+    int DiagnosticProbeSecondExitCode,
+    JsonElement AnalyzerSelftest);
 
 internal sealed record EndpointSelectorAsset(
     string RunId,
@@ -1261,6 +1291,157 @@ internal sealed class ReceiptOperatorFacade
             pass);
     }
 
+    internal RecoverySnapshot RecordInstallWindowStart(
+        InstallWindowStartEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        RecoverySnapshot state = Verify();
+        if (state.Phase != "InstallWindowStart" ||
+            state.TestSigningOnReadbackSha256 is null)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_PROTECTED_INSTALL_WINDOW_START_V2",
+            ["observerRunSetId"] = evidence.ObserverRunSetId,
+            ["observerRunSha256"] = HashUtf8(evidence.ObserverRunSetId),
+            ["readyPublic"] = evidence.ReadyPublic,
+            ["testSigningOnReadbackSha256"] = state.TestSigningOnReadbackSha256,
+            ["snapshotFirst"] = evidence.SnapshotFirst,
+            ["snapshotFirstExitCode"] = evidence.SnapshotFirstExitCode,
+            ["snapshotSecond"] = evidence.SnapshotSecond,
+            ["snapshotSecondExitCode"] = evidence.SnapshotSecondExitCode,
+        });
+        return Append("install-window-start", payload);
+    }
+
+    internal RecoverySnapshot RecordRootDeviceMutationStarted(string evidenceSha256) =>
+        RecordInstallMutationStarted(
+            "create-root-device",
+            "remove-root-device",
+            evidenceSha256);
+
+    internal RecoverySnapshot RecordRootDeviceMutationComplete(
+        string deviceInstanceId,
+        string evidenceSha256,
+        bool pass)
+    {
+        StoredManifest manifest = ReadManifest();
+        JsonElement selectorData = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["deviceInstanceId"] = deviceInstanceId,
+            ["hardwareId"] = "Root\\FukaminVirtualAudioCable",
+        });
+        return AppendCompletedMutation(
+            manifest,
+            "create-root-device",
+            "remove-root-device",
+            "root-device",
+            selectorData,
+            evidenceSha256,
+            pass);
+    }
+
+    internal RecoverySnapshot RecordDriverPackageMutationStarted(string evidenceSha256) =>
+        RecordInstallMutationStarted(
+            "install-driver-package",
+            "delete-driver-package",
+            evidenceSha256);
+
+    internal RecoverySnapshot RecordPostInstallProbe(PostInstallProbeEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        RecoverySnapshot state = Verify();
+        int sample = state.Phase switch
+        {
+            "ProbeOne" => 1,
+            "ProbeTwo" => 2,
+            _ => throw new ReceiptException(Reason.TransitionRejected),
+        };
+        StoredManifest manifest = ReadManifest();
+        EndpointSelectorAsset selector = ReadEndpointSelector();
+        JsonElement snapshotDetails = evidence.SnapshotResult.GetProperty("details");
+        JsonElement attestationDetails = evidence.AttestationResult.GetProperty("details");
+        string inventory = RequireWireSha256(
+            snapshotDetails.GetProperty("audioInventoryDigest"));
+        string counts = CanonicalObjectSha256(snapshotDetails.GetProperty("counts"));
+        string attestation = RequireWireSha256(
+            attestationDetails.GetProperty("evidence_hmac_sha256"));
+        int activeEndpointCount = attestationDetails
+            .GetProperty("active_target_endpoint_count").GetInt32();
+        bool pass = evidence.SnapshotExitCode == 0 &&
+            evidence.AttestationExitCode == 0 &&
+            evidence.SnapshotResult.GetProperty("status").GetString() == "snapshot_digest" &&
+            evidence.SnapshotResult.GetProperty("defaults_unchanged").GetBoolean() &&
+            evidence.AttestationResult.GetProperty("status").GetString() ==
+                "attestation_probe_pass" &&
+            evidence.AttestationResult.GetProperty("defaults_unchanged").GetBoolean() &&
+            attestationDetails.GetProperty("attested").GetBoolean();
+        JsonElement receipt = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = ContractConstants.ProbeReceiptSchema,
+            ["runId"] = manifest.RunId,
+            ["manifestSha256"] = ManifestSha256(manifest),
+            ["sourceCommit"] = manifest.SourceCommit,
+            ["sourceTree"] = manifest.SourceTree,
+            ["packageSha256"] = manifest.PackageSha256,
+            ["toolPins"] = manifest.ToolPins,
+            ["baselineSha256"] = manifest.BaselineSha256,
+            ["selectorSha256"] = CanonicalObjectSha256(selector.ToJsonElement()),
+            ["sample"] = sample,
+            ["snapshotResult"] = evidence.SnapshotResult,
+            ["snapshotExitCode"] = evidence.SnapshotExitCode,
+            ["attestationResult"] = evidence.AttestationResult,
+            ["attestationExitCode"] = evidence.AttestationExitCode,
+            ["pass"] = pass,
+        });
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["sample"] = sample,
+            ["probeReceiptSha256"] = CanonicalObjectSha256(receipt),
+            ["probeReceipt"] = receipt,
+            ["attestationHmacSha256"] = attestation,
+            ["audioInventorySha256"] = inventory,
+            ["countVectorSha256"] = counts,
+            ["activeEndpointCount"] = activeEndpointCount,
+            ["pass"] = pass,
+        });
+        return Append("post-install-probe", payload);
+    }
+
+    internal RecoverySnapshot RecordInstallWindowComplete(
+        InstallWindowCompleteEvidenceV2 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        RecoverySnapshot state = Verify();
+        if (state.Phase != "InstallWindowComplete" ||
+            state.TestSigningOnReadbackSha256 is null ||
+            state.InstallObserverRunSetId is null)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["schema"] = "WVAC_PROTECTED_INSTALL_WINDOW_COMPLETE_V2",
+            ["observerRunSetId"] = state.InstallObserverRunSetId,
+            ["readyPublic"] = evidence.ReadyPublic,
+            ["finalPublic"] = evidence.FinalPublic,
+            ["processExitCode"] = evidence.ProcessExitCode,
+            ["testSigningOnReadbackSha256"] = state.TestSigningOnReadbackSha256,
+            ["snapshotFirst"] = evidence.SnapshotFirst,
+            ["snapshotFirstExitCode"] = evidence.SnapshotFirstExitCode,
+            ["snapshotSecond"] = evidence.SnapshotSecond,
+            ["snapshotSecondExitCode"] = evidence.SnapshotSecondExitCode,
+            ["diagnosticProbeFirst"] = evidence.DiagnosticProbeFirst,
+            ["diagnosticProbeFirstExitCode"] = evidence.DiagnosticProbeFirstExitCode,
+            ["diagnosticProbeSecond"] = evidence.DiagnosticProbeSecond,
+            ["diagnosticProbeSecondExitCode"] = evidence.DiagnosticProbeSecondExitCode,
+            ["analyzerSelftest"] = evidence.AnalyzerSelftest,
+        });
+        return Append("install-window-complete", payload);
+    }
+
     internal SignedPackageAsset ReadSignedPackage() => _store.ReadSignedPackageAsset();
 
     internal void DeleteSignedPackage() => _store.DeleteSignedPackageAsset();
@@ -1301,6 +1482,48 @@ internal sealed class ReceiptOperatorFacade
         {
             CryptographicOperations.ZeroMemory(bytes);
         }
+    }
+
+    private RecoverySnapshot RecordInstallMutationStarted(
+        string forwardId,
+        string inverseId,
+        string evidenceSha256)
+    {
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = forwardId,
+            ["inverseId"] = inverseId,
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = true,
+        });
+        return Append("mutation-started", payload);
+    }
+
+    private static string HashUtf8(string value) =>
+        StrictJson.Sha256Hex(System.Text.Encoding.UTF8.GetBytes(value));
+
+    private static string CanonicalObjectSha256(JsonElement value)
+    {
+        byte[] bytes = StrictJson.Canonicalize(value);
+        try
+        {
+            return StrictJson.Sha256Hex(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    private static string RequireWireSha256(JsonElement value)
+    {
+        string? wire = value.GetString();
+        if (wire is null || wire.Length != 64 ||
+            !wire.All(static character => Uri.IsHexDigit(character)))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+        return wire.ToLowerInvariant();
     }
 
     private RecoverySnapshot AppendPartialMutationFailure(

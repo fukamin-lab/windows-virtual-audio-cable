@@ -1093,6 +1093,30 @@ internal sealed class PinBoundProcessSession : IDisposable
         return _runner.RunAsync(request, cancellationToken);
     }
 
+    internal ValueTask<ProcessExecutionResult> RunWithReadySignalAsync(
+        FixedProcessRequest request,
+        Action<ReadOnlyMemory<byte>> onFirstStdoutLine,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(onFirstStdoutLine);
+        lock (_gate)
+        {
+            if (_disposed || !_pinSamplesTransferred || !_controller.IsActive ||
+                request.Operation != FixedProcessOperation.ChappyInstallObserver ||
+                _runner is not IFixedReadyProcessRunner readyRunner)
+            {
+                CryptographicOperations.ZeroMemory(request.Stdin);
+                CryptographicOperations.ZeroMemory(request.Secret);
+                return ValueTask.FromResult(Rejected());
+            }
+
+            return readyRunner.RunWithReadySignalAsync(
+                request,
+                onFirstStdoutLine,
+                cancellationToken);
+        }
+    }
+
     public void Dispose()
     {
         byte[]? first;
@@ -2246,6 +2270,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
     [
         FixedProcessOperation.CollectReadiness,
         FixedProcessOperation.CollectPrivateSecurityReadback,
+        FixedProcessOperation.AddRootDevice,
+        FixedProcessOperation.AddDriverPackage,
         FixedProcessOperation.DeleteDriverPackage,
         FixedProcessOperation.SignRunCopySys,
         FixedProcessOperation.RegenerateRunCopyCatalog,
@@ -2262,11 +2288,13 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.ProtectedReceiptsRootAbsent,
         FixedProcessOperation.ProtectedReceiptsSelftest,
         FixedProcessOperation.LiveAudioSnapshotDigest,
+        FixedProcessOperation.LiveAudioAttestedProbe,
         FixedProcessOperation.LiveAudioProbe,
         FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke,
         FixedProcessOperation.LiveAudioOrdinaryAudioSmoke,
         FixedProcessOperation.LiveAudioSelftest,
         FixedProcessOperation.ChappyObserverPreflight,
+        FixedProcessOperation.ChappyInstallObserver,
     ];
     private static readonly string[] RequiredReadinessLogicalIds =
     [
@@ -2421,6 +2449,9 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
                 _receiptsOutput,
                 "Wvac.ProtectedReceipts.exe"),
             FixedExecutable.LiveAudio => Combine(_liveOutput, "Wvac.LiveAudio.exe"),
+            FixedExecutable.DevGen => Combine(
+                _wvacRoot, "packages", "Microsoft.Windows.WDK.x64.10.0.26100.6584",
+                "c", "tools", "10.0.26100.0", "x64", "devgen.exe"),
             FixedExecutable.PnpUtil => _pnputil,
             FixedExecutable.BcdEdit => _bcdedit,
             FixedExecutable.Inf2Cat => Combine(
@@ -2431,7 +2462,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
                 "c", "bin", "10.0.26100.0", "x64", "signtool.exe"),
             _ => throw new OperatorException(OperatorReason.ProcessRejected),
         };
-        string workingDirectory = operation == FixedProcessOperation.ChappyObserverPreflight
+        string workingDirectory = operation is FixedProcessOperation.ChappyObserverPreflight or
+                FixedProcessOperation.ChappyInstallObserver
                 ? _observerRoot
                 : _wvacRoot;
         return new FixedProcessLocation(
@@ -2629,6 +2661,13 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             .. readinessClosure, .. outputMemberships, .. loaderSearchClosure]));
         result.Add(FixedProcessOperation.DeleteDriverPackage, Unique([
             .. pnputilClosure, .. outputMemberships]));
+        result.Add(FixedProcessOperation.AddDriverPackage, Unique([
+            .. pnputilClosure, .. outputMemberships]));
+        result.Add(FixedProcessOperation.AddRootDevice, Unique([
+            PathFile("install/devgen", devgen),
+            .. LoaderRootClosure("install/devgen", Path.GetDirectoryName(devgen)!,
+                [devgen], true),
+            .. outputMemberships]));
         IReadOnlyList<FixedBindingPath> inf2catClosure = Unique([
             PathFile("signing/inf2cat", inf2cat),
             .. LoaderRootClosure("signing/inf2cat", Path.GetDirectoryName(inf2cat)!,
@@ -2684,6 +2723,12 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             .. outputMemberships,
             .. loaderSearchClosure,
             .. dotnetNonLoaderClosure]));
+        result.Add(FixedProcessOperation.LiveAudioAttestedProbe, Unique([
+            .. liveClosure.Where(static path =>
+                path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
+            .. outputMemberships,
+            .. loaderSearchClosure,
+            .. dotnetNonLoaderClosure]));
         result.Add(FixedProcessOperation.LiveAudioProbe, Unique([
             .. liveClosure.Where(static path =>
                 path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
@@ -2709,6 +2754,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             .. loaderSearchClosure,
             .. dotnetNonLoaderClosure]));
         result.Add(FixedProcessOperation.ChappyObserverPreflight, Unique([
+            .. observerClosure, .. outputMemberships, .. loaderSearchClosure]));
+        result.Add(FixedProcessOperation.ChappyInstallObserver, Unique([
             .. observerClosure, .. outputMemberships, .. loaderSearchClosure]));
         if (SessionOperationValues.Any(operation =>
                 !result.TryGetValue(operation, out IReadOnlyList<FixedBindingPath>? paths) ||
@@ -3083,6 +3130,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.CollectPins or FixedProcessOperation.CollectReadiness or
         FixedProcessOperation.CollectPrivateSecurityReadback =>
             FixedExecutable.WindowsPowerShell,
+        FixedProcessOperation.AddRootDevice => FixedExecutable.DevGen,
+        FixedProcessOperation.AddDriverPackage or
         FixedProcessOperation.DeleteDriverPackage => FixedExecutable.PnpUtil,
         FixedProcessOperation.RegenerateRunCopyCatalog => FixedExecutable.Inf2Cat,
         FixedProcessOperation.SignRunCopySys or
@@ -3097,10 +3146,13 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.SuspendBitLockerSystemVolume or
         FixedProcessOperation.ResumeBitLockerSystemVolume =>
             FixedExecutable.WindowsPowerShell,
-        FixedProcessOperation.ChappyObserverPreflight => FixedExecutable.Node,
+        FixedProcessOperation.ChappyObserverPreflight or
+        FixedProcessOperation.ChappyInstallObserver => FixedExecutable.Node,
         FixedProcessOperation.ProtectedReceiptsRootAbsent or
         FixedProcessOperation.ProtectedReceiptsSelftest => FixedExecutable.ProtectedReceipts,
-        FixedProcessOperation.LiveAudioSnapshotDigest or FixedProcessOperation.LiveAudioProbe or
+        FixedProcessOperation.LiveAudioSnapshotDigest or
+        FixedProcessOperation.LiveAudioAttestedProbe or
+        FixedProcessOperation.LiveAudioProbe or
         FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke or
         FixedProcessOperation.LiveAudioOrdinaryAudioSmoke or
         FixedProcessOperation.LiveAudioSelftest => FixedExecutable.LiveAudio,

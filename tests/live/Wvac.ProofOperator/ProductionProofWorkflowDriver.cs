@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Wvac.ProtectedReceipts;
 
 namespace Wvac.ProofOperator;
@@ -372,6 +373,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     private readonly ICertificateRollbackPort _certificateRollbackPort;
     private readonly ISecurityRestorationPort _securityRestorationPort;
     private readonly IFinalRestorationPort _finalRestorationPort;
+    private readonly IInstallWindowSessionFactory _installWindowSessionFactory;
+    private readonly ProductionEphemeralProcessSafetyState _processSafetyState;
 
     internal ProductionReceiptStoreStepExecutor()
         : this(
@@ -466,6 +469,72 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     }
 
     internal ProductionReceiptStoreStepExecutor(
+        ProductionEphemeralProcessSafetyState processSafetyState)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            new WindowsDriverPackageRollbackPort(),
+            new WindowsCertificateRollbackPort(),
+            new WindowsSecurityRestorationPort(),
+            new WindowsFinalRestorationPort(),
+            new WindowsCertificateCreationPort(),
+            new WindowsSignedAssetsCreationPort(),
+            new WindowsBitLockerSuspensionPort(),
+            installWindowSessionFactory: null,
+            processSafetyState: processSafetyState)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IInstallWindowSessionFactory installWindowSessionFactory)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            UnavailableDriverPackageRollbackPort.Instance,
+            UnavailableCertificateRollbackPort.Instance,
+            UnavailableSecurityRestorationPort.Instance,
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance,
+            UnavailableSignedAssetsCreationPort.Instance,
+            UnavailableBitLockerSuspensionPort.Instance,
+            installWindowSessionFactory)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IInstallWindowSessionFactory installWindowSessionFactory,
+        ProductionEphemeralProcessSafetyState processSafetyState)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            UnavailableDriverPackageRollbackPort.Instance,
+            UnavailableCertificateRollbackPort.Instance,
+            UnavailableSecurityRestorationPort.Instance,
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance,
+            UnavailableSignedAssetsCreationPort.Instance,
+            UnavailableBitLockerSuspensionPort.Instance,
+            installWindowSessionFactory,
+            processSafetyState)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IRootDeviceRollbackPort rootDeviceRollbackPort,
+        IInstallWindowSessionFactory installWindowSessionFactory,
+        ProductionEphemeralProcessSafetyState processSafetyState)
+        : this(
+            rootDeviceRollbackPort,
+            UnavailableDriverPackageRollbackPort.Instance,
+            UnavailableCertificateRollbackPort.Instance,
+            UnavailableSecurityRestorationPort.Instance,
+            UnavailableFinalRestorationPort.Instance,
+            UnavailableCertificateCreationPort.Instance,
+            UnavailableSignedAssetsCreationPort.Instance,
+            UnavailableBitLockerSuspensionPort.Instance,
+            installWindowSessionFactory,
+            processSafetyState)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
         ISecurityRestorationPort securityRestorationPort)
         : this(
             new WindowsRootDeviceRollbackPort(),
@@ -547,7 +616,9 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         IFinalRestorationPort finalRestorationPort,
         ICertificateCreationPort certificateCreationPort,
         ISignedAssetsCreationPort signedAssetsCreationPort,
-        IBitLockerSuspensionPort? bitLockerSuspensionPort = null)
+        IBitLockerSuspensionPort? bitLockerSuspensionPort = null,
+        IInstallWindowSessionFactory? installWindowSessionFactory = null,
+        ProductionEphemeralProcessSafetyState? processSafetyState = null)
     {
         _rootDeviceRollbackPort = rootDeviceRollbackPort ??
             throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
@@ -565,6 +636,10 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             throw new ArgumentNullException(nameof(securityRestorationPort));
         _finalRestorationPort = finalRestorationPort ??
             throw new ArgumentNullException(nameof(finalRestorationPort));
+        _installWindowSessionFactory = installWindowSessionFactory ??
+            new ProductionInstallWindowSessionFactory();
+        _processSafetyState = processSafetyState ??
+            new ProductionEphemeralProcessSafetyState();
     }
 
     internal bool UsesExactWindowsRootDeviceRollbackPort() =>
@@ -608,6 +683,16 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         ((WindowsFinalRestorationPort)_finalRestorationPort)
             .UsesExactProductionDependencies();
 
+    internal bool UsesExactProductionInstallWindowSessionFactory() =>
+        _installWindowSessionFactory.GetType() ==
+            typeof(ProductionInstallWindowSessionFactory);
+
+    internal bool UsesExactProductionProcessSafetyState(
+        IEphemeralProcessSafetyReader processSafetyReader) =>
+        processSafetyReader.GetType() ==
+            typeof(ProductionEphemeralProcessSafetyState) &&
+        ReferenceEquals(_processSafetyState, processSafetyReader);
+
     public async ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
         ReceiptOperatorFacade receiptAuthority,
         ProductionProofWorkflowAction action,
@@ -615,6 +700,12 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     {
         ArgumentNullException.ThrowIfNull(receiptAuthority);
         cancellationToken.ThrowIfCancellationRequested();
+        EphemeralProcessSafetyState processSafety = _processSafetyState.Read();
+        if (!processSafety.ReadSucceeded || processSafety.ProcessMayBeAlive)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
         return action switch
         {
             ProductionProofWorkflowAction.CreateTestCertificate =>
@@ -678,6 +769,10 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     action,
                     "testsigning-on",
                     ProductionProofAdvanceStop.AppendFailureNoRetry,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RunInstallWindow =>
+                await ExecuteInstallWindowAsync(
+                    receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
@@ -758,6 +853,386 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 ExecuteSeal(receiptAuthority),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome> ExecuteInstallWindowAsync(
+        ReceiptOperatorFacade receiptAuthority,
+        CancellationToken cancellationToken)
+    {
+        RecoverySnapshot initial;
+        try
+        {
+            initial = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(initial).Action !=
+                    ProductionProofWorkflowAction.RunInstallWindow ||
+                initial.Phase != nameof(ProductionProofWorkflowPhase.InstallWindowStart))
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        using ProductionEphemeralProcessSafetyState.ProcessActivity processActivity =
+            _processSafetyState.BeginProcessActivity();
+        IInstallWindowSession? opened;
+        try
+        {
+            opened = await _installWindowSessionFactory.OpenAsync(
+                receiptAuthority,
+                initial.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+        if (opened is null)
+        {
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+
+        await using IInstallWindowSession session = opened;
+        bool processActivityClosed = false;
+        async ValueTask<bool> DrainAndCloseProcessActivityAsync()
+        {
+            if (processActivityClosed)
+            {
+                return !_processSafetyState.Read().ProcessMayBeAlive;
+            }
+            bool drained = await session.AbortAndDrainAsync().ConfigureAwait(false);
+            if (drained)
+            {
+                processActivity.ConfirmNotCreatedOrDescendantsZero();
+            }
+            else
+            {
+                processActivity.Dispose();
+                _processSafetyState.MarkProcessUncertain();
+            }
+            processActivityClosed = true;
+            return drained;
+        }
+        bool installWindowStarted = false;
+        bool rootStarted = false;
+        bool rootSelectorRecorded = false;
+        bool packageStarted = false;
+        bool packageSelectorRecorded = false;
+        string expectedDeviceInstanceId = "ROOT\\FUKAMINVIRTUALAUDIOCABLE\\WVAC_" +
+            Guid.ParseExact(initial.RunId, "D").ToString("N").ToUpperInvariant();
+        try
+        {
+            RecoverySnapshot fresh = receiptAuthority.Verify();
+            if (fresh.RunId != initial.RunId ||
+                ProductionProofWorkflowDispatch.Select(fresh).Action !=
+                    ProductionProofWorkflowAction.RunInstallWindow)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+
+            InstallWindowStartEvidenceV2 start = await session.StartAsync(
+                cancellationToken).ConfigureAwait(false);
+            _ = AppendInstallRecord(
+                receiptAuthority,
+                initial.RunId,
+                nameof(ProductionProofWorkflowPhase.InstallWindowStart),
+                nameof(ProductionProofWorkflowPhase.DeviceStarted),
+                () => receiptAuthority.RecordInstallWindowStart(start));
+            installWindowStarted = true;
+
+            string rootStartedEvidence = EvidenceSha256(
+                "WVAC_PRODUCTION_INSTALL_WINDOW_JOURNAL_V1",
+                initial.RunId,
+                RootDeviceForwardId,
+                "attempt-before-mutation");
+            _ = AppendInstallRecord(
+                receiptAuthority,
+                initial.RunId,
+                nameof(ProductionProofWorkflowPhase.DeviceStarted),
+                nameof(ProductionProofWorkflowPhase.DeviceCompleted),
+                () => receiptAuthority.RecordRootDeviceMutationStarted(
+                    rootStartedEvidence));
+            rootStarted = true;
+
+            RootDeviceInstallObservation root = await session
+                .CreateRootDeviceOnceAsync(cancellationToken).ConfigureAwait(false);
+            bool rootPass = root.State == InstallMutationReadbackState.Exact &&
+                string.Equals(
+                    root.DeviceInstanceId,
+                    expectedDeviceInstanceId,
+                    StringComparison.Ordinal);
+            _ = AppendInstallRecord(
+                receiptAuthority,
+                initial.RunId,
+                nameof(ProductionProofWorkflowPhase.DeviceCompleted),
+                rootPass
+                    ? nameof(ProductionProofWorkflowPhase.PackageStarted)
+                    : nameof(ProductionProofWorkflowPhase.Rollback),
+                () => receiptAuthority.RecordRootDeviceMutationComplete(
+                    expectedDeviceInstanceId,
+                    root.EvidenceSha256,
+                    rootPass));
+            rootSelectorRecorded = true;
+            if (!rootPass)
+            {
+                _ = await DrainAndCloseProcessActivityAsync().ConfigureAwait(false);
+                return ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+            }
+
+            if (!await session.PreflightPackageCustodyOnceAsync(
+                    cancellationToken).ConfigureAwait(false))
+            {
+                throw new OperatorException(OperatorReason.EvidenceGateFailed);
+            }
+
+            string packageStartedEvidence = EvidenceSha256(
+                "WVAC_PRODUCTION_INSTALL_WINDOW_JOURNAL_V1",
+                initial.RunId,
+                DriverPackageForwardId,
+                "attempt-before-mutation");
+            _ = AppendInstallRecord(
+                receiptAuthority,
+                initial.RunId,
+                nameof(ProductionProofWorkflowPhase.PackageStarted),
+                nameof(ProductionProofWorkflowPhase.PackageCompleted),
+                () => receiptAuthority.RecordDriverPackageMutationStarted(
+                    packageStartedEvidence));
+            packageStarted = true;
+
+            DriverPackageInstallObservation package = await session
+                .InstallDriverPackageOnceAsync(cancellationToken).ConfigureAwait(false);
+            bool packagePass;
+            bool packageDisposed = false;
+            try
+            {
+                if (package.Readback is null)
+                {
+                    _ = await DrainAndCloseProcessActivityAsync().ConfigureAwait(false);
+                    package.Dispose();
+                    packageDisposed = true;
+                    CloseInstallWindowForMissingSelector(
+                        receiptAuthority,
+                        initial.RunId,
+                        DriverPackageForwardId,
+                        DriverPackageInverseId);
+                    return ProductionProofExecutionOutcome.FirstFailure(
+                        OperatorReason.EvidenceGateFailed);
+                }
+                packagePass = package.State == InstallMutationReadbackState.Exact;
+                try
+                {
+                    _ = receiptAuthority.RecordInstalledDriverPackage(
+                        package.PackageLease,
+                        package.Readback,
+                        package.EvidenceSha256,
+                        packagePass);
+                }
+                catch (ReceiptException)
+                {
+                    package.Dispose();
+                    packageDisposed = true;
+                    RecoverySnapshot replay = receiptAuthority.Verify();
+                    string expectedPhase = packagePass
+                        ? nameof(ProductionProofWorkflowPhase.ProbeOne)
+                        : nameof(ProductionProofWorkflowPhase.Rollback);
+                    if (replay.RunId != initial.RunId || replay.Phase != expectedPhase)
+                    {
+                        throw;
+                    }
+                }
+                packageSelectorRecorded = true;
+            }
+            finally
+            {
+                if (!packageDisposed)
+                {
+                    package.Dispose();
+                }
+            }
+            if (!packagePass)
+            {
+                _ = await DrainAndCloseProcessActivityAsync().ConfigureAwait(false);
+                return ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+            }
+
+            PostInstallProbeEvidenceV2 probeOne = await session
+                .RunPostInstallProbeOnceAsync(cancellationToken).ConfigureAwait(false);
+            RecoverySnapshot afterProbeOne = AppendInstallRecord(
+                receiptAuthority,
+                initial.RunId,
+                nameof(ProductionProofWorkflowPhase.ProbeOne),
+                nameof(ProductionProofWorkflowPhase.ProbeTwo),
+                () => receiptAuthority.RecordPostInstallProbe(probeOne));
+            if (afterProbeOne.FailureRecorded)
+            {
+                _ = await DrainAndCloseProcessActivityAsync().ConfigureAwait(false);
+                return ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+            }
+
+            PostInstallProbeEvidenceV2 probeTwo = await session
+                .RunPostInstallProbeOnceAsync(cancellationToken).ConfigureAwait(false);
+            RecoverySnapshot afterProbeTwo = AppendInstallRecord(
+                receiptAuthority,
+                initial.RunId,
+                nameof(ProductionProofWorkflowPhase.ProbeTwo),
+                nameof(ProductionProofWorkflowPhase.InstallWindowComplete),
+                () => receiptAuthority.RecordPostInstallProbe(probeTwo));
+            if (afterProbeTwo.FailureRecorded)
+            {
+                _ = await DrainAndCloseProcessActivityAsync().ConfigureAwait(false);
+                return ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+            }
+
+            (JsonElement diagnosticFirst, int diagnosticFirstExit) =
+                await session.RunDiagnosticProbeOnceAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            (JsonElement diagnosticSecond, int diagnosticSecondExit) =
+                await session.RunDiagnosticProbeOnceAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            (JsonElement ready, JsonElement final, int observerExit) =
+                await session.CompleteObserverAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            JsonElement analyzer = await session.RunAnalyzerSelftestOnceAsync(
+                cancellationToken).ConfigureAwait(false);
+            var complete = new InstallWindowCompleteEvidenceV2(
+                ready,
+                final,
+                observerExit,
+                probeOne.SnapshotResult,
+                probeOne.SnapshotExitCode,
+                probeTwo.SnapshotResult,
+                probeTwo.SnapshotExitCode,
+                diagnosticFirst,
+                diagnosticFirstExit,
+                diagnosticSecond,
+                diagnosticSecondExit,
+                analyzer);
+            _ = AppendInstallRecord(
+                receiptAuthority,
+                initial.RunId,
+                nameof(ProductionProofWorkflowPhase.InstallWindowComplete),
+                nameof(ProductionProofWorkflowPhase.Trials),
+                () => receiptAuthority.RecordInstallWindowComplete(complete));
+            processActivity.ConfirmNotCreatedOrDescendantsZero();
+            processActivityClosed = true;
+            return ProductionProofExecutionOutcome.StepCompleted();
+        }
+        catch
+        {
+            bool drained = await DrainAndCloseProcessActivityAsync().ConfigureAwait(false);
+            try
+            {
+                RecoverySnapshot current = receiptAuthority.Verify();
+                if (current.RunId == initial.RunId &&
+                    !current.FailureRecorded && !current.Aborted)
+                {
+                    if (rootStarted && !rootSelectorRecorded && !packageStarted)
+                    {
+                        _ = receiptAuthority.RecordRootDeviceMutationComplete(
+                            expectedDeviceInstanceId,
+                            EvidenceSha256(
+                                "WVAC_PRODUCTION_INSTALL_WINDOW_JOURNAL_V1",
+                                initial.RunId,
+                                RootDeviceForwardId,
+                                drained ? "attempt-outcome-unknown" :
+                                    "cleanup-uncertain"),
+                            pass: false);
+                    }
+                    else if (packageStarted && !packageSelectorRecorded)
+                    {
+                        CloseInstallWindowForMissingSelector(
+                            receiptAuthority,
+                            initial.RunId,
+                            DriverPackageForwardId,
+                            DriverPackageInverseId);
+                    }
+                    else if (installWindowStarted)
+                    {
+                        _ = ExecuteJournalAbort(
+                            receiptAuthority,
+                            ProductionProofWorkflowAction
+                                .RecordInterruptedInstallWindowAbort);
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+    }
+
+    private static RecoverySnapshot AppendInstallRecord(
+        ReceiptOperatorFacade receiptAuthority,
+        string runId,
+        string expectedBeforePhase,
+        string expectedAfterPhase,
+        Func<RecoverySnapshot> append)
+    {
+        RecoverySnapshot before = receiptAuthority.Verify();
+        if (before.RunId != runId || before.Phase != expectedBeforePhase)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        try
+        {
+            return append();
+        }
+        catch (ReceiptException)
+        {
+            RecoverySnapshot fresh = receiptAuthority.Verify();
+            if (fresh.RunId == runId && fresh.Phase == expectedAfterPhase)
+            {
+                return fresh;
+            }
+            throw;
+        }
+    }
+
+    private static void CloseInstallWindowForMissingSelector(
+        ReceiptOperatorFacade receiptAuthority,
+        string runId,
+        string forwardId,
+        string inverseId)
+    {
+        RecoverySnapshot current = receiptAuthority.Verify();
+        if (current.RunId != runId)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+        if (!current.Aborted && !current.FailureRecorded)
+        {
+            _ = ExecuteJournalAbort(
+                receiptAuthority,
+                ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort);
+            current = receiptAuthority.Verify();
+        }
+        RecoveryMutationSnapshot mutation = current.Mutations.Single(
+            candidate => candidate.ForwardId == forwardId &&
+                candidate.InverseId == inverseId);
+        if (current.Phase != nameof(ProductionProofWorkflowPhase.Rollback) ||
+            !mutation.Active || mutation.SelectorPresent ||
+            mutation.RollbackAttempted || mutation.RollbackAttemptPending)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
     }
 
     private static ProductionProofExecutionOutcome ExecuteSecureBootDisableRequest(
@@ -2116,6 +2591,17 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     OperatorReason.StateUnavailable);
             }
 
+            RecoveryMutationSnapshot mutation = before.Mutations.Single(
+                candidate => candidate.ForwardId == DriverPackageForwardId &&
+                    candidate.InverseId == DriverPackageInverseId);
+            if (mutation.Active && !mutation.SelectorPresent &&
+                !mutation.RollbackAttempted && !mutation.RollbackAttemptPending)
+            {
+                return RecordDriverPackageSelectorUnavailable(
+                    receiptAuthority,
+                    before);
+            }
+
             selector = receiptAuthority.ReadExactRollbackSelector(DriverPackageForwardId);
             selectorSha256 = CanonicalSha256(selector.CloneJsonElement());
         }
@@ -2226,6 +2712,54 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             ? ProductionProofExecutionOutcome.StepCompleted()
             : ProductionProofExecutionOutcome.FirstFailure(
                 OperatorReason.EvidenceGateFailed);
+    }
+
+    private static ProductionProofExecutionOutcome
+        RecordDriverPackageSelectorUnavailable(
+            ReceiptOperatorFacade receiptAuthority,
+            RecoverySnapshot before)
+    {
+        string evidenceSha256 = EvidenceSha256(
+            DriverPackageRollbackEvidenceDomain,
+            before.RunId,
+            DriverPackageForwardId,
+            "selector-not-recoverable");
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-unavailable",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = DriverPackageForwardId,
+                    ["inverseId"] = DriverPackageInverseId,
+                    ["reasonCode"] = "selector-not-recoverable",
+                    ["evidenceSha256"] = evidenceSha256,
+                }));
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot fresh = receiptAuthority.Verify();
+                RecoveryMutationSnapshot mutation = fresh.Mutations.Single(
+                    candidate => candidate.ForwardId == DriverPackageForwardId &&
+                        candidate.InverseId == DriverPackageInverseId);
+                if (fresh.RunId == before.RunId && fresh.FailureRecorded &&
+                    mutation.Active && !mutation.SelectorPresent &&
+                    mutation.RollbackAttempted && !mutation.RollbackAttemptPending)
+                {
+                    return ProductionProofExecutionOutcome.FirstFailure(
+                        OperatorReason.EvidenceGateFailed);
+                }
+            }
+            catch (ReceiptException)
+            {
+            }
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        return ProductionProofExecutionOutcome.FirstFailure(
+            OperatorReason.EvidenceGateFailed);
     }
 
     private ProductionProofExecutionOutcome ExecuteCertificateRollback(
@@ -5394,6 +5928,15 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactWindowsFinalRestorationPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
         receiptExecutor.UsesExactWindowsFinalRestorationPort();
+
+    internal bool UsesExactProductionInstallWindowSessionFactory() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactProductionInstallWindowSessionFactory();
+
+    internal bool UsesExactProductionProcessSafetyState(
+        IEphemeralProcessSafetyReader processSafetyReader) =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactProductionProcessSafetyState(processSafetyReader);
 
     public async ValueTask<WorkflowStepResult> AdvanceAsync(
         ReceiptOperatorFacade receiptAuthority,

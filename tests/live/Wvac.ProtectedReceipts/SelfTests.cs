@@ -6543,6 +6543,67 @@ internal static class SelfTests
             },
         });
 
+    internal static InstallWindowStartEvidenceV2
+        InstallWindowStartEvidenceForOperatorSelfTest(StoredManifest manifest)
+    {
+        JsonElement baseline = manifest.AudioBaseline;
+        JsonElement snapshot = TestSnapshotSample(
+            baseline.GetProperty("defaultDigest").GetString()!,
+            baseline.GetProperty("audioInventoryDigest").GetString()!,
+            baseline.GetProperty("counts"));
+        return new InstallWindowStartEvidenceV2(
+            "4a5075e8-e606-4f56-9c92-1d879cf36910",
+            StrictJson.ToElement(TestObserverReadyPublic()),
+            snapshot,
+            0,
+            snapshot,
+            0);
+    }
+
+    internal static PostInstallProbeEvidenceV2
+        PostInstallProbeEvidenceForOperatorSelfTest(
+            StoredManifest manifest,
+            bool pass = true)
+    {
+        JsonElement counts = TestCountVector();
+        string attestation = Hash("attestation");
+        string inventory = Hash("post-install-inventory");
+        return new PostInstallProbeEvidenceV2(
+            pass
+                ? TestSnapshotSample(
+                    manifest.AudioBaseline.GetProperty("defaultDigest").GetString()!,
+                    inventory,
+                    counts)
+                : SnapshotPublicResult(inventory, counts, pass),
+            pass ? 0 : 4,
+            AttestationPublicResult(attestation, pass),
+            pass ? 0 : 4);
+    }
+
+    internal static InstallWindowCompleteEvidenceV2
+        InstallWindowCompleteEvidenceForOperatorSelfTest(StoredManifest manifest)
+    {
+        JsonElement postSnapshot = TestSnapshotSample(
+            manifest.AudioBaseline.GetProperty("defaultDigest").GetString()!,
+            Hash("post-install-inventory"),
+            TestCountVector());
+        JsonElement diagnostic = StrictJson.ToElement(TestInstalledDiagnosticProbe());
+        return new InstallWindowCompleteEvidenceV2(
+            StrictJson.ToElement(TestObserverReadyPublic()),
+            StrictJson.ToElement(TestObserverFinalPublic()),
+            0,
+            postSnapshot,
+            0,
+            postSnapshot,
+            0,
+            diagnostic,
+            0,
+            diagnostic,
+            0,
+            StrictJson.ToElement(
+                TestSourceVerification()["liveHarnessSelftest"]));
+    }
+
     internal static byte[] JsonBytes<T>(T value)
     {
         return JsonSerializer.SerializeToUtf8Bytes(value);
