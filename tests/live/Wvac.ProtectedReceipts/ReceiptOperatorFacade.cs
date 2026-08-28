@@ -946,6 +946,13 @@ internal sealed class ReceiptOperatorFacade
 
     internal RecoverySnapshot Verify() => _store.ReadRecoverySnapshot();
 
+    internal RecoverySnapshot RecordReceiptIndex()
+    {
+        string runId = _store.DiscoverVerifiedActiveRunId();
+        _ = _store.RecordReceiptIndex(runId);
+        return _store.ReadRecoverySnapshot();
+    }
+
     internal RecoverySnapshot Seal()
     {
         string runId = _store.DiscoverVerifiedActiveRunId();

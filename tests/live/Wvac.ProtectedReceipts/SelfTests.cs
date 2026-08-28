@@ -4158,7 +4158,9 @@ internal static class SelfTests
     {
         using (TempStoreScope scope = new())
         {
-            ReceiptOperatorFacade facade = CreateSuccessfulSealedStore(scope);
+            ReceiptOperatorFacade facade = CreateSuccessfulLifecycleStore(
+                scope,
+                seal: true);
             PrivacySafeFinalEvidence before = facade.ReadPrivacySafeFinalEvidence();
             Require(before.Schema == PrivacySafeFinalEvidence.EvidenceSchema);
             Require(before.ProofComplete && before.RestorationVerified &&
@@ -4200,7 +4202,9 @@ internal static class SelfTests
                  })
         {
             using TempStoreScope crashScope = new();
-            ReceiptOperatorFacade crashFacade = CreateSuccessfulSealedStore(crashScope);
+            ReceiptOperatorFacade crashFacade = CreateSuccessfulLifecycleStore(
+                crashScope,
+                seal: true);
             PrivacySafeFinalEvidence expected =
                 crashFacade.ReadPrivacySafeFinalEvidence();
             crashScope.Store.CleanupCrashPoint = crashPoint;
@@ -4214,7 +4218,9 @@ internal static class SelfTests
 
         using (TempStoreScope partialScope = new())
         {
-            ReceiptOperatorFacade partialFacade = CreateSuccessfulSealedStore(partialScope);
+            ReceiptOperatorFacade partialFacade = CreateSuccessfulLifecycleStore(
+                partialScope,
+                seal: true);
             partialScope.Store.CleanupCrashPoint =
                 SealedCleanupCrashPoint.AfterJournalDeletion;
             ExpectReason(() => partialFacade.CleanupSealedRun(), Reason.StorageFailure);
@@ -4232,7 +4238,9 @@ internal static class SelfTests
         }
     }
 
-    private static ReceiptOperatorFacade CreateSuccessfulSealedStore(TempStoreScope scope)
+    private static ReceiptOperatorFacade CreateSuccessfulLifecycleStore(
+        TempStoreScope scope,
+        bool seal)
     {
         byte[] privacyKey = Enumerable.Range(64, 32).Select(static value => (byte)value).ToArray();
         StoreOutcome initialized;
@@ -4337,6 +4345,11 @@ internal static class SelfTests
         facade.DeleteEndpointSelector();
         facade.DeleteSignedPackage();
         Append("final-restoration", FinalRestorationPayload(manifest));
+        if (!seal)
+        {
+            return facade;
+        }
+
         Append(
             "receipt-index",
             ReceiptIndexPayload(state.CommonProofBindingSha256, verifyHashes, observerHashes));
@@ -6541,8 +6554,28 @@ internal static class SelfTests
         TempStoreScope scope = new();
         try
         {
-            ReceiptOperatorFacade facade = CreateSuccessfulSealedStore(scope);
+            ReceiptOperatorFacade facade = CreateSuccessfulLifecycleStore(
+                scope,
+                seal: true);
             return new SuccessfulSealedStoreScope(scope, facade);
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
+    internal static SuccessfulFinalRestorationStoreScope
+        CreateSuccessfulFinalRestorationStoreForOperatorSelfTest()
+    {
+        TempStoreScope scope = new();
+        try
+        {
+            ReceiptOperatorFacade facade = CreateSuccessfulLifecycleStore(
+                scope,
+                seal: false);
+            return new SuccessfulFinalRestorationStoreScope(scope, facade);
         }
         catch
         {
@@ -6991,6 +7024,27 @@ internal static class SelfTests
         internal ReceiptStore Store => _scope.Store;
 
         internal string RootPath => _scope.RootPath;
+
+        public void Dispose() => _scope.Dispose();
+    }
+
+    internal sealed class SuccessfulFinalRestorationStoreScope : IDisposable
+    {
+        private readonly TempStoreScope _scope;
+
+        internal SuccessfulFinalRestorationStoreScope(
+            TempStoreScope scope,
+            ReceiptOperatorFacade facade)
+        {
+            _scope = scope;
+            Facade = facade;
+        }
+
+        internal ReceiptOperatorFacade Facade { get; }
+
+        internal ReceiptStore Store => _scope.Store;
+
+        internal int RecordCount => _scope.RecordCount;
 
         public void Dispose() => _scope.Dispose();
     }

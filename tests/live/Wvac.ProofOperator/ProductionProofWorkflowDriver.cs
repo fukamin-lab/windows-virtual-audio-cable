@@ -579,10 +579,62 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 await ExecuteFinalRestorationAsync(
                     receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RecordReceiptIndex =>
+                ExecuteReceiptIndex(receiptAuthority),
             ProductionProofWorkflowAction.Seal =>
                 ExecuteSeal(receiptAuthority),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
+    }
+
+    private static ProductionProofExecutionOutcome ExecuteReceiptIndex(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RecordReceiptIndex)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        try
+        {
+            _ = receiptAuthority.RecordReceiptIndex();
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot after = receiptAuthority.Verify();
+                ProductionProofExecutionOutcome completed =
+                    ProductionProofExecutionOutcome.StepCompleted();
+                return ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                    ProductionProofWorkflowAction.RecordReceiptIndex,
+                    before,
+                    after,
+                    completed)
+                        ? completed
+                        : ProductionProofExecutionOutcome.AppendFailure(
+                            OperatorReason.StateUnavailable);
+            }
+            catch (ReceiptException)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+
+        return ProductionProofExecutionOutcome.StepCompleted();
     }
 
     private static ProductionProofExecutionOutcome ExecuteSeal(

@@ -419,6 +419,20 @@ internal sealed class ReceiptStore
         });
     }
 
+    internal StoreOutcome RecordReceiptIndex(string runId)
+    {
+        return MutateExisting(runId, (runPath, key, state, records) =>
+        {
+            JsonElement payload = state.CreateReceiptIndexPayload();
+            AppendLocked(
+                runPath,
+                key,
+                state,
+                records,
+                new AppendRequest(runId, "receipt-index", payload));
+        });
+    }
+
     internal void AppendProtocolRecordForSelfTest(string kind, JsonElement payload)
     {
         if (_production || (kind != AppendIntentKind && kind != AppendCommitKind))

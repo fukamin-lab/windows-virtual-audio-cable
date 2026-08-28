@@ -20,6 +20,7 @@ internal static class SelfTests
                 productionWorkflowDriver,
                 productionProcessSafetyReader);
             ProductionReceiptStoreStepExecutorTests();
+            ProductionReceiptIndexDriverIntegrationTests();
             ProductionJournalAbortDriverIntegrationTests();
             ProductionRootDeviceRollbackDriverIntegrationTests();
             ProductionDriverPackageRollbackDriverIntegrationTests();
@@ -47,6 +48,115 @@ internal static class SelfTests
         catch
         {
             return false;
+        }
+    }
+
+    private static void ProductionReceiptIndexDriverIntegrationTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.SuccessfulFinalRestorationStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests
+                .CreateSuccessfulFinalRestorationStoreForOperatorSelfTest();
+        ProductionProofWorkflowDriver driver = new(
+            new ProductionReceiptStoreStepExecutor());
+        RecoverySnapshot before = scope.Facade.Verify();
+        int recordCountBefore = scope.RecordCount;
+
+        Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+            ProductionProofWorkflowAction.RecordReceiptIndex);
+        WorkflowStepResult indexed = driver.AdvanceAsync(
+            scope.Facade,
+            before,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot after = scope.Facade.Verify();
+
+        Require(indexed.Succeeded);
+        Require(indexed.Reason == OperatorReason.Ok);
+        Require(indexed.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(scope.RecordCount == recordCountBefore + 1);
+        Require(after.ReceiptIndexRecorded && !after.Sealed);
+        Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+            ProductionProofWorkflowAction.Seal);
+        int recordCountBeforeSeal = scope.RecordCount;
+        WorkflowStepResult sealedResult = driver.AdvanceAsync(
+            scope.Facade,
+            after,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot sealedPass = scope.Facade.Verify();
+        Require(sealedResult.Succeeded);
+        Require(sealedResult.Reason == OperatorReason.Ok);
+        Require(sealedResult.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(scope.RecordCount == recordCountBeforeSeal + 1);
+        Require(sealedPass.ReceiptIndexRecorded && sealedPass.Sealed &&
+            sealedPass.SealPassed);
+        Require(ProductionProofWorkflowDispatch.Select(sealedPass).Action ==
+            ProductionProofWorkflowAction.End);
+
+        using (Wvac.ProtectedReceipts.SelfTests.SuccessfulSealedStoreScope sealedScope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateSuccessfulSealedStoreForOperatorSelfTest())
+        {
+            RecoverySnapshot sealedBefore = sealedScope.Facade.Verify();
+            ProductionProofExecutionOutcome wrongAction =
+                new ProductionReceiptStoreStepExecutor().ExecuteAsync(
+                    sealedScope.Facade,
+                    ProductionProofWorkflowAction.RecordReceiptIndex,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot sealedAfter = sealedScope.Facade.Verify();
+
+            Require(!wrongAction.Succeeded);
+            Require(wrongAction.Reason == OperatorReason.StateUnavailable);
+            Require(wrongAction.Stop ==
+                ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(sealedBefore.ReceiptIndexRecorded && sealedBefore.Sealed);
+            Require(sealedAfter.ReceiptIndexRecorded && sealedAfter.Sealed);
+            Require(ProductionProofWorkflowDispatch.Select(sealedAfter).Action ==
+                ProductionProofWorkflowAction.End);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.SuccessfulFinalRestorationStoreScope
+               writeFailureScope = Wvac.ProtectedReceipts.SelfTests
+                   .CreateSuccessfulFinalRestorationStoreForOperatorSelfTest())
+        {
+            RecoverySnapshot writeFailureBefore = writeFailureScope.Facade.Verify();
+            int writeFailureRecordCount = writeFailureScope.RecordCount;
+            writeFailureScope.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+            WorkflowStepResult writeFailure = driver.AdvanceAsync(
+                writeFailureScope.Facade,
+                writeFailureBefore,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot writeFailureAfter = writeFailureScope.Facade.Verify();
+
+            Require(!writeFailure.Succeeded);
+            Require(writeFailure.Reason == OperatorReason.StateUnavailable);
+            Require(writeFailure.Stop ==
+                ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(writeFailureScope.RecordCount == writeFailureRecordCount);
+            Require(!writeFailureAfter.ReceiptIndexRecorded &&
+                !writeFailureAfter.Sealed);
+            Require(ProductionProofWorkflowDispatch.Select(writeFailureAfter).Action ==
+                ProductionProofWorkflowAction.RecordReceiptIndex);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.SuccessfulFinalRestorationStoreScope
+               commitScope = Wvac.ProtectedReceipts.SelfTests
+                   .CreateSuccessfulFinalRestorationStoreForOperatorSelfTest())
+        {
+            RecoverySnapshot commitBefore = commitScope.Facade.Verify();
+            int commitRecordCount = commitScope.RecordCount;
+            commitScope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename;
+            WorkflowStepResult committed = driver.AdvanceAsync(
+                commitScope.Facade,
+                commitBefore,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot commitAfter = commitScope.Facade.Verify();
+
+            Require(committed.Succeeded);
+            Require(committed.Reason == OperatorReason.Ok);
+            Require(committed.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(commitScope.RecordCount == commitRecordCount + 1);
+            Require(commitAfter.ReceiptIndexRecorded && !commitAfter.Sealed);
+            Require(ProductionProofWorkflowDispatch.Select(commitAfter).Action ==
+                ProductionProofWorkflowAction.Seal);
         }
     }
 

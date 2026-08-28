@@ -653,6 +653,34 @@ internal sealed class JournalState
         });
     }
 
+    internal JsonElement CreateReceiptIndexPayload()
+    {
+        if (!FinalRestorationRecorded || ReceiptIndexRecorded ||
+            TrialIndex != TrialMatrix.All.Count || TrialStep != 0 ||
+            _verifyReceiptHashes.Count != TrialMatrix.All.Count ||
+            _observerReceiptHashes.Count != TrialMatrix.All.Count)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
+
+        List<Dictionary<string, object?>> entries = [];
+        for (int index = 0; index < TrialMatrix.All.Count; index++)
+        {
+            entries.Add(new Dictionary<string, object?>
+            {
+                ["trialId"] = TrialMatrix.All[index].TrialId,
+                ["verifyReceiptSha256"] = _verifyReceiptHashes[index],
+                ["observerReceiptSha256"] = _observerReceiptHashes[index],
+            });
+        }
+
+        return StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["commonBindingSha256"] = CommonProofBindingSha256,
+            ["entries"] = entries,
+        });
+    }
+
     internal void ApplySeal(JsonElement payload)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(payload, "outcome");
