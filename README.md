@@ -136,6 +136,14 @@ attested leaseはnotification callbackを列挙前に登録し、actual rootをc
 
 開始前、各case後、終了時にRender／Capture × Console／Multimedia／Communicationsの既定endpointをメモリ上で比較します。変化を検出した場合は他の結果より優先してexit 7です。driver未導入時は`probe`と`verify`が既定endpointを変えずexit 4で停止します。最初のtest-signed導入ではPnP install／start後も現行のActiveかつ完全一致名の契約を満たさず、実音声へ進む前にrollbackしました。次回は導入直前・直後の各側で`probe`を繰り返し、`visibility.enumerated_endpoints`が2回連続一致し、window間に他のaudio deviceの接続・切断・state変更がないことを確認してから差分を採ります。どちらかを満たさなければ判定を中止します。同時に増えた既知名capture endpointを対照として、render endpointが未公開、未知名Active、Disabled／NotPresent／Unpluggedのどれと整合するかを切り分けます。count差だけをdriverへの一意な帰属証拠とは扱いません。
 
+### Production signed-assets source gate
+
+`CreateSignedAssets`は、certificate full selectorをcommitしたfresh authenticated stateからだけ選ばれます。production executorはcanonical source readや外部toolより先に`mutation-started`をdurable化し、authenticated certificate selectorのrun／target／source-package／uppercase thumbprint／public DER／key container／store scopeを再照合します。manifest-pinned canonical INF／SYS／CATは固定Windows file identityで前後2回読み、既存protected `assets\package`だけへcopyします。
+
+署名工程はfresh pin-bound suspended-process／kill-on-close Job session 1つに限定し、SYS署名、run-copy CAT削除、固定`Inf2Cat /os:10_25H2_X64 /uselocaltime`、CAT protected DACL再適用、CAT署名、SYS／CAT署名検証、SYS／INF catalog membership検証をexact順で最大1回だけ実行します。全exit 0、process停止／drain確定、固定layout／INF不変、canonical source不変だけを既存strict full selectorへcommitします。partialはfailure selectorへ閉じ、process／drain不明はstarted stateを保持します。fresh `ReconcileStartedSignedAssets`はtool／copy／署名を再試行せず、認証済みrun-owned package realizationをpartialとしてrollbackへ送ります。generic command/path/list、argv／env selector、self-test authority、production approval issuerは追加していません。
+
+このgateの検証はfake process／temp journal／temp sourceだけです。実package copy／署名、certificate／private key／store、driver／device／security／audio／registry／service mutationは`NOT_EXECUTED`、driver load、4 Active endpoint、shared／exclusive音声、5分／30分、Owner承認は`NOT_PROVEN`のままです。
+
 ## License
 
 このProjectはMS-PLです。SysVADを取り込む場合のexact provenanceは[third_party/sysvad-provenance.json](third_party/sysvad-provenance.json)と[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)で管理します。

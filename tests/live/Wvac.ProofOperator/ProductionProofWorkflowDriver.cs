@@ -367,6 +367,7 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     private readonly IRootDeviceRollbackPort _rootDeviceRollbackPort;
     private readonly IDriverPackageRollbackPort _driverPackageRollbackPort;
     private readonly ICertificateCreationPort _certificateCreationPort;
+    private readonly ISignedAssetsCreationPort _signedAssetsCreationPort;
     private readonly ICertificateRollbackPort _certificateRollbackPort;
     private readonly ISecurityRestorationPort _securityRestorationPort;
     private readonly IFinalRestorationPort _finalRestorationPort;
@@ -378,7 +379,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             new WindowsCertificateRollbackPort(),
             new WindowsSecurityRestorationPort(),
             new WindowsFinalRestorationPort(),
-            new WindowsCertificateCreationPort())
+            new WindowsCertificateCreationPort(),
+            new WindowsSignedAssetsCreationPort())
     {
     }
 
@@ -430,6 +432,20 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             new WindowsSecurityRestorationPort(),
             new WindowsFinalRestorationPort(),
             certificateCreationPort)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        ICertificateCreationPort certificateCreationPort,
+        ISignedAssetsCreationPort signedAssetsCreationPort)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            new WindowsDriverPackageRollbackPort(),
+            new WindowsCertificateRollbackPort(),
+            new WindowsSecurityRestorationPort(),
+            new WindowsFinalRestorationPort(),
+            certificateCreationPort,
+            signedAssetsCreationPort)
     {
     }
 
@@ -496,6 +512,25 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         ISecurityRestorationPort securityRestorationPort,
         IFinalRestorationPort finalRestorationPort,
         ICertificateCreationPort certificateCreationPort)
+        : this(
+            rootDeviceRollbackPort,
+            driverPackageRollbackPort,
+            certificateRollbackPort,
+            securityRestorationPort,
+            finalRestorationPort,
+            certificateCreationPort,
+            UnavailableSignedAssetsCreationPort.Instance)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IRootDeviceRollbackPort rootDeviceRollbackPort,
+        IDriverPackageRollbackPort driverPackageRollbackPort,
+        ICertificateRollbackPort certificateRollbackPort,
+        ISecurityRestorationPort securityRestorationPort,
+        IFinalRestorationPort finalRestorationPort,
+        ICertificateCreationPort certificateCreationPort,
+        ISignedAssetsCreationPort signedAssetsCreationPort)
     {
         _rootDeviceRollbackPort = rootDeviceRollbackPort ??
             throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
@@ -505,6 +540,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             throw new ArgumentNullException(nameof(certificateRollbackPort));
         _certificateCreationPort = certificateCreationPort ??
             throw new ArgumentNullException(nameof(certificateCreationPort));
+        _signedAssetsCreationPort = signedAssetsCreationPort ??
+            throw new ArgumentNullException(nameof(signedAssetsCreationPort));
         _securityRestorationPort = securityRestorationPort ??
             throw new ArgumentNullException(nameof(securityRestorationPort));
         _finalRestorationPort = finalRestorationPort ??
@@ -531,6 +568,11 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         ((WindowsCertificateCreationPort)_certificateCreationPort)
             .UsesExactProductionDependencies();
 
+    internal bool UsesExactWindowsSignedAssetsCreationPort() =>
+        _signedAssetsCreationPort.GetType() == typeof(WindowsSignedAssetsCreationPort) &&
+        ((WindowsSignedAssetsCreationPort)_signedAssetsCreationPort)
+            .UsesExactProductionDependencies();
+
     internal bool UsesExactWindowsSecurityRestorationPort() =>
         _securityRestorationPort.GetType() == typeof(WindowsSecurityRestorationPort) &&
         ((WindowsSecurityRestorationPort)_securityRestorationPort)
@@ -554,6 +596,12 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 ExecuteCreateTestCertificate(receiptAuthority),
             ProductionProofWorkflowAction.ReconcileStartedTestCertificate =>
                 ExecuteReconcileStartedTestCertificate(receiptAuthority),
+            ProductionProofWorkflowAction.CreateSignedAssets =>
+                await ExecuteCreateSignedAssetsAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.ReconcileStartedSignedAssets =>
+                ExecuteReconcileStartedSignedAssets(receiptAuthority),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -765,6 +813,151 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             return RecoverAppendFailure(
                 receiptAuthority,
                 action,
+                before,
+                intended);
+        }
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome> ExecuteCreateSignedAssetsAsync(
+        ReceiptOperatorFacade receiptAuthority,
+        CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        StoredManifest manifest;
+        ExactRollbackSelector certificateSelector;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.CreateSignedAssets)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            manifest = receiptAuthority.ReadManifest();
+            certificateSelector = receiptAuthority.ReadExactRollbackSelector(
+                CertificateForwardId);
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        string startedEvidenceSha256 = BindingDigests.Utf8(
+            $"WVAC_SIGNED_ASSETS_MUTATION_STARTED_V1\0{manifest.RunId}");
+        try
+        {
+            _ = receiptAuthority.RecordSignedAssetsMutationStarted(
+                startedEvidenceSha256);
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                ProductionProofWorkflowAction.CreateSignedAssets,
+                before,
+                ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable));
+        }
+
+        SignedAssetsCreationObservation observation;
+        try
+        {
+            observation = await _signedAssetsCreationPort.CreateOnceAndVerifyAsync(
+                receiptAuthority,
+                manifest,
+                certificateSelector,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        using (observation)
+        {
+            if (observation.State == SignedAssetsCreationState.Unknown)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+
+            ProductionProofExecutionOutcome intended = observation.State ==
+                    SignedAssetsCreationState.Complete
+                ? ProductionProofExecutionOutcome.StepCompleted()
+                : ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+            try
+            {
+                if (observation.State == SignedAssetsCreationState.Complete)
+                {
+                    using ProtectedPackageWorkspaceLease workspace =
+                        observation.TakeWorkspace();
+                    using ProtectedSignedPackageLease committed =
+                        receiptAuthority.CommitSignedPackage(
+                            workspace,
+                            observation.EvidenceSha256);
+                }
+                else
+                {
+                    _ = receiptAuthority.RecordPartialSignedAssetsMutationFailure(
+                        observation.EvidenceSha256);
+                }
+                return intended;
+            }
+            catch (ReceiptException)
+            {
+                return RecoverAppendFailure(
+                    receiptAuthority,
+                    ProductionProofWorkflowAction.CreateSignedAssets,
+                    before,
+                    intended);
+            }
+        }
+    }
+
+    private static ProductionProofExecutionOutcome ExecuteReconcileStartedSignedAssets(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.ReconcileStartedSignedAssets)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        ProductionProofExecutionOutcome intended =
+            ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        try
+        {
+            string evidenceSha256 = BindingDigests.Utf8(
+                $"WVAC_SIGNED_ASSETS_FRESH_RECONCILE_V1\0{before.RunId}");
+            _ = receiptAuthority.RecordPartialSignedAssetsMutationFailure(
+                evidenceSha256);
+            return intended;
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                ProductionProofWorkflowAction.ReconcileStartedSignedAssets,
                 before,
                 intended);
         }
@@ -2945,7 +3138,28 @@ internal static class ProductionProofWorkflowDispatch
                          after,
                          ProductionProofWorkflowPhase.CertificateStarted,
                          ProductionProofWorkflowPhase.CertificateCompleted,
-                         CreateTestCertificate)),
+                         CreateTestCertificate)) ||
+                    (action == ProductionProofWorkflowAction.CreateSignedAssets &&
+                     (ForwardMutationStarted(
+                          before,
+                          after,
+                          ProductionProofWorkflowPhase.SignedAssetsStarted,
+                          ProductionProofWorkflowPhase.SignedAssetsCompleted,
+                          "create-signed-assets") ||
+                      ForwardMutationStarted(
+                          before,
+                          after,
+                          ProductionProofWorkflowPhase.SignedAssetsStarted,
+                          ProductionProofWorkflowPhase.SignedAssetsCompleted,
+                          "create-signed-assets",
+                          "staging") ||
+                      ForwardMutationStarted(
+                          before,
+                          after,
+                          ProductionProofWorkflowPhase.SignedAssetsStarted,
+                          ProductionProofWorkflowPhase.SignedAssetsCompleted,
+                          "create-signed-assets",
+                          "present"))),
                 ProductionProofAdvanceStop.FirstFailure =>
                     FailurePostcondition(action, before, after),
                 _ => false,
@@ -4474,6 +4688,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactWindowsCertificateCreationPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
         receiptExecutor.UsesExactWindowsCertificateCreationPort();
+
+    internal bool UsesExactWindowsSignedAssetsCreationPort() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactWindowsSignedAssetsCreationPort();
 
     internal bool UsesExactWindowsSecurityRestorationPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&

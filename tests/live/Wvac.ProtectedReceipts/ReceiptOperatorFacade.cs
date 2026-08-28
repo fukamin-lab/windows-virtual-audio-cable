@@ -954,6 +954,18 @@ internal sealed class ReceiptOperatorFacade
     internal PartialSignedPackageRealizationV2 InspectPartialSignedPackageRealization() =>
         _store.InspectPartialSignedPackageRealization();
 
+    internal RecoverySnapshot RecordSignedAssetsMutationStarted(string evidenceSha256)
+    {
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = "create-signed-assets",
+            ["inverseId"] = "remove-signed-assets",
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = true,
+        });
+        return Append("mutation-started", payload);
+    }
+
     internal RecoverySnapshot RecordPartialSignedAssetsMutationFailure(string evidenceSha256)
     {
         PartialSignedPackageRealizationV2 realization =

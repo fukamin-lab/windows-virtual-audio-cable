@@ -22,6 +22,8 @@ internal static class SelfTests
                 productionProcessSafetyReader);
             ProductionReceiptStoreStepExecutorTests();
             ProductionCertificateCreationDriverIntegrationTests();
+            ProductionSignedAssetsCreationDriverIntegrationTests();
+            WindowsSignedAssetsCreationPortPureTests();
             ProductionReceiptIndexDriverIntegrationTests();
             ProductionJournalAbortDriverIntegrationTests();
             ProductionRootDeviceRollbackDriverIntegrationTests();
@@ -400,6 +402,286 @@ internal static class SelfTests
             Require(scope.Facade.Verify().Phase ==
                 nameof(ProductionProofWorkflowPhase.SignedAssetsStarted));
             Require(port.CreateCallCount == 1 && port.ReadCallCount == 0);
+        }
+    }
+
+    private static void ProductionSignedAssetsCreationDriverIntegrationTests()
+    {
+        byte[] inf = Encoding.UTF8.GetBytes("signed-assets-test-inf");
+        byte[] sys = Encoding.UTF8.GetBytes("signed-assets-test-sys");
+        byte[] cat = Encoding.UTF8.GetBytes("signed-assets-test-cat");
+
+        using (TempReceiptScope scope = new())
+        {
+            FakeSignedAssetsCreationPort signedAssetsPort = new(inf, sys, cat);
+            ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                scope, inf, sys, cat, signedAssetsPort);
+            RecoverySnapshot before = scope.Facade.Verify();
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(result.Succeeded && result.Reason == OperatorReason.Ok);
+            Require(result.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(after.Phase ==
+                nameof(ProductionProofWorkflowPhase.SignedAssetsReceipt));
+            Require(signedAssetsPort.CallCount == 1);
+            Require(after.SignedPackageAssetState == "present");
+        }
+
+        using (TempReceiptScope wrongAction = new())
+        {
+            InitializeReceipt(wrongAction, out _, inf, sys, cat);
+            FakeSignedAssetsCreationPort port = new(inf, sys, cat);
+            ProductionProofExecutionOutcome outcome =
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeCertificateCreationPort(
+                        CompleteCertificateCreationObservation()),
+                    port).ExecuteAsync(
+                        wrongAction.Facade,
+                        ProductionProofWorkflowAction.CreateSignedAssets,
+                        CancellationToken.None).GetAwaiter().GetResult();
+            Require(!outcome.Succeeded &&
+                outcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.CallCount == 0);
+        }
+
+        using (TempReceiptScope startFailure = new())
+        {
+            FakeSignedAssetsCreationPort port = new(inf, sys, cat);
+            ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                startFailure, inf, sys, cat, port);
+            startFailure.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+            WorkflowStepResult outcome = driver.AdvanceAsync(
+                startFailure.Facade,
+                startFailure.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!outcome.Succeeded &&
+                outcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.CallCount == 0);
+            Require(startFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.SignedAssetsStarted));
+        }
+
+        using (TempReceiptScope partial = new())
+        {
+            FakeSignedAssetsCreationPort port = new(
+                inf, sys, cat, SignedAssetsCreationState.Partial);
+            ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                partial, inf, sys, cat, port);
+            WorkflowStepResult outcome = driver.AdvanceAsync(
+                partial.Facade,
+                partial.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = partial.Facade.Verify();
+            Require(!outcome.Succeeded &&
+                outcome.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(port.CallCount == 1);
+            Require(after.Phase == nameof(ProductionProofWorkflowPhase.Rollback));
+            Require(after.Mutations.Single(static mutation =>
+                mutation.ForwardId == "create-signed-assets").SelectorPresent);
+        }
+
+        using (TempReceiptScope uncertain = new())
+        {
+            FakeSignedAssetsCreationPort first = new(
+                inf, sys, cat, SignedAssetsCreationState.Unknown);
+            ProductionProofWorkflowDriver firstDriver = PrepareSignedAssetsScope(
+                uncertain, inf, sys, cat, first);
+            WorkflowStepResult firstOutcome = firstDriver.AdvanceAsync(
+                uncertain.Facade,
+                uncertain.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!firstOutcome.Succeeded &&
+                firstOutcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(ProductionProofWorkflowDispatch.Select(uncertain.Facade.Verify()).Action ==
+                ProductionProofWorkflowAction.ReconcileStartedSignedAssets);
+
+            FakeSignedAssetsCreationPort fresh = new(inf, sys, cat);
+            ProductionProofWorkflowDriver freshDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeCertificateCreationPort(
+                        CompleteCertificateCreationObservation()),
+                    fresh));
+            WorkflowStepResult reconciled = freshDriver.AdvanceAsync(
+                uncertain.Facade,
+                uncertain.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!reconciled.Succeeded &&
+                reconciled.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(fresh.CallCount == 0);
+            Require(uncertain.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.Rollback));
+        }
+
+        using (TempReceiptScope committedBeforeThrow = new())
+        {
+            FakeSignedAssetsCreationPort port = new(inf, sys, cat);
+            ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                committedBeforeThrow, inf, sys, cat, port);
+            committedBeforeThrow.Store.PackageCrashPoint =
+                AtomicPackageCrashPoint.AfterDurableSelectorAppend;
+            WorkflowStepResult outcome = driver.AdvanceAsync(
+                committedBeforeThrow.Facade,
+                committedBeforeThrow.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(outcome.Succeeded &&
+                outcome.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(committedBeforeThrow.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.SignedAssetsReceipt));
+            Require(port.CallCount == 1);
+        }
+    }
+
+    private static ProductionProofWorkflowDriver PrepareSignedAssetsScope(
+        TempReceiptScope scope,
+        byte[] inf,
+        byte[] sys,
+        byte[] cat,
+        ISignedAssetsCreationPort signedAssetsPort)
+    {
+        InitializeReceipt(scope, out _, inf, sys, cat);
+        ProductionProofWorkflowDriver driver = new(
+            new ProductionReceiptStoreStepExecutor(
+                new FakeCertificateCreationPort(
+                    CompleteCertificateCreationObservation()),
+                signedAssetsPort));
+        WorkflowStepResult certificateResult = driver.AdvanceAsync(
+            scope.Facade,
+            scope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(certificateResult.Succeeded);
+        RecoverySnapshot current = scope.Facade.Verify();
+        Require(current.Phase ==
+            nameof(ProductionProofWorkflowPhase.SignedAssetsStarted));
+        Require(ProductionProofWorkflowDispatch.Select(current).Action ==
+            ProductionProofWorkflowAction.CreateSignedAssets);
+        return driver;
+    }
+
+    private static void WindowsSignedAssetsCreationPortPureTests()
+    {
+        byte[] inf = Encoding.UTF8.GetBytes("windows-port-source-inf");
+        byte[] sys = Encoding.UTF8.GetBytes("windows-port-source-sys");
+        byte[] cat = Encoding.UTF8.GetBytes("windows-port-source-cat");
+        string top = Path.Combine(
+            Path.GetTempPath(),
+            $"Wvac.SignedAssetsPort.SelfTest.{Guid.NewGuid():N}");
+        string packageRoot = Path.Combine(top, "Package");
+        Directory.CreateDirectory(packageRoot);
+        File.WriteAllBytes(Path.Combine(packageRoot, "VirtualAudioCable.inf"), inf);
+        File.WriteAllBytes(Path.Combine(packageRoot, "wvac.sys"), sys);
+        File.WriteAllBytes(Path.Combine(packageRoot, "wvac.cat"), cat);
+        try
+        {
+            using (TempReceiptScope scope = new())
+            {
+                FakeSignedAssetsProcessSessionFactory factory = new();
+                WindowsSignedAssetsCreationPort port = new(
+                    factory,
+                    new WindowsFixedFileIdentityReader(),
+                    packageRoot);
+                ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                    scope, inf, sys, cat, port);
+                WorkflowStepResult result = driver.AdvanceAsync(
+                    scope.Facade,
+                    scope.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+                Require(result.Succeeded && result.Stop ==
+                    ProductionProofAdvanceStop.StepBoundary);
+                Require(factory.OpenCount == 1);
+                Require(factory.Operations.SequenceEqual(
+                [
+                    FixedProcessOperation.SignRunCopySys,
+                    FixedProcessOperation.RegenerateRunCopyCatalog,
+                    FixedProcessOperation.SignRunCopyCatalog,
+                    FixedProcessOperation.VerifyRunCopySysSignature,
+                    FixedProcessOperation.VerifyRunCopyCatalogSignature,
+                    FixedProcessOperation.VerifyRunCopySysCatalogMembership,
+                    FixedProcessOperation.VerifyRunCopyInfCatalogMembership,
+                ]));
+                Require(factory.Disposed);
+                Require(scope.Facade.Verify().SignedPackageAssetState == "present");
+            }
+
+            using (TempReceiptScope failed = new())
+            {
+                FakeSignedAssetsProcessSessionFactory factory = new(
+                    failAt: FixedProcessOperation.SignRunCopyCatalog);
+                WindowsSignedAssetsCreationPort port = new(
+                    factory,
+                    new WindowsFixedFileIdentityReader(),
+                    packageRoot);
+                ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                    failed, inf, sys, cat, port);
+                WorkflowStepResult result = driver.AdvanceAsync(
+                    failed.Facade,
+                    failed.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+                Require(!result.Succeeded && result.Stop ==
+                    ProductionProofAdvanceStop.FirstFailure);
+                Require(factory.OpenCount == 1);
+                Require(factory.Operations.SequenceEqual(
+                [
+                    FixedProcessOperation.SignRunCopySys,
+                    FixedProcessOperation.RegenerateRunCopyCatalog,
+                    FixedProcessOperation.SignRunCopyCatalog,
+                ]));
+                Require(failed.Facade.Verify().Phase ==
+                    nameof(ProductionProofWorkflowPhase.Rollback));
+            }
+
+            using (TempReceiptScope unknown = new())
+            {
+                FakeSignedAssetsProcessSessionFactory factory = new(
+                    uncertainAt: FixedProcessOperation.SignRunCopySys);
+                WindowsSignedAssetsCreationPort port = new(
+                    factory,
+                    new WindowsFixedFileIdentityReader(),
+                    packageRoot);
+                ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                    unknown, inf, sys, cat, port);
+                bool workspaceHeldAtSessionDispose = false;
+                factory.OnDispose = () =>
+                {
+                    try
+                    {
+                        _ = unknown.Facade.Verify();
+                    }
+                    catch (ReceiptException exception) when (
+                        exception.Reason == Wvac.ProtectedReceipts.Reason.ConcurrentAccess)
+                    {
+                        workspaceHeldAtSessionDispose = true;
+                    }
+                };
+                WorkflowStepResult result = driver.AdvanceAsync(
+                    unknown.Facade,
+                    unknown.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+                Require(!result.Succeeded && result.Stop ==
+                    ProductionProofAdvanceStop.AppendFailureNoRetry);
+                Require(factory.Operations.SequenceEqual(
+                    [FixedProcessOperation.SignRunCopySys]));
+                Require(workspaceHeldAtSessionDispose);
+                Require(factory.Disposed);
+                Require(ProductionProofWorkflowDispatch.Select(unknown.Facade.Verify()).Action ==
+                    ProductionProofWorkflowAction.ReconcileStartedSignedAssets);
+            }
+        }
+        finally
+        {
+            string full = Path.GetFullPath(top);
+            string tempPrefix = Path.GetFullPath(Path.GetTempPath())
+                .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!full.StartsWith(tempPrefix, StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetFileName(full).StartsWith(
+                    "Wvac.SignedAssetsPort.SelfTest.",
+                    StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException();
+            }
+            Directory.Delete(full, recursive: true);
         }
     }
 
@@ -2364,6 +2646,8 @@ internal static class SelfTests
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsCertificateCreationPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactWindowsSignedAssetsCreationPort());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsCertificateRollbackPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsSecurityRestorationPort());
@@ -3703,6 +3987,23 @@ internal static class SelfTests
             deletePackage.Timeout);
         Require(!FixedProcessCatalog.Validate(forbiddenDeletePackage));
 
+        string signedPackageDirectory = Path.GetFullPath(Path.Combine(
+            Path.GetTempPath(), "wvac-fixed-process-shape", "assets", "package"));
+        string thumbprint = new('A', 40);
+        FixedProcessRequest forgedSignedRequest = new(
+            FixedProcessOperation.SignRunCopySys,
+            FixedExecutable.SignTool,
+            [
+                "sign", "/q", "/fd", "SHA256", "/sm", "/s", "My", "/sha1",
+                thumbprint, Path.Combine(signedPackageDirectory, "wvac.sys"),
+            ],
+            [],
+            maximumStdinBytes: 0,
+            maximumStdoutBytes: 64 * 1024,
+            maximumStderrBytes: 64 * 1024,
+            timeout: TimeSpan.FromMinutes(2));
+        Require(!FixedProcessCatalog.Validate(forgedSignedRequest));
+
         FixedProcessRequest tampered = new(
             FixedProcessOperation.CollectReadiness,
             FixedExecutable.WindowsPowerShell,
@@ -3867,7 +4168,14 @@ internal static class SelfTests
             foreach (FixedProcessOperation operation in Enum.GetValues<FixedProcessOperation>())
             {
                 if (operation is FixedProcessOperation.CollectPins or
-                    FixedProcessOperation.DeleteDriverPackage)
+                    FixedProcessOperation.DeleteDriverPackage or
+                    FixedProcessOperation.SignRunCopySys or
+                    FixedProcessOperation.RegenerateRunCopyCatalog or
+                    FixedProcessOperation.SignRunCopyCatalog or
+                    FixedProcessOperation.VerifyRunCopySysSignature or
+                    FixedProcessOperation.VerifyRunCopyCatalogSignature or
+                    FixedProcessOperation.VerifyRunCopySysCatalogMembership or
+                    FixedProcessOperation.VerifyRunCopyInfCatalogMembership)
                 {
                     continue;
                 }
@@ -6633,9 +6941,18 @@ internal static class SelfTests
         Require(document.RootElement.GetProperty("reason").GetString() == "internal_failure");
     }
 
-    private static void InitializeReceipt(TempReceiptScope scope, out string approvedPin)
+    private static void InitializeReceipt(
+        TempReceiptScope scope,
+        out string approvedPin,
+        byte[]? inf = null,
+        byte[]? sys = null,
+        byte[]? cat = null)
     {
-        JsonElement validationRequest = ValidPreflightValidationRequest(out approvedPin);
+        JsonElement validationRequest = ValidPreflightValidationRequest(
+            out approvedPin,
+            inf,
+            sys,
+            cat);
         byte[] key = RandomNumberGenerator.GetBytes(32);
         FakeRawPreflightCollector collector = new(validationRequest, key);
         ProofOperatorService service = new(
@@ -6651,9 +6968,24 @@ internal static class SelfTests
         Require(collector.KeyReference.All(static value => value == 0));
     }
 
-    private static JsonElement ValidPreflightValidationRequest(out string approvedPin)
+    private static JsonElement ValidPreflightValidationRequest(
+        out string approvedPin,
+        byte[]? inf = null,
+        byte[]? sys = null,
+        byte[]? cat = null)
     {
-        ManifestInput fixture = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
+        IReadOnlyDictionary<string, string>? package = inf is null && sys is null && cat is null
+            ? null
+            : inf is not null && sys is not null && cat is not null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["inf"] = StrictJson.Sha256Hex(inf),
+                    ["sys"] = StrictJson.Sha256Hex(sys),
+                    ["cat"] = StrictJson.Sha256Hex(cat),
+                }
+                : throw new InvalidOperationException();
+        ManifestInput fixture = Wvac.ProtectedReceipts.SelfTests.TestManifestInput(
+            packageSha256: package);
         approvedPin = fixture.ApprovedPinSetSha256;
         return StrictJson.ToElement(new Dictionary<string, object?>
         {
@@ -8187,6 +8519,155 @@ internal static class SelfTests
             Require(Guid.TryParseExact(manifest.RunId, "D", out _));
             ReadCallCount++;
             return readObservation ?? createObservation;
+        }
+    }
+
+    private sealed class FakeSignedAssetsCreationPort(
+        byte[] inf,
+        byte[] sys,
+        byte[] cat,
+        SignedAssetsCreationState state = SignedAssetsCreationState.Complete,
+        Action? onCall = null) : ISignedAssetsCreationPort
+    {
+        internal int CallCount { get; private set; }
+
+        public ValueTask<SignedAssetsCreationObservation> CreateOnceAndVerifyAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            StoredManifest manifest,
+            ExactRollbackSelector certificateSelector,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(certificateSelector.ToString() == nameof(ExactRollbackSelector));
+            Require(Guid.TryParseExact(manifest.RunId, "D", out _));
+            CallCount++;
+            onCall?.Invoke();
+            if (state != SignedAssetsCreationState.Complete)
+            {
+                return ValueTask.FromResult(new SignedAssetsCreationObservation(
+                    state,
+                    Digest('8'),
+                    workspace: null));
+            }
+
+            ProtectedPackageWorkspaceLease workspace =
+                receiptAuthority.CreateProtectedPackageWorkspace(inf, sys, cat);
+            File.WriteAllBytes(
+                workspace.SysPath,
+                [.. sys, (byte)0x53]);
+            File.WriteAllBytes(
+                workspace.CatPath,
+                [.. cat, (byte)0x43]);
+            return ValueTask.FromResult(new SignedAssetsCreationObservation(
+                SignedAssetsCreationState.Complete,
+                Digest('8'),
+                workspace));
+        }
+    }
+
+    private sealed class FakeSignedAssetsProcessSessionFactory(
+        FixedProcessOperation? failAt = null,
+        FixedProcessOperation? uncertainAt = null) :
+        IDriverPackageRollbackProcessSessionFactory
+    {
+        internal int OpenCount { get; private set; }
+
+        internal List<FixedProcessOperation> Operations { get; } = [];
+
+        internal bool Disposed { get; private set; }
+
+        internal Action? OnDispose { get; set; }
+
+        public ValueTask<IDriverPackageRollbackProcessSession?> OpenAsync(
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            OpenCount++;
+            return ValueTask.FromResult<IDriverPackageRollbackProcessSession?>(
+                new FakeSignedAssetsProcessSession(this, failAt, uncertainAt));
+        }
+
+        private sealed class FakeSignedAssetsProcessSession(
+            FakeSignedAssetsProcessSessionFactory owner,
+            FixedProcessOperation? failAt,
+            FixedProcessOperation? uncertainAt) :
+            IDriverPackageRollbackProcessSession
+        {
+            public ValueTask<ProcessExecutionResult> RunAsync(
+                FixedProcessRequest request,
+                CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Require(FixedProcessCatalog.Validate(request));
+                owner.Operations.Add(request.Operation);
+                string empty = StrictJson.Sha256Hex([]);
+                if (request.Operation == failAt)
+                {
+                    return ValueTask.FromResult(new ProcessExecutionResult(
+                        ProcessExecutionStatus.Completed,
+                        1,
+                        [],
+                        0,
+                        empty,
+                        0,
+                        empty,
+                        processMayBeAlive: false,
+                        exitDrainUncertain: false,
+                        processMayHaveRun: true));
+                }
+                if (request.Operation == uncertainAt)
+                {
+                    return ValueTask.FromResult(new ProcessExecutionResult(
+                        ProcessExecutionStatus.ExitDrainUncertain,
+                        null,
+                        [],
+                        0,
+                        empty,
+                        0,
+                        empty,
+                        processMayBeAlive: true,
+                        exitDrainUncertain: true,
+                        processMayHaveRun: true));
+                }
+
+                if (request.Operation == FixedProcessOperation.SignRunCopySys)
+                {
+                    string path = request.Arguments[^1];
+                    File.WriteAllBytes(path, [.. File.ReadAllBytes(path), (byte)0x53]);
+                }
+                else if (request.Operation ==
+                         FixedProcessOperation.RegenerateRunCopyCatalog)
+                {
+                    string directory = request.Arguments[0]["/driver:".Length..];
+                    File.WriteAllBytes(
+                        Path.Combine(directory, "wvac.cat"),
+                        Encoding.UTF8.GetBytes("regenerated-catalog"));
+                }
+                else if (request.Operation == FixedProcessOperation.SignRunCopyCatalog)
+                {
+                    string path = request.Arguments[^1];
+                    File.WriteAllBytes(path, [.. File.ReadAllBytes(path), (byte)0x43]);
+                }
+                return ValueTask.FromResult(new ProcessExecutionResult(
+                    ProcessExecutionStatus.Completed,
+                    0,
+                    [],
+                    0,
+                    empty,
+                    0,
+                    empty,
+                    processMayBeAlive: false,
+                    exitDrainUncertain: false,
+                    processMayHaveRun: true));
+            }
+
+            public void Dispose()
+            {
+                owner.OnDispose?.Invoke();
+                owner.Disposed = true;
+            }
         }
     }
 

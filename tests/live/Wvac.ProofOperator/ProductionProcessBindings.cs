@@ -2247,6 +2247,13 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.CollectReadiness,
         FixedProcessOperation.CollectPrivateSecurityReadback,
         FixedProcessOperation.DeleteDriverPackage,
+        FixedProcessOperation.SignRunCopySys,
+        FixedProcessOperation.RegenerateRunCopyCatalog,
+        FixedProcessOperation.SignRunCopyCatalog,
+        FixedProcessOperation.VerifyRunCopySysSignature,
+        FixedProcessOperation.VerifyRunCopyCatalogSignature,
+        FixedProcessOperation.VerifyRunCopySysCatalogMembership,
+        FixedProcessOperation.VerifyRunCopyInfCatalogMembership,
         FixedProcessOperation.RestoreTestSigningAbsent,
         FixedProcessOperation.RestoreTestSigningExplicitOff,
         FixedProcessOperation.ResumeBitLockerSystemVolume,
@@ -2414,6 +2421,12 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             FixedExecutable.LiveAudio => Combine(_liveOutput, "Wvac.LiveAudio.exe"),
             FixedExecutable.PnpUtil => _pnputil,
             FixedExecutable.BcdEdit => _bcdedit,
+            FixedExecutable.Inf2Cat => Combine(
+                _wvacRoot, "packages", "Microsoft.Windows.WDK.x64.10.0.26100.6584",
+                "c", "bin", "10.0.26100.0", "x86", "Inf2Cat.exe"),
+            FixedExecutable.SignTool => Combine(
+                _wvacRoot, "packages", "Microsoft.Windows.SDK.CPP.10.0.26100.6584",
+                "c", "bin", "10.0.26100.0", "x64", "signtool.exe"),
             _ => throw new OperatorException(OperatorReason.ProcessRejected),
         };
         string workingDirectory = operation == FixedProcessOperation.ChappyObserverPreflight
@@ -2614,6 +2627,29 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             .. readinessClosure, .. outputMemberships, .. loaderSearchClosure]));
         result.Add(FixedProcessOperation.DeleteDriverPackage, Unique([
             .. pnputilClosure, .. outputMemberships]));
+        IReadOnlyList<FixedBindingPath> inf2catClosure = Unique([
+            PathFile("signing/inf2cat", inf2cat),
+            .. LoaderRootClosure("signing/inf2cat", Path.GetDirectoryName(inf2cat)!,
+                [inf2cat], true),
+            .. outputMemberships]);
+        IReadOnlyList<FixedBindingPath> signtoolClosure = Unique([
+            PathFile("signing/signtool", signtool),
+            .. LoaderRootClosure("signing/signtool", Path.GetDirectoryName(signtool)!,
+                [signtool], true),
+            .. outputMemberships]);
+        result.Add(FixedProcessOperation.RegenerateRunCopyCatalog, inf2catClosure);
+        foreach (FixedProcessOperation operation in new[]
+        {
+            FixedProcessOperation.SignRunCopySys,
+            FixedProcessOperation.SignRunCopyCatalog,
+            FixedProcessOperation.VerifyRunCopySysSignature,
+            FixedProcessOperation.VerifyRunCopyCatalogSignature,
+            FixedProcessOperation.VerifyRunCopySysCatalogMembership,
+            FixedProcessOperation.VerifyRunCopyInfCatalogMembership,
+        })
+        {
+            result.Add(operation, signtoolClosure);
+        }
         result.Add(FixedProcessOperation.RestoreTestSigningAbsent, Unique([
             .. bcdeditClosure, .. outputMemberships]));
         result.Add(FixedProcessOperation.RestoreTestSigningExplicitOff, Unique([
@@ -3040,6 +3076,13 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.CollectPrivateSecurityReadback =>
             FixedExecutable.WindowsPowerShell,
         FixedProcessOperation.DeleteDriverPackage => FixedExecutable.PnpUtil,
+        FixedProcessOperation.RegenerateRunCopyCatalog => FixedExecutable.Inf2Cat,
+        FixedProcessOperation.SignRunCopySys or
+        FixedProcessOperation.SignRunCopyCatalog or
+        FixedProcessOperation.VerifyRunCopySysSignature or
+        FixedProcessOperation.VerifyRunCopyCatalogSignature or
+        FixedProcessOperation.VerifyRunCopySysCatalogMembership or
+        FixedProcessOperation.VerifyRunCopyInfCatalogMembership => FixedExecutable.SignTool,
         FixedProcessOperation.RestoreTestSigningAbsent or
         FixedProcessOperation.RestoreTestSigningExplicitOff => FixedExecutable.BcdEdit,
         FixedProcessOperation.ResumeBitLockerSystemVolume =>

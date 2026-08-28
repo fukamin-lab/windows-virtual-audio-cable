@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -17,6 +18,8 @@ internal enum FixedExecutable
     ProofOperator,
     PnpUtil,
     BcdEdit,
+    Inf2Cat,
+    SignTool,
 }
 
 internal enum FixedProcessOperation
@@ -25,6 +28,13 @@ internal enum FixedProcessOperation
     CollectReadiness,
     CollectPrivateSecurityReadback,
     DeleteDriverPackage,
+    SignRunCopySys,
+    RegenerateRunCopyCatalog,
+    SignRunCopyCatalog,
+    VerifyRunCopySysSignature,
+    VerifyRunCopyCatalogSignature,
+    VerifyRunCopySysCatalogMembership,
+    VerifyRunCopyInfCatalogMembership,
     RestoreTestSigningAbsent,
     RestoreTestSigningExplicitOff,
     ResumeBitLockerSystemVolume,
@@ -99,6 +109,12 @@ internal sealed class FixedProcessRequest
 
 internal static class FixedProcessCatalog
 {
+    private sealed record SignedAssetsRequestRegistration(
+        string PackageDirectory,
+        string? CertificateThumbprint);
+
+    private static readonly ConditionalWeakTable<FixedProcessRequest,
+        SignedAssetsRequestRegistration> SignedAssetsRequests = new();
     internal const string NativeSmokeChildSchema = "WVAC_PROOF_OPERATOR_NATIVE_SMOKE_CHILD_V1";
     private static readonly string[] PowerShellPrefix =
     [
@@ -145,7 +161,8 @@ internal static class FixedProcessCatalog
         ReadOnlySpan<byte> secret = default)
     {
         if (operation is FixedProcessOperation.CollectPins or
-            FixedProcessOperation.DeleteDriverPackage)
+            FixedProcessOperation.DeleteDriverPackage ||
+            IsSignedAssetsOperation(operation))
         {
             throw new OperatorException(OperatorReason.ProcessRejected);
         }
@@ -199,6 +216,48 @@ internal static class FixedProcessCatalog
         return request;
     }
 
+    internal static FixedProcessRequest CreateSignRunCopySys(
+        WindowsSignedAssetsCreationPort.RequestAuthority authority) =>
+        CreateSignedAssetsRequest(
+            FixedProcessOperation.SignRunCopySys,
+            authority);
+
+    internal static FixedProcessRequest CreateRegenerateRunCopyCatalog(
+        WindowsSignedAssetsCreationPort.RequestAuthority authority) =>
+        CreateSignedAssetsRequest(
+            FixedProcessOperation.RegenerateRunCopyCatalog,
+            authority);
+
+    internal static FixedProcessRequest CreateSignRunCopyCatalog(
+        WindowsSignedAssetsCreationPort.RequestAuthority authority) =>
+        CreateSignedAssetsRequest(
+            FixedProcessOperation.SignRunCopyCatalog,
+            authority);
+
+    internal static FixedProcessRequest CreateVerifyRunCopySysSignature(
+        WindowsSignedAssetsCreationPort.RequestAuthority authority) =>
+        CreateSignedAssetsRequest(
+            FixedProcessOperation.VerifyRunCopySysSignature,
+            authority);
+
+    internal static FixedProcessRequest CreateVerifyRunCopyCatalogSignature(
+        WindowsSignedAssetsCreationPort.RequestAuthority authority) =>
+        CreateSignedAssetsRequest(
+            FixedProcessOperation.VerifyRunCopyCatalogSignature,
+            authority);
+
+    internal static FixedProcessRequest CreateVerifyRunCopySysCatalogMembership(
+        WindowsSignedAssetsCreationPort.RequestAuthority authority) =>
+        CreateSignedAssetsRequest(
+            FixedProcessOperation.VerifyRunCopySysCatalogMembership,
+            authority);
+
+    internal static FixedProcessRequest CreateVerifyRunCopyInfCatalogMembership(
+        WindowsSignedAssetsCreationPort.RequestAuthority authority) =>
+        CreateSignedAssetsRequest(
+            FixedProcessOperation.VerifyRunCopyInfCatalogMembership,
+            authority);
+
     internal static FixedProcessRequest CreateRestoreTestSigning(bool baselineElementPresent)
     {
         FixedProcessOperation operation = baselineElementPresent
@@ -221,10 +280,20 @@ internal static class FixedProcessCatalog
         {
             expected = request.Operation == FixedProcessOperation.DeleteDriverPackage
                 ? ExpectedDeleteDriverPackage(RequireDeleteDriverPackageSelector(request))
-                : Expected(
-                    request.Operation,
-                    request.RequiresAuditedSecretChannel ? new byte[32] : [],
-                    request.ExpectedPinSetSha256);
+                : IsSignedAssetsOperation(request.Operation)
+                    ? SignedAssetsRequests.TryGetValue(
+                        request,
+                        out SignedAssetsRequestRegistration? registration)
+                            ? ExpectedSignedAssetsRequest(
+                                request.Operation,
+                                registration.PackageDirectory,
+                                registration.CertificateThumbprint)
+                            : throw new OperatorException(
+                                OperatorReason.ProcessRejected)
+                    : Expected(
+                        request.Operation,
+                        request.RequiresAuditedSecretChannel ? new byte[32] : [],
+                        request.ExpectedPinSetSha256);
         }
         catch (OperatorException)
         {
@@ -255,6 +324,120 @@ internal static class FixedProcessCatalog
             CryptographicOperations.ZeroMemory(expected.Secret);
         }
     }
+
+    private static FixedProcessRequest CreateSignedAssetsRequest(
+        FixedProcessOperation operation,
+        WindowsSignedAssetsCreationPort.RequestAuthority authority)
+    {
+        ArgumentNullException.ThrowIfNull(authority);
+        string packageDirectory = authority.RequirePackageDirectory();
+        string? certificateThumbprint = operation is
+            FixedProcessOperation.SignRunCopySys or
+            FixedProcessOperation.SignRunCopyCatalog
+                ? authority.CertificateThumbprint
+                : null;
+        FixedProcessRequest request = ExpectedSignedAssetsRequest(
+            operation,
+            RequireExactSignedAssetsPackageDirectory(packageDirectory),
+            certificateThumbprint);
+        SignedAssetsRequests.Add(
+            request,
+            new SignedAssetsRequestRegistration(
+                packageDirectory,
+                certificateThumbprint));
+        if (!Validate(request))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return request;
+    }
+
+    private static FixedProcessRequest ExpectedSignedAssetsRequest(
+        FixedProcessOperation operation,
+        string packageDirectory,
+        string? certificateThumbprint)
+    {
+        string exactDirectory = RequireExactSignedAssetsPackageDirectory(packageDirectory);
+        string inf = Path.Combine(exactDirectory, "VirtualAudioCable.inf");
+        string sys = Path.Combine(exactDirectory, "wvac.sys");
+        string cat = Path.Combine(exactDirectory, "wvac.cat");
+        string[] arguments = operation switch
+        {
+            FixedProcessOperation.SignRunCopySys =>
+            [
+                "sign", "/q", "/fd", "SHA256", "/sm", "/s", "My", "/sha1",
+                RequireCertificateThumbprint(certificateThumbprint), sys,
+            ],
+            FixedProcessOperation.RegenerateRunCopyCatalog =>
+                [$"/driver:{exactDirectory}", "/os:10_25H2_X64", "/uselocaltime"],
+            FixedProcessOperation.SignRunCopyCatalog =>
+            [
+                "sign", "/q", "/fd", "SHA256", "/sm", "/s", "My", "/sha1",
+                RequireCertificateThumbprint(certificateThumbprint), cat,
+            ],
+            FixedProcessOperation.VerifyRunCopySysSignature =>
+                ["verify", "/q", "/pa", sys],
+            FixedProcessOperation.VerifyRunCopyCatalogSignature =>
+                ["verify", "/q", "/pa", cat],
+            FixedProcessOperation.VerifyRunCopySysCatalogMembership =>
+                ["verify", "/q", "/pa", "/c", cat, sys],
+            FixedProcessOperation.VerifyRunCopyInfCatalogMembership =>
+                ["verify", "/q", "/pa", "/c", cat, inf],
+            _ => throw new OperatorException(OperatorReason.ProcessRejected),
+        };
+        return new FixedProcessRequest(
+            operation,
+            operation == FixedProcessOperation.RegenerateRunCopyCatalog
+                ? FixedExecutable.Inf2Cat
+                : FixedExecutable.SignTool,
+            arguments,
+            [],
+            maximumStdinBytes: 0,
+            maximumStdoutBytes: 64 * 1024,
+            maximumStderrBytes: 64 * 1024,
+            timeout: operation == FixedProcessOperation.RegenerateRunCopyCatalog
+                ? TimeSpan.FromMinutes(5)
+                : TimeSpan.FromMinutes(2));
+    }
+
+    private static string RequireExactSignedAssetsPackageDirectory(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.IndexOf('\0') >= 0 ||
+            !Path.IsPathFullyQualified(value))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        string exact = Path.GetFullPath(value).TrimEnd(Path.DirectorySeparatorChar);
+        DirectoryInfo package = new(exact);
+        if (!string.Equals(exact, value.TrimEnd(Path.DirectorySeparatorChar),
+                StringComparison.Ordinal) ||
+            !string.Equals(package.Name, "package", StringComparison.Ordinal) ||
+            package.Parent is null ||
+            !string.Equals(package.Parent.Name, "assets", StringComparison.Ordinal))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return exact;
+    }
+
+    private static string RequireCertificateThumbprint(string? value)
+    {
+        if (value is null ||
+            !Wvac.ProtectedReceipts.ContractPatterns.IsCertificateThumbprint(value))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return value;
+    }
+
+    private static bool IsSignedAssetsOperation(FixedProcessOperation operation) =>
+        operation is FixedProcessOperation.SignRunCopySys or
+            FixedProcessOperation.RegenerateRunCopyCatalog or
+            FixedProcessOperation.SignRunCopyCatalog or
+            FixedProcessOperation.VerifyRunCopySysSignature or
+            FixedProcessOperation.VerifyRunCopyCatalogSignature or
+            FixedProcessOperation.VerifyRunCopySysCatalogMembership or
+            FixedProcessOperation.VerifyRunCopyInfCatalogMembership;
 
     private static FixedProcessRequest Expected(
         FixedProcessOperation operation,
@@ -468,6 +651,13 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.WvacNativeTests =>
                 ["ComSpec", "OS", "SystemDrive", "SystemRoot", "TEMP", "TMP", "WINDIR"],
             FixedProcessOperation.DeleteDriverPackage or
+            FixedProcessOperation.SignRunCopySys or
+            FixedProcessOperation.RegenerateRunCopyCatalog or
+            FixedProcessOperation.SignRunCopyCatalog or
+            FixedProcessOperation.VerifyRunCopySysSignature or
+            FixedProcessOperation.VerifyRunCopyCatalogSignature or
+            FixedProcessOperation.VerifyRunCopySysCatalogMembership or
+            FixedProcessOperation.VerifyRunCopyInfCatalogMembership or
             FixedProcessOperation.RestoreTestSigningAbsent or
             FixedProcessOperation.RestoreTestSigningExplicitOff or
             FixedProcessOperation.ResumeBitLockerSystemVolume => ["SystemRoot", "WINDIR"],
