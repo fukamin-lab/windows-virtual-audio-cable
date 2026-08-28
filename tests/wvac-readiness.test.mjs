@@ -185,6 +185,12 @@ test("readiness uses exact bounded security and residue readbacks", () => {
   assert.match(source, /\$targetDriverStoreFolderCount -eq 0/);
   assert.match(source, /\$targetLegacyDriverBinaryPresent -eq \$false/);
   assert.match(source, /\$pendingReboot -eq \$false/);
+  assert.match(source, /root\\cimv2\\Security\\MicrosoftVolumeEncryption/);
+  assert.match(source, /Win32_EncryptableVolume/);
+  assert.match(source, /WVAC_BITLOCKER_VOLUME_IDENTITY_V1/);
+  assert.match(source, /bitLockerVolumeIdentityReadSucceeded/);
+  assert.match(source, /bitLockerVolumeIdentitySha256/);
+  assert.doesNotMatch(source, /DeviceID\s*=\s*\$deviceId/);
 });
 
 test(

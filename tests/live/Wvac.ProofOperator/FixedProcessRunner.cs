@@ -27,6 +27,7 @@ internal enum FixedProcessOperation
     DeleteDriverPackage,
     RestoreTestSigningAbsent,
     RestoreTestSigningExplicitOff,
+    ResumeBitLockerSystemVolume,
     ProtectedReceiptsRootAbsent,
     ProtectedReceiptsSelftest,
     LiveAudioSnapshotDigest,
@@ -108,6 +109,19 @@ internal static class FixedProcessCatalog
         "Bypass",
         "-File",
     ];
+    private static readonly string[] PowerShellCommandPrefix =
+    [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+    ];
+    private const string ResumeBitLockerSystemVolumeCommand =
+        "$module=Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\Modules\\BitLocker\\BitLocker.psd1'; " +
+        "Import-Module -Name $module -Force -ErrorAction Stop; " +
+        "Resume-BitLocker -MountPoint 'C:' -Confirm:$false -ErrorAction Stop | Out-Null";
     private static readonly byte[] NativeSmokeChallenge =
         Encoding.UTF8.GetBytes("{\"schema\":\"WVAC_PROOF_OPERATOR_NATIVE_SMOKE_STDIN_V1\"}\n");
     private static readonly string[] WvacCoreTestArguments =
@@ -309,6 +323,16 @@ internal static class FixedProcessCatalog
                 maximumStderrBytes: 16 * 1024,
                 timeout: TimeSpan.FromMinutes(2),
                 secret: secret),
+            FixedProcessOperation.ResumeBitLockerSystemVolume => new FixedProcessRequest(
+                operation,
+                FixedExecutable.WindowsPowerShell,
+                [.. PowerShellCommandPrefix, ResumeBitLockerSystemVolumeCommand],
+                [],
+                maximumStdinBytes: 0,
+                maximumStdoutBytes: 16 * 1024,
+                maximumStderrBytes: 16 * 1024,
+                timeout: TimeSpan.FromMinutes(2),
+                secret: secret),
             FixedProcessOperation.ProtectedReceiptsRootAbsent => new FixedProcessRequest(
                 operation,
                 FixedExecutable.ProtectedReceipts,
@@ -445,7 +469,8 @@ internal static class FixedProcessCatalog
                 ["ComSpec", "OS", "SystemDrive", "SystemRoot", "TEMP", "TMP", "WINDIR"],
             FixedProcessOperation.DeleteDriverPackage or
             FixedProcessOperation.RestoreTestSigningAbsent or
-            FixedProcessOperation.RestoreTestSigningExplicitOff => ["SystemRoot", "WINDIR"],
+            FixedProcessOperation.RestoreTestSigningExplicitOff or
+            FixedProcessOperation.ResumeBitLockerSystemVolume => ["SystemRoot", "WINDIR"],
             FixedProcessOperation.WvacCoreTests or
             FixedProcessOperation.ChappyObserverPreflight or
             FixedProcessOperation.ChappyTests =>

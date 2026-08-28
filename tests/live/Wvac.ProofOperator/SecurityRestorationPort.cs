@@ -19,6 +19,22 @@ internal sealed record TestSigningRestorationObservation(
     public override string ToString() => nameof(TestSigningRestorationObservation);
 }
 
+internal enum BitLockerRestorationInvocation
+{
+    NotNeeded,
+    Succeeded,
+    Failed,
+    OutcomeUnknown,
+}
+
+internal sealed record BitLockerRestorationObservation(
+    BitLockerRestorationInvocation Invocation,
+    int? ActionExitCode,
+    string ProcessEvidenceSha256)
+{
+    public override string ToString() => nameof(BitLockerRestorationObservation);
+}
+
 internal sealed record SecurityRestorationReadback(
     bool Valid,
     JsonElement? Payload)
@@ -32,6 +48,11 @@ internal interface ISecurityRestorationPort
 {
     ValueTask<TestSigningRestorationObservation> RestoreTestSigningOnceAsync(
         ExactTestSigningRollbackBinding binding,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken);
+
+    ValueTask<BitLockerRestorationObservation> RestoreBitLockerOnceAsync(
+        ExactBitLockerRollbackBinding binding,
         string expectedPinSetSha256,
         CancellationToken cancellationToken);
 
@@ -51,6 +72,12 @@ internal sealed class UnavailableSecurityRestorationPort : ISecurityRestorationP
 
     public ValueTask<TestSigningRestorationObservation> RestoreTestSigningOnceAsync(
         ExactTestSigningRollbackBinding binding,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken) =>
+        throw new OperatorException(OperatorReason.MutationNotImplemented);
+
+    public ValueTask<BitLockerRestorationObservation> RestoreBitLockerOnceAsync(
+        ExactBitLockerRollbackBinding binding,
         string expectedPinSetSha256,
         CancellationToken cancellationToken) =>
         throw new OperatorException(OperatorReason.MutationNotImplemented);
@@ -85,6 +112,9 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
     private const string TestSigningForwardId = "enable-testsigning";
     private const string TestSigningInverseId = "restore-testsigning";
     private const string TestSigningSelectorType = "testsigning";
+    private const string BitLockerForwardId = "suspend-bitlocker";
+    private const string BitLockerInverseId = "resume-bitlocker";
+    private const string BitLockerSelectorType = "bitlocker";
     private const string PrivateReadbackSchema = "WVAC_PRIVATE_SECURITY_READBACK_V1";
     private const string ProcessEvidenceDomain = "WVAC_SECURITY_RESTORATION_PROCESS_V1";
     private static readonly string EmptySha256 = StrictJson.Sha256Hex([]);
@@ -167,12 +197,156 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
         }
     }
 
+    public async ValueTask<BitLockerRestorationObservation> RestoreBitLockerOnceAsync(
+        ExactBitLockerRollbackBinding binding,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        BitLockerSelector parsed;
+        try
+        {
+            parsed = ParseBitLockerSelector(binding);
+        }
+        catch (Exception exception) when (exception is ReceiptException or OperatorException)
+        {
+            return UnknownBitLockerObservation();
+        }
+
+        ISecurityRestorationProcessSession? session;
+        try
+        {
+            session = await _sessionFactory.OpenAsync(
+                expectedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            session = null;
+        }
+        if (session is null)
+        {
+            return UnknownBitLockerObservation();
+        }
+
+        using (session)
+        {
+            JsonElement firstPin;
+            JsonElement secondPin;
+            try
+            {
+                firstPin = ParseSingleJson(session.CloneFirstPinSample());
+                secondPin = ParseSingleJson(session.CloneSecondPinSample());
+            }
+            catch
+            {
+                return UnknownBitLockerObservation();
+            }
+
+            PrivateSecuritySample? first = await ReadSampleAsync(
+                session, cancellationToken).ConfigureAwait(false);
+            PrivateSecuritySample? second = await ReadSampleAsync(
+                session, cancellationToken).ConfigureAwait(false);
+            if (first is null || second is null ||
+                first.BitLockerVolumeIdentitySha256 != parsed.VolumeIdentitySha256 ||
+                second.BitLockerVolumeIdentitySha256 != parsed.VolumeIdentitySha256)
+            {
+                return UnknownBitLockerObservation();
+            }
+
+            string firstProtection;
+            string secondProtection;
+            try
+            {
+                firstProtection = StrictJson.RequireString(
+                    first.Readiness.GetProperty("bitLockerProtection"), 8);
+                secondProtection = StrictJson.RequireString(
+                    second.Readiness.GetProperty("bitLockerProtection"), 8);
+            }
+            catch (Exception exception) when (exception is ReceiptException or
+                InvalidOperationException or KeyNotFoundException)
+            {
+                return UnknownBitLockerObservation();
+            }
+            if (firstProtection != secondProtection ||
+                firstProtection is not ("On" or "Off"))
+            {
+                return UnknownBitLockerObservation();
+            }
+
+            string phase = firstProtection == "On" ? "bitlocker-on" : "secure-boot-on";
+            JsonElement payload = CreateReadbackPayload(
+                phase, expectedPinSetSha256, firstPin, secondPin, first, second);
+            try
+            {
+                SecurityReadbackValidation validation = ManifestV2.ValidateSecurityReadback(
+                    payload,
+                    phase,
+                    binding.SecurityBaseline,
+                    expectedPinSetSha256);
+                if (!validation.Passed)
+                {
+                    return UnknownBitLockerObservation();
+                }
+            }
+            catch (ReceiptException)
+            {
+                return UnknownBitLockerObservation();
+            }
+
+            string preconditionEvidence = EvidenceSha256(
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["phase"] = phase,
+                    ["volumeIdentitySha256"] = parsed.VolumeIdentitySha256,
+                    ["payloadSha256"] = CanonicalSha256(payload),
+                }));
+            if (firstProtection == "On")
+            {
+                return new BitLockerRestorationObservation(
+                    BitLockerRestorationInvocation.NotNeeded,
+                    null,
+                    preconditionEvidence);
+            }
+
+            using ProcessExecutionResult result = await session.RunAsync(
+                FixedProcessCatalog.Create(
+                    FixedProcessOperation.ResumeBitLockerSystemVolume),
+                cancellationToken).ConfigureAwait(false);
+            string evidence = EvidenceSha256(StrictJson.ToElement(
+                new Dictionary<string, object?>
+                {
+                    ["preconditionEvidenceSha256"] = preconditionEvidence,
+                    ["processEvidenceSha256"] = ProcessEvidenceSha256(result),
+                }));
+            bool stable = result.Status == ProcessExecutionStatus.Completed &&
+                result.ExitCode is >= 0 and <= 65_535 &&
+                result.ProcessMayHaveRun &&
+                !result.ProcessMayBeAlive &&
+                !result.ExitDrainUncertain;
+            if (!stable)
+            {
+                return new BitLockerRestorationObservation(
+                    BitLockerRestorationInvocation.OutcomeUnknown,
+                    null,
+                    evidence);
+            }
+            int exitCode = result.ExitCode!.Value;
+            return new BitLockerRestorationObservation(
+                exitCode == 0
+                    ? BitLockerRestorationInvocation.Succeeded
+                    : BitLockerRestorationInvocation.Failed,
+                exitCode,
+                evidence);
+        }
+    }
+
     public async ValueTask<SecurityRestorationReadback> CollectReadbackAsync(
         string phase,
         string expectedPinSetSha256,
         CancellationToken cancellationToken)
     {
-        if (phase is not ("testsigning-restored" or "secure-boot-on") ||
+        if (phase is not ("testsigning-restored" or "secure-boot-on" or "bitlocker-on") ||
             !ContractPatterns.IsSha256(expectedPinSetSha256))
         {
             return SecurityRestorationReadback.Unknown;
@@ -219,15 +393,8 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
                 return SecurityRestorationReadback.Unknown;
             }
 
-            JsonElement payload = ManifestV2.SecurityReadbackPayload(
-                phase,
-                expectedPinSetSha256,
-                firstPin,
-                secondPin,
-                ManifestV2.CreateBootIdentity(first.BootTimeUtc),
-                ManifestV2.CreateBootIdentity(second.BootTimeUtc),
-                first.Readiness,
-                second.Readiness);
+            JsonElement payload = CreateReadbackPayload(
+                phase, expectedPinSetSha256, firstPin, secondPin, first, second);
             return new SecurityRestorationReadback(true, payload);
         }
     }
@@ -254,17 +421,23 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
                 "code",
                 "bootIdentityReadSucceeded",
                 "bootTimeUtc",
+                "bitLockerVolumeIdentityReadSucceeded",
+                "bitLockerVolumeIdentitySha256",
                 "readiness",
                 "mutatesSystem");
             if (StrictJson.RequireString(value["code"], 64) != PrivateReadbackSchema ||
                 !StrictJson.RequireBoolean(value["bootIdentityReadSucceeded"]) ||
+                !StrictJson.RequireBoolean(value["bitLockerVolumeIdentityReadSucceeded"]) ||
                 StrictJson.RequireBoolean(value["mutatesSystem"]))
             {
                 return null;
             }
             string bootTime = StrictJson.RequireString(value["bootTimeUtc"], 40);
             _ = ManifestV2.CreateBootIdentity(bootTime);
-            return new PrivateSecuritySample(bootTime, value["readiness"].Clone());
+            return new PrivateSecuritySample(
+                bootTime,
+                ManifestInput.RequireSha256(value["bitLockerVolumeIdentitySha256"]),
+                value["readiness"].Clone());
         }
         catch (ReceiptException)
         {
@@ -329,6 +502,64 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
         return new TestSigningSelector(present);
     }
 
+    private static BitLockerSelector ParseBitLockerSelector(
+        ExactBitLockerRollbackBinding binding)
+    {
+        ExactRollbackSelector selector = binding.Selector ??
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        Dictionary<string, JsonElement> envelope = StrictJson.RequireObject(
+            selector.CloneJsonElement(),
+            "schema", "runId", "manifestSha256", "forwardId", "inverseId",
+            "targetScopeSha256", "sourceAndPackageBindingSha256", "selectorType",
+            "selectorData");
+        if (StrictJson.RequireString(envelope["schema"], 64) !=
+                ContractConstants.RollbackSelectorSchema ||
+            StrictJson.RequireString(envelope["forwardId"], 64) != BitLockerForwardId ||
+            StrictJson.RequireString(envelope["inverseId"], 64) != BitLockerInverseId ||
+            StrictJson.RequireString(envelope["selectorType"], 64) != BitLockerSelectorType ||
+            StrictJson.RequireString(envelope["runId"], 36) != binding.RunId ||
+            ManifestInput.RequireSha256(envelope["manifestSha256"]) !=
+                binding.ManifestSha256 ||
+            ManifestInput.RequireSha256(envelope["targetScopeSha256"]) !=
+                binding.TargetScopeSha256 ||
+            ManifestInput.RequireSha256(envelope["sourceAndPackageBindingSha256"]) !=
+                binding.SourceAndPackageBindingSha256)
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        Dictionary<string, JsonElement> data = StrictJson.RequireObject(
+            envelope["selectorData"],
+            "volumeIdentitySha256", "baselineReadbackSha256", "baselineProtection");
+        string volumeIdentitySha256 = ManifestInput.RequireSha256(
+            data["volumeIdentitySha256"]);
+        if (volumeIdentitySha256 != binding.VolumeIdentitySha256 ||
+            ManifestInput.RequireSha256(data["baselineReadbackSha256"]) !=
+                binding.BaselineReadbackSha256 ||
+            StrictJson.RequireString(data["baselineProtection"], 8) !=
+                binding.BaselineProtection ||
+            binding.BaselineProtection != "On")
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return new BitLockerSelector(volumeIdentitySha256);
+    }
+
+    private static JsonElement CreateReadbackPayload(
+        string phase,
+        string expectedPinSetSha256,
+        JsonElement firstPin,
+        JsonElement secondPin,
+        PrivateSecuritySample first,
+        PrivateSecuritySample second) => ManifestV2.SecurityReadbackPayload(
+            phase,
+            expectedPinSetSha256,
+            firstPin,
+            secondPin,
+            ManifestV2.CreateBootIdentity(first.BootTimeUtc),
+            ManifestV2.CreateBootIdentity(second.BootTimeUtc),
+            first.Readiness,
+            second.Readiness);
+
     private static JsonElement ParseSingleJson(byte[] bytes)
     {
         try
@@ -374,14 +605,37 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
         }
     }
 
+    private static string CanonicalSha256(JsonElement value)
+    {
+        byte[] canonical = StrictJson.Canonicalize(value);
+        try
+        {
+            return StrictJson.Sha256Hex(canonical);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(canonical);
+        }
+    }
+
     private static TestSigningRestorationObservation UnknownObservation() => new(
         TestSigningRestorationInvocation.OutcomeUnknown,
         null,
         EmptySha256);
 
+    private static BitLockerRestorationObservation UnknownBitLockerObservation() => new(
+        BitLockerRestorationInvocation.OutcomeUnknown,
+        null,
+        EmptySha256);
+
     private sealed record TestSigningSelector(bool ElementPresent);
 
-    private sealed record PrivateSecuritySample(string BootTimeUtc, JsonElement Readiness);
+    private sealed record BitLockerSelector(string VolumeIdentitySha256);
+
+    private sealed record PrivateSecuritySample(
+        string BootTimeUtc,
+        string BitLockerVolumeIdentitySha256,
+        JsonElement Readiness);
 }
 
 internal sealed class ProductionSecurityRestorationProcessSessionFactory :

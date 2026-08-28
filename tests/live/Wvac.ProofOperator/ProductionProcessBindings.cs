@@ -2249,6 +2249,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.DeleteDriverPackage,
         FixedProcessOperation.RestoreTestSigningAbsent,
         FixedProcessOperation.RestoreTestSigningExplicitOff,
+        FixedProcessOperation.ResumeBitLockerSystemVolume,
         FixedProcessOperation.ProtectedReceiptsRootAbsent,
         FixedProcessOperation.ProtectedReceiptsSelftest,
         FixedProcessOperation.LiveAudioSnapshotDigest,
@@ -2263,7 +2264,9 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         "readiness/bcdedit", "readiness/cmd", "readiness/devgen", "readiness/inf2cat",
         "readiness/package-cat", "readiness/package-inf", "readiness/package-sys",
         "readiness/pnputil", "readiness/powershell", "readiness/script",
-        "readiness/signtool",
+        "readiness/signtool", "readiness/bitlocker-format",
+        "readiness/bitlocker-manifest", "readiness/bitlocker-module",
+        "readiness/bitlocker-structures", "readiness/bitlocker-localized-data",
     ];
 
     private readonly string _wvacRoot;
@@ -2512,6 +2515,21 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             _pnputil);
         IReadOnlyList<FixedBindingPath> bcdeditClosure =
             [PathFile("system/bcdedit.exe", _bcdedit)];
+        string bitLockerModuleRoot = Combine(
+            _systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules", "BitLocker");
+        IReadOnlyList<FixedBindingPath> bitLockerClosure =
+        [
+            PathFile("system/bitlocker/BitLocker.Format.ps1xml", Combine(
+                bitLockerModuleRoot, "BitLocker.Format.ps1xml")),
+            PathFile("system/bitlocker/BitLocker.psd1", Combine(
+                bitLockerModuleRoot, "BitLocker.psd1")),
+            PathFile("system/bitlocker/BitLocker.psm1", Combine(
+                bitLockerModuleRoot, "BitLocker.psm1")),
+            PathFile("system/bitlocker/Microsoft.BitLocker.Structures.dll", Combine(
+                bitLockerModuleRoot, "Microsoft.BitLocker.Structures.dll")),
+            PathFile("system/bitlocker/ja-JP/BitLocker.psd1", Combine(
+                bitLockerModuleRoot, "ja-JP", "BitLocker.psd1")),
+        ];
         FixedBindingPath[] outputMemberships =
         [
             receiptClosure.Single(static path =>
@@ -2550,7 +2568,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             .. receiptClosure,
             .. liveClosure,
             .. operatorClosure,
-            .. observerClosure]));
+            .. observerClosure,
+            .. bitLockerClosure]));
 
         IReadOnlyList<FixedBindingPath> readinessClosure = Unique([
             PathFile("readiness/powershell", _powershell),
@@ -2568,6 +2587,19 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             PathFile("readiness/devgen", devgen),
             PathFile("readiness/inf2cat", inf2cat),
             PathFile("readiness/signtool", signtool)]);
+        readinessClosure = Unique([
+            .. readinessClosure,
+            PathFile("readiness/bitlocker-format", Combine(
+                bitLockerModuleRoot, "BitLocker.Format.ps1xml")),
+            PathFile("readiness/bitlocker-manifest", Combine(
+                bitLockerModuleRoot, "BitLocker.psd1")),
+            PathFile("readiness/bitlocker-module", Combine(
+                bitLockerModuleRoot, "BitLocker.psm1")),
+            PathFile("readiness/bitlocker-structures", Combine(
+                bitLockerModuleRoot, "Microsoft.BitLocker.Structures.dll")),
+            PathFile("readiness/bitlocker-localized-data", Combine(
+                bitLockerModuleRoot, "ja-JP", "BitLocker.psd1")),
+        ]);
         string[] readinessLogicalIds = readinessClosure.Select(static value => value.LogicalId)
             .OrderBy(static value => value, StringComparer.Ordinal).ToArray();
         if (!readinessLogicalIds.SequenceEqual(
@@ -2586,6 +2618,10 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             .. bcdeditClosure, .. outputMemberships]));
         result.Add(FixedProcessOperation.RestoreTestSigningExplicitOff, Unique([
             .. bcdeditClosure, .. outputMemberships]));
+        result.Add(FixedProcessOperation.ResumeBitLockerSystemVolume, Unique([
+            PathFile("system/powershell.exe", _powershell),
+            .. bitLockerClosure,
+            .. outputMemberships]));
         result.Add(FixedProcessOperation.ProtectedReceiptsRootAbsent, Unique([
             .. receiptClosure.Where(static path =>
                 path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
@@ -3006,6 +3042,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.DeleteDriverPackage => FixedExecutable.PnpUtil,
         FixedProcessOperation.RestoreTestSigningAbsent or
         FixedProcessOperation.RestoreTestSigningExplicitOff => FixedExecutable.BcdEdit,
+        FixedProcessOperation.ResumeBitLockerSystemVolume =>
+            FixedExecutable.WindowsPowerShell,
         FixedProcessOperation.ChappyObserverPreflight => FixedExecutable.Node,
         FixedProcessOperation.ProtectedReceiptsRootAbsent or
         FixedProcessOperation.ProtectedReceiptsSelftest => FixedExecutable.ProtectedReceipts,

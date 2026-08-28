@@ -142,6 +142,13 @@ function rawCapture() {
 }
 
 test("verified pin sets are deterministic, ordered, domain-separated, and privacy-safe", () => {
+  assert.deepEqual(X64_PROOF_PIN_COMPONENT_IDS.readiness.slice(-5), [
+    "system/bitlocker/BitLocker.Format.ps1xml",
+    "system/bitlocker/BitLocker.psd1",
+    "system/bitlocker/BitLocker.psm1",
+    "system/bitlocker/Microsoft.BitLocker.Structures.dll",
+    "system/bitlocker/ja-JP/BitLocker.psd1",
+  ]);
   const input = rawCapture();
   const expected = createVerifiedX64ProofPinSet(input);
   const reordered = structuredClone(input);

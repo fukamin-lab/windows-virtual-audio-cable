@@ -48,6 +48,19 @@ function Get-NullableCheck {
   }
 }
 
+function Get-Utf8Sha256Hex {
+  param([Parameter(Mandatory = $true)][string]$Value)
+
+  $bytes = [Text.Encoding]::UTF8.GetBytes($Value)
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  try {
+    return [BitConverter]::ToString($sha256.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $sha256.Dispose()
+    [Array]::Clear($bytes, 0, $bytes.Length)
+  }
+}
+
 function Get-BcdBooleanElement {
   param(
     [Parameter(Mandatory = $true)][string]$Text,
@@ -735,10 +748,48 @@ if ($PrivateSecurityReadback) {
     $bootIdentityReadSucceeded = $false
   }
 
+  $bitLockerVolumeIdentitySha256 = $null
+  $bitLockerVolumeIdentityReadSucceeded = $false
+  try {
+    $systemDrive = [string]$env:SystemDrive
+    if (-not [regex]::IsMatch($systemDrive, '^[A-Za-z]:$')) {
+      throw 'SystemDrive is not an exact drive-letter mount point'
+    }
+    $escapedDrive = $systemDrive.Replace("'", "''")
+    $encryptableVolumes = @(Get-CimInstance `
+      -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' `
+      -ClassName Win32_EncryptableVolume `
+      -Filter ("DriveLetter='" + $escapedDrive + "'") `
+      -Property DeviceID,DriveLetter `
+      -ErrorAction Stop)
+    if ($encryptableVolumes.Count -ne 1) {
+      throw 'Win32_EncryptableVolume did not return exactly one system volume'
+    }
+    $deviceId = [string]$encryptableVolumes[0].DeviceID
+    $driveLetter = [string]$encryptableVolumes[0].DriveLetter
+    if (
+      -not [regex]::IsMatch(
+        $deviceId,
+        '^\\\\\?\\Volume\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\\$'
+      ) -or
+      $driveLetter -ine $systemDrive
+    ) {
+      throw 'Win32_EncryptableVolume returned an invalid system-volume identity'
+    }
+    $identityMaterial = "WVAC_BITLOCKER_VOLUME_IDENTITY_V1`n" + $deviceId.ToLowerInvariant()
+    $bitLockerVolumeIdentitySha256 = Get-Utf8Sha256Hex -Value $identityMaterial
+    $bitLockerVolumeIdentityReadSucceeded = $true
+  } catch {
+    $bitLockerVolumeIdentitySha256 = $null
+    $bitLockerVolumeIdentityReadSucceeded = $false
+  }
+
   [ordered]@{
     code = 'WVAC_PRIVATE_SECURITY_READBACK_V1'
     bootIdentityReadSucceeded = $bootIdentityReadSucceeded
     bootTimeUtc = $bootTimeUtc
+    bitLockerVolumeIdentityReadSucceeded = $bitLockerVolumeIdentityReadSucceeded
+    bitLockerVolumeIdentitySha256 = $bitLockerVolumeIdentitySha256
     readiness = $readiness
     mutatesSystem = $false
   } | ConvertTo-Json -Compress -Depth 8

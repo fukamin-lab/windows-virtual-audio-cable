@@ -93,6 +93,7 @@ internal enum ProductionProofAdvanceStop
     StepBoundary,
     RebootRequired,
     PhysicalActionRequired,
+    SecurityReadbackRequired,
     TrialBoundary,
     FirstFailure,
     AppendFailureNoRetry,
@@ -143,6 +144,9 @@ internal sealed record ProductionProofExecutionOutcome
 
     internal static ProductionProofExecutionOutcome PhysicalActionRequired() =>
         Successful(ProductionProofAdvanceStop.PhysicalActionRequired);
+
+    internal static ProductionProofExecutionOutcome SecurityReadbackRequired() =>
+        Successful(ProductionProofAdvanceStop.SecurityReadbackRequired);
 
     internal static ProductionProofExecutionOutcome TrialCompleted() =>
         Successful(ProductionProofAdvanceStop.TrialBoundary);
@@ -356,6 +360,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     private const string TestSigningInverseId = "restore-testsigning";
     private const string SecureBootForwardId = "disable-secure-boot";
     private const string SecureBootInverseId = "enable-secure-boot";
+    private const string BitLockerForwardId = "suspend-bitlocker";
+    private const string BitLockerInverseId = "resume-bitlocker";
     private const string SecurityRestorationEvidenceDomain =
         "WVAC_PRODUCTION_SECURITY_RESTORATION_V1";
     private readonly IRootDeviceRollbackPort _rootDeviceRollbackPort;
@@ -484,6 +490,10 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RollbackSecureBoot =>
                 ExecuteSecureBootRestorationRequest(receiptAuthority),
+            ProductionProofWorkflowAction.RollbackBitLocker =>
+                await ExecuteBitLockerRestorationAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback or
             ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback or
             ProductionProofWorkflowAction.ReconcilePendingCertificateRollback =>
@@ -517,8 +527,136 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     "secure-boot-on",
                     ProductionProofAdvanceStop.PhysicalActionRequired,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.VerifyRequiredBitLockerRestoration or
+            ProductionProofWorkflowAction.ReconcilePendingBitLockerRollback =>
+                await VerifySecurityReadbackAsync(
+                    receiptAuthority,
+                    action,
+                    "bitlocker-on",
+                    ProductionProofAdvanceStop.SecurityReadbackRequired,
+                    cancellationToken).ConfigureAwait(false),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteBitLockerRestorationAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        ExactBitLockerRollbackBinding binding;
+        string selectorSha256;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RollbackBitLocker)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            binding = receiptAuthority.ReadExactBitLockerRollbackBinding();
+            selectorSha256 = CanonicalSha256(binding.Selector.CloneJsonElement());
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        if (!AppendSecurityAttempt(
+                receiptAuthority,
+                BitLockerForwardId,
+                BitLockerInverseId,
+                selectorSha256))
+        {
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+
+        BitLockerRestorationObservation observation;
+        try
+        {
+            observation = await _securityRestorationPort.RestoreBitLockerOnceAsync(
+                binding,
+                before.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            observation = new BitLockerRestorationObservation(
+                BitLockerRestorationInvocation.OutcomeUnknown,
+                null,
+                EvidenceSha256(
+                    SecurityRestorationEvidenceDomain,
+                    "bitlocker-port-outcome-unknown"));
+        }
+
+        if (!Enum.IsDefined(observation.Invocation) ||
+            observation.Invocation == BitLockerRestorationInvocation.OutcomeUnknown ||
+            observation.ActionExitCode is < 0 or > 65_535 ||
+            !ContractPatterns.IsSha256(observation.ProcessEvidenceSha256) ||
+            (observation.Invocation == BitLockerRestorationInvocation.NotNeeded &&
+             observation.ActionExitCode is not null) ||
+            (observation.Invocation == BitLockerRestorationInvocation.Succeeded &&
+             observation.ActionExitCode != 0) ||
+            (observation.Invocation == BitLockerRestorationInvocation.Failed &&
+             observation.ActionExitCode is not (> 0 and not 3010)))
+        {
+            return ClosePendingSecurityAmbiguity(
+                receiptAuthority,
+                BitLockerForwardId,
+                BitLockerInverseId);
+        }
+
+        bool succeeded =
+            (observation.Invocation == BitLockerRestorationInvocation.NotNeeded &&
+             observation.ActionExitCode is null) ||
+            (observation.Invocation == BitLockerRestorationInvocation.Succeeded &&
+             observation.ActionExitCode == 0);
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-result",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = BitLockerForwardId,
+                    ["inverseId"] = BitLockerInverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["actionExitCode"] = observation.ActionExitCode,
+                    ["rebootRequired"] = false,
+                    ["readbackSha256"] = observation.ProcessEvidenceSha256,
+                    ["outcome"] = succeeded ? "reconciled" : "failed",
+                }));
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot committed = receiptAuthority.Verify();
+                if (succeeded && committed.RequiredSecurityReadbacks.SequenceEqual(
+                        ["bitlocker-on"],
+                        StringComparer.Ordinal))
+                {
+                    return ProductionProofExecutionOutcome.StepCompleted();
+                }
+                if (!succeeded && committed.FailureRecorded)
+                {
+                    return ProductionProofExecutionOutcome.FirstFailure(
+                        OperatorReason.EvidenceGateFailed);
+                }
+            }
+            catch (ReceiptException)
+            {
+            }
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.StateUnavailable);
+        }
+        return succeeded
+            ? ProductionProofExecutionOutcome.StepCompleted()
+            : ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
     }
 
     private static ProductionProofExecutionOutcome ExecuteJournalAbort(
@@ -1355,9 +1493,24 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         }
         if (!ready)
         {
-            return waitingStop == ProductionProofAdvanceStop.RebootRequired
-                ? ProductionProofExecutionOutcome.RebootRequired()
-                : ProductionProofExecutionOutcome.PhysicalActionRequired();
+            if (action == ProductionProofWorkflowAction.ReconcilePendingBitLockerRollback)
+            {
+                return ClosePendingSecurityAmbiguity(
+                    receiptAuthority,
+                    BitLockerForwardId,
+                    BitLockerInverseId);
+            }
+            return waitingStop switch
+            {
+                ProductionProofAdvanceStop.RebootRequired =>
+                    ProductionProofExecutionOutcome.RebootRequired(),
+                ProductionProofAdvanceStop.PhysicalActionRequired =>
+                    ProductionProofExecutionOutcome.PhysicalActionRequired(),
+                ProductionProofAdvanceStop.SecurityReadbackRequired =>
+                    ProductionProofExecutionOutcome.SecurityReadbackRequired(),
+                _ => ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable),
+            };
         }
 
         try
@@ -2279,6 +2432,11 @@ internal static class ProductionProofWorkflowDispatch
             ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback or
             ProductionProofWorkflowAction.VerifyRequiredTestSigningRestoration =>
                 outcome.Stop is ProductionProofAdvanceStop.RebootRequired or
+                    ProductionProofAdvanceStop.StepBoundary,
+
+            ProductionProofWorkflowAction.ReconcilePendingBitLockerRollback or
+            ProductionProofWorkflowAction.VerifyRequiredBitLockerRestoration =>
+                outcome.Stop is ProductionProofAdvanceStop.SecurityReadbackRequired or
                     ProductionProofAdvanceStop.StepBoundary,
 
             ProductionProofWorkflowAction.RunOneTrial =>
@@ -3510,7 +3668,10 @@ internal static class ProductionProofWorkflowDispatch
         (outcome.Stop == ProductionProofAdvanceStop.RebootRequired &&
          action is ProductionProofWorkflowAction.ReconcileStartedTestSigningEnable or
              ProductionProofWorkflowAction.VerifyRequiredTestSigningRestoration or
-             ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback);
+             ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback) ||
+        (outcome.Stop == ProductionProofAdvanceStop.SecurityReadbackRequired &&
+         action is ProductionProofWorkflowAction.VerifyRequiredBitLockerRestoration or
+             ProductionProofWorkflowAction.ReconcilePendingBitLockerRollback);
 
     private static ProductionProofDispatchDecision SelectFinalization(
         RecoverySnapshot snapshot)

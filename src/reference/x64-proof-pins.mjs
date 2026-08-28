@@ -50,6 +50,11 @@ export const X64_PROOF_PIN_COMPONENT_IDS = deepFreeze({
   readiness: [
     "source/tools/Get-WvacV1Readiness.ps1",
     "system/bcdedit.exe",
+    "system/bitlocker/BitLocker.Format.ps1xml",
+    "system/bitlocker/BitLocker.psd1",
+    "system/bitlocker/BitLocker.psm1",
+    "system/bitlocker/Microsoft.BitLocker.Structures.dll",
+    "system/bitlocker/ja-JP/BitLocker.psd1",
   ],
   observer: [
     "source/scripts/core/audio-routing-plan.mjs",

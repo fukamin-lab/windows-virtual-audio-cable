@@ -562,6 +562,11 @@ try {
   $readinessComponents = @(
     New-ClosureComponent -Id 'source/tools/Get-WvacV1Readiness.ps1' -LiteralPath (Join-Path $projectRoot 'tools\Get-WvacV1Readiness.ps1')
     New-ClosureComponent -Id 'system/bcdedit.exe' -LiteralPath $bcdeditPath
+    New-ClosureComponent -Id 'system/bitlocker/BitLocker.Format.ps1xml' -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\BitLocker\BitLocker.Format.ps1xml')
+    New-ClosureComponent -Id 'system/bitlocker/BitLocker.psd1' -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\BitLocker\BitLocker.psd1')
+    New-ClosureComponent -Id 'system/bitlocker/BitLocker.psm1' -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\BitLocker\BitLocker.psm1')
+    New-ClosureComponent -Id 'system/bitlocker/Microsoft.BitLocker.Structures.dll' -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\BitLocker\Microsoft.BitLocker.Structures.dll')
+    New-ClosureComponent -Id 'system/bitlocker/ja-JP/BitLocker.psd1' -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\BitLocker\ja-JP\BitLocker.psd1')
   )
   $observerComponents = @(
     New-ClosureComponent -Id 'source/scripts/core/audio-routing-plan.mjs' -LiteralPath (Join-Path $observerRoot 'scripts\core\audio-routing-plan.mjs')

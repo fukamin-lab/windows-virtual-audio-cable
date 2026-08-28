@@ -764,6 +764,51 @@ internal sealed class ReceiptStore
         });
     }
 
+    internal ExactBitLockerRollbackBinding ReadExactBitLockerRollbackBinding()
+    {
+        return WithVerifiedActiveRun((_, _, state) =>
+        {
+            JsonElement selectorElement = state.ReadExactActiveRollbackSelector(
+                "suspend-bitlocker");
+            Dictionary<string, JsonElement> envelope = StrictJson.RequireObject(
+                selectorElement,
+                "schema",
+                "runId",
+                "manifestSha256",
+                "forwardId",
+                "inverseId",
+                "targetScopeSha256",
+                "sourceAndPackageBindingSha256",
+                "selectorType",
+                "selectorData");
+            Dictionary<string, JsonElement> data = StrictJson.RequireObject(
+                envelope["selectorData"],
+                "volumeIdentitySha256",
+                "baselineReadbackSha256",
+                "baselineProtection");
+            string baselineReadbackSha256 = ManifestInput.RequireSha256(
+                data["baselineReadbackSha256"]);
+            string baselineProtection = StrictJson.RequireString(
+                data["baselineProtection"], 8);
+            if (baselineReadbackSha256 != state.Manifest.BaselineSha256 ||
+                baselineProtection != "On")
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            return new ExactBitLockerRollbackBinding(
+                new ExactRollbackSelector(selectorElement),
+                state.Manifest.RunId,
+                state.ManifestSha256,
+                state.Manifest.TargetScopeSha256,
+                BindingDigests.SourceAndPackage(state.Manifest),
+                baselineReadbackSha256,
+                ManifestInput.RequireSha256(data["volumeIdentitySha256"]),
+                baselineProtection,
+                state.Manifest.SecurityBaseline.Clone());
+        });
+    }
+
     internal void CreateDigestKeyAsset(ReadOnlySpan<byte> plaintextKey)
     {
         byte[] plaintextCopy = plaintextKey.ToArray();

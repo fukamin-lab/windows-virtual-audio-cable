@@ -1115,6 +1115,8 @@ internal static class SelfTests
                 .CreateSecurityRestorationStoreForOperatorSelfTest();
         ExactTestSigningRollbackBinding binding = scope.Facade
             .ReadExactTestSigningRollbackBinding();
+        ExactBitLockerRollbackBinding bitLockerBinding = scope.Facade
+            .ReadExactBitLockerRollbackBinding();
         ManifestInput manifest = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
         JsonElement pin = manifest.PreflightEvidence.GetProperty("pinSamples")[0];
         byte[] pinBytes = StrictJson.Canonicalize(pin);
@@ -1125,6 +1127,8 @@ internal static class SelfTests
             ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
             ["bootIdentityReadSucceeded"] = true,
             ["bootTimeUtc"] = "2026-08-22T00:00:00.0000000Z",
+            ["bitLockerVolumeIdentityReadSucceeded"] = true,
+            ["bitLockerVolumeIdentitySha256"] = new string('9', 64),
             ["readiness"] = readiness,
             ["mutatesSystem"] = false,
         });
@@ -1221,6 +1225,137 @@ internal static class SelfTests
                 TestSigningRestorationInvocation.OutcomeUnknown);
             Require(rejectedFactory.OpenCount == 0);
             Require(rejectedSession.Requests.Count == 0);
+
+            JsonElement bitLockerOffReadiness = Wvac.ProtectedReceipts.SelfTests
+                .ReadinessForOperatorSelfTest("secure-boot-on");
+            byte[] bitLockerOffReadback = JsonBytes(new Dictionary<string, object?>
+            {
+                ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
+                ["bootIdentityReadSucceeded"] = true,
+                ["bootTimeUtc"] = "2026-08-22T00:03:00.0000000Z",
+                ["bitLockerVolumeIdentityReadSucceeded"] = true,
+                ["bitLockerVolumeIdentitySha256"] =
+                    bitLockerBinding.VolumeIdentitySha256,
+                ["readiness"] = bitLockerOffReadiness,
+                ["mutatesSystem"] = false,
+            });
+            try
+            {
+                FakeSecurityRestorationProcessSession bitLockerSession = new(
+                    pinBytes,
+                    pinBytes,
+                [
+                    CompletedProcess(new FakeProcessDefinition(0, bitLockerOffReadback)),
+                    CompletedProcess(new FakeProcessDefinition(0, bitLockerOffReadback)),
+                    CompletedProcess(new FakeProcessDefinition(0, [])),
+                ]);
+                BitLockerRestorationObservation bitLockerRestored =
+                    new WindowsSecurityRestorationPort(
+                        new FakeSecurityRestorationProcessSessionFactory(
+                            [bitLockerSession]))
+                    .RestoreBitLockerOnceAsync(
+                        bitLockerBinding,
+                        manifest.ApprovedPinSetSha256,
+                        CancellationToken.None).GetAwaiter().GetResult();
+                Require(bitLockerRestored.Invocation ==
+                    BitLockerRestorationInvocation.Succeeded);
+                Require(bitLockerRestored.ActionExitCode == 0);
+                Require(bitLockerSession.Requests.Count == 3);
+                Require(bitLockerSession.Requests[2].Operation ==
+                    FixedProcessOperation.ResumeBitLockerSystemVolume);
+                Require(bitLockerSession.Requests[2].Executable ==
+                    FixedExecutable.WindowsPowerShell);
+                Require(bitLockerSession.Requests[2].Stdin.Length == 0);
+                Require(bitLockerSession.Requests[2].Arguments.Any(argument =>
+                    argument.Contains(
+                        "Resume-BitLocker -MountPoint 'C:' -Confirm:$false -ErrorAction Stop | Out-Null",
+                        StringComparison.Ordinal)));
+                Require(!bitLockerSession.Requests[2].Arguments.Any(argument =>
+                    argument.Contains(bitLockerBinding.VolumeIdentitySha256,
+                        StringComparison.Ordinal)));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bitLockerOffReadback);
+            }
+
+            JsonElement bitLockerOnReadiness = Wvac.ProtectedReceipts.SelfTests
+                .ReadinessForOperatorSelfTest("bitlocker-on");
+            byte[] bitLockerOnReadback = JsonBytes(new Dictionary<string, object?>
+            {
+                ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
+                ["bootIdentityReadSucceeded"] = true,
+                ["bootTimeUtc"] = "2026-08-22T00:03:00.0000000Z",
+                ["bitLockerVolumeIdentityReadSucceeded"] = true,
+                ["bitLockerVolumeIdentitySha256"] =
+                    bitLockerBinding.VolumeIdentitySha256,
+                ["readiness"] = bitLockerOnReadiness,
+                ["mutatesSystem"] = false,
+            });
+            try
+            {
+                FakeSecurityRestorationProcessSession alreadyOnSession = new(
+                    pinBytes,
+                    pinBytes,
+                [
+                    CompletedProcess(new FakeProcessDefinition(0, bitLockerOnReadback)),
+                    CompletedProcess(new FakeProcessDefinition(0, bitLockerOnReadback)),
+                ]);
+                BitLockerRestorationObservation alreadyOn =
+                    new WindowsSecurityRestorationPort(
+                        new FakeSecurityRestorationProcessSessionFactory(
+                            [alreadyOnSession]))
+                    .RestoreBitLockerOnceAsync(
+                        bitLockerBinding,
+                        manifest.ApprovedPinSetSha256,
+                        CancellationToken.None).GetAwaiter().GetResult();
+                Require(alreadyOn.Invocation == BitLockerRestorationInvocation.NotNeeded);
+                Require(alreadyOn.ActionExitCode is null);
+                Require(alreadyOnSession.Requests.Count == 2);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bitLockerOnReadback);
+            }
+
+            byte[] wrongVolumeReadback = JsonBytes(new Dictionary<string, object?>
+            {
+                ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
+                ["bootIdentityReadSucceeded"] = true,
+                ["bootTimeUtc"] = "2026-08-22T00:03:00.0000000Z",
+                ["bitLockerVolumeIdentityReadSucceeded"] = true,
+                ["bitLockerVolumeIdentitySha256"] = new string('8', 64),
+                ["readiness"] = bitLockerOffReadiness,
+                ["mutatesSystem"] = false,
+            });
+            try
+            {
+                FakeSecurityRestorationProcessSession wrongVolumeSession = new(
+                    pinBytes,
+                    pinBytes,
+                [
+                    CompletedProcess(new FakeProcessDefinition(0, wrongVolumeReadback)),
+                    CompletedProcess(new FakeProcessDefinition(0, wrongVolumeReadback)),
+                ]);
+                BitLockerRestorationObservation wrongVolume =
+                    new WindowsSecurityRestorationPort(
+                        new FakeSecurityRestorationProcessSessionFactory(
+                            [wrongVolumeSession]))
+                    .RestoreBitLockerOnceAsync(
+                        bitLockerBinding,
+                        manifest.ApprovedPinSetSha256,
+                        CancellationToken.None).GetAwaiter().GetResult();
+                Require(wrongVolume.Invocation ==
+                    BitLockerRestorationInvocation.OutcomeUnknown);
+                Require(wrongVolumeSession.Requests.Count == 2);
+                Require(wrongVolumeSession.Requests.All(request =>
+                    request.Operation ==
+                        FixedProcessOperation.CollectPrivateSecurityReadback));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(wrongVolumeReadback);
+            }
         }
         finally
         {
@@ -2287,6 +2422,199 @@ internal static class SelfTests
         Require(preRebootAfter.RequiredSecurityReadbacks.SequenceEqual(
             preRebootBefore.RequiredSecurityReadbacks,
             StringComparer.Ordinal));
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            bitLockerScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        FakeSecurityRestorationPort bitLockerPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('e', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    phase,
+                    pass: true,
+                    bootTimeOverride: "2026-08-22T00:03:00Z")));
+        ProductionProofWorkflowDriver bitLockerDriver = new(
+            new ProductionReceiptStoreStepExecutor(bitLockerPort));
+        Require(bitLockerDriver.AdvanceAsync(
+            bitLockerScope.Facade,
+            bitLockerScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        Require(bitLockerDriver.AdvanceAsync(
+            bitLockerScope.Facade,
+            bitLockerScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        Require(bitLockerDriver.AdvanceAsync(
+            bitLockerScope.Facade,
+            bitLockerScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        Require(bitLockerDriver.AdvanceAsync(
+            bitLockerScope.Facade,
+            bitLockerScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        RecoverySnapshot beforeBitLocker = bitLockerScope.Facade.Verify();
+        Require(ProductionProofWorkflowDispatch.Select(beforeBitLocker).Action ==
+            ProductionProofWorkflowAction.RollbackBitLocker);
+        WorkflowStepResult bitLockerResult = bitLockerDriver.AdvanceAsync(
+            bitLockerScope.Facade,
+            beforeBitLocker,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(bitLockerResult.Succeeded);
+        Require(bitLockerResult.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(bitLockerPort.BitLockerRestoreCount == 1);
+        RecoverySnapshot bitLockerResultState = bitLockerScope.Facade.Verify();
+        Require(bitLockerResultState.RequiredSecurityReadbacks.SequenceEqual(
+            ["bitlocker-on"], StringComparer.Ordinal));
+        WorkflowStepResult bitLockerReadbackResult = bitLockerDriver.AdvanceAsync(
+            bitLockerScope.Facade,
+            bitLockerResultState,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(bitLockerReadbackResult.Succeeded);
+        Require(bitLockerReadbackResult.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(!bitLockerScope.Facade.Verify().ActiveMutationIds.Contains(
+            "suspend-bitlocker", StringComparer.Ordinal));
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            bitLockerAttemptCrashScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        FakeSecurityRestorationPort bitLockerAttemptCrashPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('1', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    phase,
+                    pass: true,
+                    bootTimeOverride: "2026-08-22T00:03:00Z")));
+        ProductionProofWorkflowDriver bitLockerAttemptCrashDriver = new(
+            new ProductionReceiptStoreStepExecutor(bitLockerAttemptCrashPort));
+        for (int index = 0; index < 4; index++)
+        {
+            Require(bitLockerAttemptCrashDriver.AdvanceAsync(
+                bitLockerAttemptCrashScope.Facade,
+                bitLockerAttemptCrashScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        }
+        int bitLockerAttemptCrashCount = bitLockerAttemptCrashScope.RecordCount;
+        bitLockerAttemptCrashScope.Store.CrashPoint =
+            AtomicWriteCrashPoint.AfterAtomicRename;
+        WorkflowStepResult bitLockerAttemptCrash =
+            bitLockerAttemptCrashDriver.AdvanceAsync(
+                bitLockerAttemptCrashScope.Facade,
+                bitLockerAttemptCrashScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(!bitLockerAttemptCrash.Succeeded);
+        Require(bitLockerAttemptCrashPort.BitLockerRestoreCount == 0);
+        Require(bitLockerAttemptCrashScope.RecordCount == bitLockerAttemptCrashCount + 1);
+        Require(bitLockerAttemptCrashScope.Facade.Verify().PendingRollbackAttempts
+            .SequenceEqual(["resume-bitlocker"], StringComparer.Ordinal));
+        FakeSecurityRestorationPort bitLockerAttemptFreshPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('5', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    phase,
+                    pass: false,
+                    bootTimeOverride: "2026-08-22T00:03:00Z")));
+        ProductionProofWorkflowDriver bitLockerAttemptFreshDriver = new(
+            new ProductionReceiptStoreStepExecutor(bitLockerAttemptFreshPort));
+        WorkflowStepResult bitLockerAttemptFresh =
+            bitLockerAttemptFreshDriver.AdvanceAsync(
+                bitLockerAttemptCrashScope.Facade,
+                bitLockerAttemptCrashScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot bitLockerAttemptFreshState =
+            bitLockerAttemptCrashScope.Facade.Verify();
+        Require(!bitLockerAttemptFresh.Succeeded);
+        Require(bitLockerAttemptFreshPort.BitLockerRestoreCount == 0);
+        Require(bitLockerAttemptFreshState.FailureRecorded);
+        Require(!bitLockerAttemptFreshState.PendingRollbackAttempts.Contains(
+            "resume-bitlocker", StringComparer.Ordinal));
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            bitLockerUnknownScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        FakeSecurityRestorationPort bitLockerUnknownPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('2', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    phase,
+                    pass: true,
+                    bootTimeOverride: "2026-08-22T00:03:00Z")),
+            bitLockerRestoration: new BitLockerRestorationObservation(
+                BitLockerRestorationInvocation.OutcomeUnknown,
+                null,
+                new string('3', 64)));
+        ProductionProofWorkflowDriver bitLockerUnknownDriver = new(
+            new ProductionReceiptStoreStepExecutor(bitLockerUnknownPort));
+        for (int index = 0; index < 4; index++)
+        {
+            Require(bitLockerUnknownDriver.AdvanceAsync(
+                bitLockerUnknownScope.Facade,
+                bitLockerUnknownScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        }
+        WorkflowStepResult bitLockerUnknown = bitLockerUnknownDriver.AdvanceAsync(
+            bitLockerUnknownScope.Facade,
+            bitLockerUnknownScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot bitLockerUnknownState = bitLockerUnknownScope.Facade.Verify();
+        Require(!bitLockerUnknown.Succeeded);
+        Require(bitLockerUnknownPort.BitLockerRestoreCount == 1);
+        Require(bitLockerUnknownState.FailureRecorded);
+        Require(!bitLockerUnknownState.PendingRollbackAttempts.Contains(
+            "resume-bitlocker", StringComparer.Ordinal));
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            bitLockerNotReadyScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        FakeSecurityRestorationPort bitLockerNotReadyPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('4', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                    phase,
+                    pass: phase != "bitlocker-on",
+                    bootTimeOverride: "2026-08-22T00:03:00Z")));
+        ProductionProofWorkflowDriver bitLockerNotReadyDriver = new(
+            new ProductionReceiptStoreStepExecutor(bitLockerNotReadyPort));
+        for (int index = 0; index < 5; index++)
+        {
+            Require(bitLockerNotReadyDriver.AdvanceAsync(
+                bitLockerNotReadyScope.Facade,
+                bitLockerNotReadyScope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        }
+        RecoverySnapshot bitLockerNotReadyBefore = bitLockerNotReadyScope.Facade.Verify();
+        int bitLockerNotReadyCount = bitLockerNotReadyScope.RecordCount;
+        WorkflowStepResult bitLockerNotReady = bitLockerNotReadyDriver.AdvanceAsync(
+            bitLockerNotReadyScope.Facade,
+            bitLockerNotReadyBefore,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot bitLockerNotReadyAfter = bitLockerNotReadyScope.Facade.Verify();
+        Require(bitLockerNotReady.Succeeded);
+        Require(bitLockerNotReady.Stop ==
+            ProductionProofAdvanceStop.SecurityReadbackRequired);
+        Require(bitLockerNotReadyScope.RecordCount == bitLockerNotReadyCount);
+        Require(!bitLockerNotReadyAfter.FailureRecorded);
+        Require(bitLockerNotReadyAfter.RequiredSecurityReadbacks.SequenceEqual(
+            bitLockerNotReadyBefore.RequiredSecurityReadbacks,
+            StringComparer.Ordinal));
     }
 
     private static void StrictCliTests()
@@ -2452,6 +2780,28 @@ internal static class SelfTests
             StringComparer.Ordinal));
         Require(readiness.Stdin.Length == 0);
         Require(FixedProcessCatalog.Validate(readiness));
+
+        FixedProcessRequest resumeBitLocker = FixedProcessCatalog.Create(
+            FixedProcessOperation.ResumeBitLockerSystemVolume);
+        Require(resumeBitLocker.Executable == FixedExecutable.WindowsPowerShell);
+        Require(resumeBitLocker.Arguments.Take(6).SequenceEqual(
+            [
+                "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                "Bypass", "-Command",
+            ],
+            StringComparer.Ordinal));
+        Require(resumeBitLocker.Arguments.Count == 7);
+        Require(resumeBitLocker.Arguments[6].Contains(
+            "Import-Module -Name $module -Force -ErrorAction Stop",
+            StringComparison.Ordinal));
+        Require(resumeBitLocker.Arguments[6].Contains(
+            "Resume-BitLocker -MountPoint 'C:' -Confirm:$false -ErrorAction Stop | Out-Null",
+            StringComparison.Ordinal));
+        Require(resumeBitLocker.Stdin.Length == 0);
+        Require(resumeBitLocker.MaximumStdinBytes == 0);
+        Require(FixedProcessCatalog.Validate(resumeBitLocker));
+        Require(FixedProcessCatalog.AllowedEnvironmentNames(resumeBitLocker.Operation)
+            .SequenceEqual(["SystemRoot", "WINDIR"], StringComparer.Ordinal));
 
         FixedProcessRequest deletePackage =
             FixedProcessCatalog.CreateDeleteDriverPackage("oem42.inf");
@@ -5738,6 +6088,16 @@ internal static class SelfTests
                 FixedBindingPathKind.File),
             new FixedBindingPath("readiness/signtool", @"C:\fixed\signtool.exe",
                 FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/bitlocker-format",
+                @"C:\fixed\BitLocker.Format.ps1xml", FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/bitlocker-manifest",
+                @"C:\fixed\BitLocker.psd1", FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/bitlocker-module",
+                @"C:\fixed\BitLocker.psm1", FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/bitlocker-structures",
+                @"C:\fixed\Microsoft.BitLocker.Structures.dll", FixedBindingPathKind.File),
+            new FixedBindingPath("readiness/bitlocker-localized-data",
+                @"C:\fixed\ja-JP\BitLocker.psd1", FixedBindingPathKind.File),
             .. OutputMembershipPaths,
             .. LoaderPaths,
         ];
@@ -6920,11 +7280,16 @@ internal static class SelfTests
 
     private sealed class FakeSecurityRestorationPort(
         TestSigningRestorationObservation restoration,
-        SecurityRestorationReadback? readback = null) : ISecurityRestorationPort
+        SecurityRestorationReadback? readback = null,
+        Func<string, SecurityRestorationReadback>? readbackFactory = null,
+        BitLockerRestorationObservation? bitLockerRestoration = null) :
+        ISecurityRestorationPort
     {
         internal int RestoreCount { get; private set; }
 
         internal int ReadbackCount { get; private set; }
+
+        internal int BitLockerRestoreCount { get; private set; }
 
         public ValueTask<TestSigningRestorationObservation>
             RestoreTestSigningOnceAsync(
@@ -6939,17 +7304,34 @@ internal static class SelfTests
             return ValueTask.FromResult(restoration);
         }
 
+        public ValueTask<BitLockerRestorationObservation> RestoreBitLockerOnceAsync(
+            ExactBitLockerRollbackBinding binding,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = binding ?? throw new ArgumentNullException(nameof(binding));
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            BitLockerRestoreCount++;
+            return ValueTask.FromResult(bitLockerRestoration ?? new(
+                BitLockerRestorationInvocation.Succeeded,
+                0,
+                new string('f', 64)));
+        }
+
         public ValueTask<SecurityRestorationReadback> CollectReadbackAsync(
             string phase,
             string expectedPinSetSha256,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Require(phase is "testsigning-restored" or "secure-boot-on");
+            Require(phase is "testsigning-restored" or "secure-boot-on" or "bitlocker-on");
             Require(ContractPatterns.IsSha256(expectedPinSetSha256));
             ReadbackCount++;
             return ValueTask.FromResult(
-                readback ?? SecurityRestorationReadback.Unknown);
+                readbackFactory?.Invoke(phase) ??
+                readback ??
+                SecurityRestorationReadback.Unknown);
         }
     }
 

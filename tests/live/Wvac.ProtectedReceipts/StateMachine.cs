@@ -1776,8 +1776,9 @@ internal sealed class JournalState
             "baselineReadbackSha256",
             "baselineProtection");
         _ = ManifestInput.RequireSha256(value["volumeIdentitySha256"]);
-        _ = ManifestInput.RequireSha256(value["baselineReadbackSha256"]);
-        if (StrictJson.RequireString(value["baselineProtection"], 8) != "On")
+        if (ManifestInput.RequireSha256(value["baselineReadbackSha256"]) !=
+                Manifest.BaselineSha256 ||
+            StrictJson.RequireString(value["baselineProtection"], 8) != "On")
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }

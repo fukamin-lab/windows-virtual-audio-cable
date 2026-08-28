@@ -4972,6 +4972,10 @@ internal static class SelfTests
         string? bootTimeOverride = null) =>
         SecurityPayload(phase, pass, bootTimeOverride);
 
+    internal static JsonElement ReadinessForOperatorSelfTest(
+        string phase,
+        bool pass = true) => TestReadinessSample(phase, drift: !pass);
+
     private static JsonElement InstallSelectorPayload(StoredManifest manifest)
     {
         string device = ExpectedDeviceInstanceId(manifest.RunId);
@@ -5081,7 +5085,7 @@ internal static class SelfTests
             "suspend-bitlocker" => new Dictionary<string, object?>
             {
                 ["volumeIdentitySha256"] = Hash("volume-identity"),
-                ["baselineReadbackSha256"] = Hash("bitlocker-baseline"),
+                ["baselineReadbackSha256"] = manifest.BaselineSha256,
                 ["baselineProtection"] = "On",
             },
             "disable-secure-boot" => new Dictionary<string, object?>

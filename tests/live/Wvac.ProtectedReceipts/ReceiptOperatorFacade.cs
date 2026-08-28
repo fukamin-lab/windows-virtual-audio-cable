@@ -741,6 +741,20 @@ internal sealed record ExactTestSigningRollbackBinding(
     public override string ToString() => nameof(ExactTestSigningRollbackBinding);
 }
 
+internal sealed record ExactBitLockerRollbackBinding(
+    ExactRollbackSelector Selector,
+    string RunId,
+    string ManifestSha256,
+    string TargetScopeSha256,
+    string SourceAndPackageBindingSha256,
+    string BaselineReadbackSha256,
+    string VolumeIdentitySha256,
+    string BaselineProtection,
+    JsonElement SecurityBaseline)
+{
+    public override string ToString() => nameof(ExactBitLockerRollbackBinding);
+}
+
 /// <summary>
 /// Opaque, in-process approval capability. It cannot be parsed from JSON, argv,
 /// environment variables, or caller-supplied booleans. A trusted authority must
@@ -1012,6 +1026,9 @@ internal sealed class ReceiptOperatorFacade
 
     internal ExactTestSigningRollbackBinding ReadExactTestSigningRollbackBinding() =>
         _store.ReadExactTestSigningRollbackBinding();
+
+    internal ExactBitLockerRollbackBinding ReadExactBitLockerRollbackBinding() =>
+        _store.ReadExactBitLockerRollbackBinding();
 
     private RecoverySnapshot AppendPartialMutationFailure(
         StoredManifest manifest,
