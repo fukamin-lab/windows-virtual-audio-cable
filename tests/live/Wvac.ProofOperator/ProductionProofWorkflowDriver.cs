@@ -651,6 +651,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     "bitlocker-suspended",
                     ProductionProofAdvanceStop.AppendFailureNoRetry,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RequestSecureBootDisable =>
+                ExecuteSecureBootDisableRequest(receiptAuthority),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -730,6 +732,47 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 ExecuteSeal(receiptAuthority),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
+    }
+
+    private static ProductionProofExecutionOutcome ExecuteSecureBootDisableRequest(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RequestSecureBootDisable)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        string startedEvidenceSha256 = BindingDigests.Utf8(
+            $"WVAC_SECURE_BOOT_DISABLE_REQUESTED_V1\0{before.RunId}\0" +
+            $"{before.ApprovedPinSetSha256}\0{before.BaselineSha256}");
+        ProductionProofExecutionOutcome intended =
+            ProductionProofExecutionOutcome.PhysicalActionRequired();
+        try
+        {
+            _ = receiptAuthority.RecordSecureBootDisableMutationStarted(
+                startedEvidenceSha256);
+            return intended;
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                ProductionProofWorkflowAction.RequestSecureBootDisable,
+                before,
+                intended);
+        }
     }
 
     private static ProductionProofExecutionOutcome ExecuteRecordSignedAssets(

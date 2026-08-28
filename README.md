@@ -150,6 +150,8 @@ fresh authenticated stateが続けて`SuspendBitLocker`を選ぶ場合、product
 
 successful BitLocker `mutation-complete`後にfresh dispatcherが`ReadBitLockerSuspended`を選ぶ場合、production executorは既存のexact Windows security readback portをread-onlyで1回だけ呼びます。このportは同一pin-bound sessionでprivate collectorをexact 2回実行し、同一pin／boot／匿名化volume identity／完全なbaselineとProtection Offを示す既存strict `bitlocker-suspended` payloadだけを構成します。authenticated journalは直前の`pre-security`と同一boot／volumeであることを再検証し、成功時だけ`SecureBootStarted`へ進みます。不一致、unknown、書込み前failureはphaseを進めず、commit後例外はfresh authenticated replayのexact postconditionだけを成功として受理し、同processでcollectorやappendを再試行しません。production approval issuerは引き続きunavailableであり、このread-only source gateは実BitLocker／Secure Boot／BCD／rebootを開始しません。
 
+fresh authenticated stateが続けて`RequestSecureBootDisable`を選ぶ場合、production executorはそのactionを再照合し、journalが認証したrun／approved pin／baselineへdomain-separatedにbindした固定evidenceで`disable-secure-boot`の`mutation-started`だけを先にdurable化します。OS command、firmware API、caller-supplied path／command／selector／approvalは使わず、記録後は`PhysicalActionRequired`で停止します。書込み前failureは`SecureBootStarted`を不変に保ち、atomic commit後の例外はfresh authenticated replayがexact `SecureBootCompleted` postconditionを示す場合だけ成功として受理します。fresh processはrequestを再記録せず、次の`ReconcileStartedSecureBootDisable`へ進みます。Programは`UnavailableApprovalAuthority`のままであり、実際のSecure Boot無効化とrebootには別のOwner exact-scope承認が必要です。
+
 これらのgateの検証はfake process／temp journal／temp sourceだけです。実private security readback、package copy／署名、certificate／private key／store、driver／device／security／audio／registry／service mutationは`NOT_EXECUTED`、driver load、4 Active endpoint、shared／exclusive音声、5分／30分、Owner承認は`NOT_PROVEN`のままです。
 
 ## License

@@ -968,6 +968,122 @@ internal static class SelfTests
             suspendedReadbackPort.RestoreCount == 0 &&
             suspendedReadbackPort.BitLockerRestoreCount == 0);
 
+        WorkflowStepResult secureBootRequest = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(suspendedReadbackPort)).AdvanceAsync(
+                scope.Facade,
+                afterReadback,
+                CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot afterSecureBootRequest = scope.Facade.Verify();
+        Require(secureBootRequest.Succeeded &&
+            secureBootRequest.Reason == OperatorReason.Ok);
+        Require(secureBootRequest.Stop ==
+            ProductionProofAdvanceStop.PhysicalActionRequired);
+        Require(afterSecureBootRequest.Phase ==
+            nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
+        Require(afterSecureBootRequest.ActiveMutationIds.SequenceEqual(
+            [
+                "create-test-certificate",
+                "create-signed-assets",
+                "suspend-bitlocker",
+                "disable-secure-boot",
+            ],
+            StringComparer.Ordinal));
+        Require(suspendedReadbackPort.ReadbackCount == 1 &&
+            suspendedReadbackPort.RestoreCount == 0 &&
+            suspendedReadbackPort.BitLockerRestoreCount == 0);
+
+        using (TempReceiptScope secureBootWrongAction = new())
+        {
+            AdvanceToBitLockerSuspendedReadback(
+                secureBootWrongAction, inf, sys, cat);
+            int recordCountBefore = secureBootWrongAction.RecordCount;
+            ProductionProofExecutionOutcome stopped =
+                new ProductionReceiptStoreStepExecutor().ExecuteAsync(
+                    secureBootWrongAction.Facade,
+                    ProductionProofWorkflowAction.RequestSecureBootDisable,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(secureBootWrongAction.RecordCount == recordCountBefore);
+            Require(secureBootWrongAction.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerSuspendedReadback));
+        }
+
+        using (TempReceiptScope secureBootPreWriteFailure = new())
+        {
+            AdvanceToSecureBootStarted(
+                secureBootPreWriteFailure, inf, sys, cat);
+            int recordCountBefore = secureBootPreWriteFailure.RecordCount;
+            secureBootPreWriteFailure.Store.CrashPoint =
+                AtomicWriteCrashPoint.BeforeTempCreate;
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor());
+            WorkflowStepResult stopped = driver.AdvanceAsync(
+                secureBootPreWriteFailure.Facade,
+                secureBootPreWriteFailure.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(secureBootPreWriteFailure.RecordCount == recordCountBefore);
+            Require(secureBootPreWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.SecureBootStarted));
+
+            WorkflowStepResult recovered = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor()).AdvanceAsync(
+                    secureBootPreWriteFailure.Facade,
+                    secureBootPreWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(recovered.Succeeded &&
+                recovered.Stop == ProductionProofAdvanceStop.PhysicalActionRequired);
+            Require(secureBootPreWriteFailure.RecordCount == recordCountBefore + 2);
+            RecoverySnapshot recoveredState =
+                secureBootPreWriteFailure.Facade.Verify();
+            Require(recoveredState.Phase ==
+                nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
+
+            WorkflowStepResult freshStopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor()).AdvanceAsync(
+                    secureBootPreWriteFailure.Facade,
+                    recoveredState,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!freshStopped.Succeeded &&
+                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(secureBootPreWriteFailure.RecordCount == recordCountBefore + 2);
+        }
+
+        using (TempReceiptScope secureBootCommittedBeforeThrow = new())
+        {
+            AdvanceToSecureBootStarted(
+                secureBootCommittedBeforeThrow, inf, sys, cat);
+            int recordCountBefore = secureBootCommittedBeforeThrow.RecordCount;
+            secureBootCommittedBeforeThrow.Store.CrashPoint =
+                AtomicWriteCrashPoint.AfterCommitAtomicRename;
+            WorkflowStepResult committed = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor()).AdvanceAsync(
+                    secureBootCommittedBeforeThrow.Facade,
+                    secureBootCommittedBeforeThrow.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(committed.Succeeded &&
+                committed.Stop == ProductionProofAdvanceStop.PhysicalActionRequired);
+            Require(secureBootCommittedBeforeThrow.RecordCount ==
+                recordCountBefore + 2);
+            RecoverySnapshot committedState =
+                secureBootCommittedBeforeThrow.Facade.Verify();
+            Require(committedState.Phase ==
+                nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
+
+            WorkflowStepResult freshStopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor()).AdvanceAsync(
+                    secureBootCommittedBeforeThrow.Facade,
+                    committedState,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!freshStopped.Succeeded &&
+                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(secureBootCommittedBeforeThrow.RecordCount ==
+                recordCountBefore + 2);
+        }
+
         using (TempReceiptScope wrongAction = new())
         {
             AdvanceToBitLockerStarted(wrongAction, inf, sys, cat);
@@ -1133,16 +1249,18 @@ internal static class SelfTests
 
             FakeSecurityRestorationPort freshPort =
                 BitLockerSuspendedReadbackPort(readbackCommittedBeforeThrow);
-            WorkflowStepResult freshStopped = new ProductionProofWorkflowDriver(
+            WorkflowStepResult freshNext = new ProductionProofWorkflowDriver(
                 new ProductionReceiptStoreStepExecutor(freshPort)).AdvanceAsync(
                     readbackCommittedBeforeThrow.Facade,
                     committedState,
                     CancellationToken.None).GetAwaiter().GetResult();
-            Require(!freshStopped.Succeeded &&
-                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(freshNext.Succeeded &&
+                freshNext.Stop == ProductionProofAdvanceStop.PhysicalActionRequired);
             Require(freshPort.ReadbackCount == 0);
             Require(readbackCommittedBeforeThrow.RecordCount ==
-                recordCountBefore + 2);
+                recordCountBefore + 4);
+            Require(readbackCommittedBeforeThrow.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.SecureBootCompleted));
         }
 
         using (TempReceiptScope preWriteFailure = new())
@@ -1351,6 +1469,29 @@ internal static class SelfTests
                     .SecurityReadbackForOperatorSelfTest(
                         "bitlocker-suspended",
                         manifest: scope.Facade.ReadManifest())));
+
+    private static void AdvanceToSecureBootStarted(
+        TempReceiptScope scope,
+        byte[] inf,
+        byte[] sys,
+        byte[] cat)
+    {
+        AdvanceToBitLockerSuspendedReadback(scope, inf, sys, cat);
+        FakeSecurityRestorationPort port =
+            BitLockerSuspendedReadbackPort(scope);
+        WorkflowStepResult readback = new ProductionProofWorkflowDriver(
+            new ProductionReceiptStoreStepExecutor(port)).AdvanceAsync(
+                scope.Facade,
+                scope.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+        Require(readback.Succeeded &&
+            readback.Stop == ProductionProofAdvanceStop.StepBoundary);
+        Require(port.ReadbackCount == 1 &&
+            port.RestoreCount == 0 &&
+            port.BitLockerRestoreCount == 0);
+        Require(scope.Facade.Verify().Phase ==
+            nameof(ProductionProofWorkflowPhase.SecureBootStarted));
+    }
 
     private static string PreSecurityVolumeIdentitySha256() =>
         Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(

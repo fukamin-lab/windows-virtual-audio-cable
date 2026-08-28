@@ -1000,6 +1000,19 @@ internal sealed class ReceiptOperatorFacade
         return Append("mutation-started", payload);
     }
 
+    internal RecoverySnapshot RecordSecureBootDisableMutationStarted(
+        string evidenceSha256)
+    {
+        JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["forwardId"] = "disable-secure-boot",
+            ["inverseId"] = "enable-secure-boot",
+            ["evidenceSha256"] = evidenceSha256,
+            ["pass"] = true,
+        });
+        return Append("mutation-started", payload);
+    }
+
     internal RecoverySnapshot RecordBitLockerMutationComplete(
         string evidenceSha256,
         bool pass)
