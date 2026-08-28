@@ -142,6 +142,8 @@ attested leaseはnotification callbackを列挙前に登録し、actual rootをc
 
 署名工程はfresh pin-bound suspended-process／kill-on-close Job session 1つに限定し、SYS署名、run-copy CAT削除、固定`Inf2Cat /os:10_25H2_X64 /uselocaltime`、CAT protected DACL再適用、CAT署名、SYS／CAT署名検証、SYS／INF catalog membership検証をexact順で最大1回だけ実行します。全exit 0、process停止／drain確定、固定layout／INF不変、canonical source不変だけを既存strict full selectorへcommitします。partialはfailure selectorへ閉じ、process／drain不明はstarted stateを保持します。fresh `ReconcileStartedSignedAssets`はtool／copy／署名を再試行せず、認証済みrun-owned package realizationをpartialとしてrollbackへ送ります。generic command/path/list、argv／env selector、self-test authority、production approval issuerは追加していません。
 
+full selectorのcommit後にfresh dispatcherが`RecordSignedAssets`を選んだ場合、production executorはprotected journal／run assetだけを読み、authenticated certificate selector、deny-write/delete custody中の固定3-file package、CurrentUser DPAPI envelopeを相互照合して既存strict `signed-assets` payloadを1回だけ記録します。callerがhash、selector、path、receipt、pass値を渡すsurfaceはありません。書込み前failureは同phaseに留まり、append commit後の例外はfresh authenticated replayがexact `PreSecurityReadback` postconditionを示す場合だけ成功として受理し、同じreceiptを再記録しません。次の未実装production actionは現在のdispatcher上の`ReadPreSecurityBaseline`です。
+
 このgateの検証はfake process／temp journal／temp sourceだけです。実package copy／署名、certificate／private key／store、driver／device／security／audio／registry／service mutationは`NOT_EXECUTED`、driver load、4 Active endpoint、shared／exclusive音声、5分／30分、Owner承認は`NOT_PROVEN`のままです。
 
 ## License

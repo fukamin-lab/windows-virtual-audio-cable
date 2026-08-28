@@ -602,6 +602,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.ReconcileStartedSignedAssets =>
                 ExecuteReconcileStartedSignedAssets(receiptAuthority),
+            ProductionProofWorkflowAction.RecordSignedAssets =>
+                ExecuteRecordSignedAssets(receiptAuthority),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -681,6 +683,43 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 ExecuteSeal(receiptAuthority),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
+    }
+
+    private static ProductionProofExecutionOutcome ExecuteRecordSignedAssets(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RecordSignedAssets)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        ProductionProofExecutionOutcome intended =
+            ProductionProofExecutionOutcome.StepCompleted();
+        try
+        {
+            _ = receiptAuthority.RecordSignedAssets();
+            return intended;
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                ProductionProofWorkflowAction.RecordSignedAssets,
+                before,
+                intended);
+        }
     }
 
     private ProductionProofExecutionOutcome ExecuteCreateTestCertificate(

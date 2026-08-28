@@ -1013,6 +1013,13 @@ internal sealed class ReceiptOperatorFacade
         return _store.ReadRecoverySnapshot();
     }
 
+    internal RecoverySnapshot RecordSignedAssets()
+    {
+        string runId = _store.DiscoverVerifiedActiveRunId();
+        _ = _store.RecordSignedAssets(runId);
+        return _store.ReadRecoverySnapshot();
+    }
+
     internal RecoverySnapshot Seal()
     {
         string runId = _store.DiscoverVerifiedActiveRunId();

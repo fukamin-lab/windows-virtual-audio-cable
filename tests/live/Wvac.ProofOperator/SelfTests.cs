@@ -428,12 +428,28 @@ internal static class SelfTests
                 nameof(ProductionProofWorkflowPhase.SignedAssetsReceipt));
             Require(signedAssetsPort.CallCount == 1);
             Require(after.SignedPackageAssetState == "present");
+
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RecordSignedAssets);
+            WorkflowStepResult recorded = driver.AdvanceAsync(
+                scope.Facade,
+                after,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot afterReceipt = scope.Facade.Verify();
+            Require(recorded.Succeeded && recorded.Reason == OperatorReason.Ok);
+            Require(recorded.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(afterReceipt.Phase ==
+                nameof(ProductionProofWorkflowPhase.PreSecurityReadback));
+            Require(afterReceipt.SignedPackageAssetState == "present");
+            Require(ProductionProofWorkflowDispatch.Select(afterReceipt).Action ==
+                ProductionProofWorkflowAction.ReadPreSecurityBaseline);
         }
 
         using (TempReceiptScope wrongAction = new())
         {
             InitializeReceipt(wrongAction, out _, inf, sys, cat);
             FakeSignedAssetsCreationPort port = new(inf, sys, cat);
+            int recordCountBefore = wrongAction.RecordCount;
             ProductionProofExecutionOutcome outcome =
                 new ProductionReceiptStoreStepExecutor(
                     new FakeCertificateCreationPort(
@@ -445,6 +461,95 @@ internal static class SelfTests
             Require(!outcome.Succeeded &&
                 outcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
             Require(port.CallCount == 0);
+            Require(wrongAction.RecordCount == recordCountBefore);
+        }
+
+        using (TempReceiptScope wrongReceiptAction = new())
+        {
+            InitializeReceipt(wrongReceiptAction, out _, inf, sys, cat);
+            int recordCountBefore = wrongReceiptAction.RecordCount;
+            ProductionProofExecutionOutcome outcome =
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeCertificateCreationPort(
+                        CompleteCertificateCreationObservation()),
+                    new FakeSignedAssetsCreationPort(inf, sys, cat)).ExecuteAsync(
+                        wrongReceiptAction.Facade,
+                        ProductionProofWorkflowAction.RecordSignedAssets,
+                        CancellationToken.None).GetAwaiter().GetResult();
+            Require(!outcome.Succeeded &&
+                outcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(wrongReceiptAction.RecordCount == recordCountBefore);
+        }
+
+        using (TempReceiptScope appendFailure = new())
+        {
+            FakeSignedAssetsCreationPort port = new(inf, sys, cat);
+            ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                appendFailure, inf, sys, cat, port);
+            WorkflowStepResult created = driver.AdvanceAsync(
+                appendFailure.Facade,
+                appendFailure.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(created.Succeeded);
+            RecoverySnapshot before = appendFailure.Facade.Verify();
+            int recordCountBefore = appendFailure.RecordCount;
+            appendFailure.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+
+            WorkflowStepResult stopped = driver.AdvanceAsync(
+                appendFailure.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = appendFailure.Facade.Verify();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(after.Phase ==
+                nameof(ProductionProofWorkflowPhase.SignedAssetsReceipt));
+            Require(appendFailure.RecordCount == recordCountBefore);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RecordSignedAssets);
+        }
+
+        using (TempReceiptScope committedBeforeThrow = new())
+        {
+            FakeSignedAssetsCreationPort port = new(inf, sys, cat);
+            ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+                committedBeforeThrow, inf, sys, cat, port);
+            WorkflowStepResult created = driver.AdvanceAsync(
+                committedBeforeThrow.Facade,
+                committedBeforeThrow.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(created.Succeeded);
+            RecoverySnapshot before = committedBeforeThrow.Facade.Verify();
+            int recordCountBefore = committedBeforeThrow.RecordCount;
+            committedBeforeThrow.Store.CrashPoint =
+                AtomicWriteCrashPoint.AfterCommitAtomicRename;
+
+            WorkflowStepResult committed = driver.AdvanceAsync(
+                committedBeforeThrow.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = committedBeforeThrow.Facade.Verify();
+            Require(committed.Succeeded && committed.Reason == OperatorReason.Ok);
+            Require(committed.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(after.Phase ==
+                nameof(ProductionProofWorkflowPhase.PreSecurityReadback));
+            Require(committedBeforeThrow.RecordCount == recordCountBefore + 2);
+
+            ProductionProofWorkflowDriver freshDriver = new(
+                new ProductionReceiptStoreStepExecutor(
+                    new FakeCertificateCreationPort(
+                        CompleteCertificateCreationObservation()),
+                    new FakeSignedAssetsCreationPort(inf, sys, cat)));
+            WorkflowStepResult freshStopped = freshDriver.AdvanceAsync(
+                committedBeforeThrow.Facade,
+                after,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!freshStopped.Succeeded &&
+                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(committedBeforeThrow.RecordCount == recordCountBefore + 2);
+            Require(committedBeforeThrow.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.PreSecurityReadback));
         }
 
         using (TempReceiptScope startFailure = new())

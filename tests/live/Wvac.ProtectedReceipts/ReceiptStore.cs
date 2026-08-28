@@ -433,6 +433,84 @@ internal sealed class ReceiptStore
         });
     }
 
+    internal StoreOutcome RecordSignedAssets(string runId)
+    {
+        return MutateExisting(runId, (runPath, key, state, records) =>
+        {
+            if (state.Manifest.RunId != runId ||
+                state.Phase != ForwardPhase.SignedAssetsReceipt ||
+                !state.ForwardAllowed ||
+                !state.ActiveMutationIds.Contains(
+                    "create-test-certificate",
+                    StringComparer.Ordinal) ||
+                !state.ActiveMutationIds.Contains(
+                    "create-signed-assets",
+                    StringComparer.Ordinal))
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            MutationSelectorFacts certificate =
+                state.ReadMutationSelectorFacts("create-test-certificate");
+            MutationSelectorFacts assets =
+                state.ReadMutationSelectorFacts("create-signed-assets");
+            if (certificate.PartialRealization || assets.PartialRealization ||
+                certificate.CertificatePublicDerSha256 is null ||
+                certificate.CertificateThumbprintSha256 is null ||
+                certificate.CertificateKeyContainerSha256 is null ||
+                certificate.CertificateStoreSetSha256 is null ||
+                assets.SignedInfSha256 is null ||
+                assets.SignedSysSha256 is null ||
+                assets.SignedCatSha256 is null ||
+                assets.SignedAssetState != "present")
+            {
+                throw new ReceiptException(Reason.TransitionRejected);
+            }
+
+            string packagePath = Path.Combine(runPath, AssetsName, PackageAssetName);
+            using PackageFileCustody package = OpenPackageFileCustody(
+                packagePath,
+                state.Manifest.PackageSha256["inf"]);
+            RequireCustodyMatchesSelector(package, assets, Reason.UnsafeStorage);
+            ValidatePackageDirectoryEntries(packagePath, allowPartial: false);
+            using DigestKeyEnvelopeCustody digestKey = new(runPath);
+            if (!package.ConfirmCurrent() || !digestKey.ConfirmCurrent())
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                ["canonicalPackageBindingSha256"] = BindingDigests.Package(state.Manifest),
+                ["signedInfSha256"] = package.InfSha256,
+                ["signedSysSha256"] = package.SysSha256,
+                ["signedCatSha256"] = package.CatSha256,
+                ["certificatePublicDerSha256"] =
+                    certificate.CertificatePublicDerSha256,
+                ["certificateThumbprintSha256"] =
+                    certificate.CertificateThumbprintSha256,
+                ["certificateKeyContainerSha256"] =
+                    certificate.CertificateKeyContainerSha256,
+                ["certificateStoreSetSha256"] =
+                    certificate.CertificateStoreSetSha256,
+                ["dpapiEnvelopeSha256"] = digestKey.Sha256,
+                ["pass"] = true,
+            });
+            AppendLocked(
+                runPath,
+                key,
+                state,
+                records,
+                new AppendRequest(runId, "signed-assets", payload));
+            if (!package.ConfirmCurrent() || !digestKey.ConfirmCurrent())
+            {
+                throw new ReceiptException(
+                    Reason.StorageFailure,
+                    receiptStoreMutated: true);
+            }
+        });
+    }
+
     internal void AppendProtocolRecordForSelfTest(string kind, JsonElement payload)
     {
         if (_production || (kind != AppendIntentKind && kind != AppendCommitKind))
@@ -3064,6 +3142,94 @@ internal sealed class ReceiptStore
             finally
             {
                 CryptographicOperations.ZeroMemory(digest);
+                stream.Position = 0;
+            }
+        }
+    }
+
+    private sealed class DigestKeyEnvelopeCustody : IDisposable
+    {
+        private FileStream? _stream;
+
+        internal DigestKeyEnvelopeCustody(string runPath)
+        {
+            string assetsPath = Path.Combine(runPath, AssetsName);
+            PathGuard.RequireNoReparse(assetsPath);
+            ProtectedAcl.VerifyDirectory(assetsPath);
+            string path = Path.Combine(assetsPath, DigestKeyAssetName);
+            PathGuard.RequireNoReparse(path);
+            ProtectedAcl.VerifyFile(path);
+            try
+            {
+                _stream = new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    bufferSize: 4096,
+                    FileOptions.RandomAccess);
+                Sha256 = ReadAndValidate(_stream);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        internal string Sha256 { get; } = string.Empty;
+
+        internal bool ConfirmCurrent()
+        {
+            try
+            {
+                return _stream is not null &&
+                    string.Equals(ReadAndValidate(_stream), Sha256, StringComparison.Ordinal);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public void Dispose()
+        {
+            _stream?.Dispose();
+            _stream = null;
+        }
+
+        private static string ReadAndValidate(FileStream stream)
+        {
+            long length = stream.Length;
+            if (length <= 0 || length > ProtectedAssetMaximumBytes)
+            {
+                throw new ReceiptException(Reason.UnsafeStorage);
+            }
+
+            stream.Position = 0;
+            byte[] protectedValue = new byte[checked((int)length)];
+            byte[]? plaintext = null;
+            try
+            {
+                stream.ReadExactly(protectedValue);
+                if (stream.ReadByte() != -1 || stream.Length != length)
+                {
+                    throw new ReceiptException(Reason.UnsafeStorage);
+                }
+                plaintext = CurrentUserDpapi.Unprotect(protectedValue);
+                if (plaintext.Length != DigestKeyPlaintextBytes)
+                {
+                    throw new ReceiptException(Reason.DpapiFailure);
+                }
+                return StrictJson.Sha256Hex(protectedValue);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(protectedValue);
+                if (plaintext is not null)
+                {
+                    CryptographicOperations.ZeroMemory(plaintext);
+                }
                 stream.Position = 0;
             }
         }
