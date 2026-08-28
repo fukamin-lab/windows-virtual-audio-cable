@@ -644,6 +644,13 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 await ExecuteReconcileStartedBitLockerSuspensionAsync(
                     receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.ReadBitLockerSuspended =>
+                await VerifySecurityReadbackAsync(
+                    receiptAuthority,
+                    action,
+                    "bitlocker-suspended",
+                    ProductionProofAdvanceStop.AppendFailureNoRetry,
+                    cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -2412,9 +2419,14 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         bool ready;
         try
         {
-            ready = action == ProductionProofWorkflowAction.ReadPreSecurityBaseline
-                ? receiptAuthority.CanAppendPreSecurityReadbackAsPass(payload)
-                : receiptAuthority.CanAppendSecurityReadbackAsPass(payload);
+            ready = action switch
+            {
+                ProductionProofWorkflowAction.ReadPreSecurityBaseline =>
+                    receiptAuthority.CanAppendPreSecurityReadbackAsPass(payload),
+                ProductionProofWorkflowAction.ReadBitLockerSuspended =>
+                    receiptAuthority.CanAppendBitLockerSuspendedReadbackAsPass(payload),
+                _ => receiptAuthority.CanAppendSecurityReadbackAsPass(payload),
+            };
         }
         catch (ReceiptException)
         {
