@@ -46,6 +46,7 @@ internal sealed record ReadinessFacts(
 internal sealed record SecurityReadbackValidation(
     bool Passed,
     string BootIdentitySha256,
+    string BitLockerVolumeIdentitySha256,
     JsonElement FirstReadiness,
     JsonElement SecondReadiness);
 
@@ -364,6 +365,7 @@ internal static class ManifestV2
             "schema",
             "phase",
             "approvedPinSetSha256",
+            "bitLockerVolumeIdentitySha256",
             "pinSamples",
             "bootIdentitySamples",
             "first",
@@ -410,6 +412,7 @@ internal static class ManifestV2
         return new SecurityReadbackValidation(
             SecurityPhaseMatches(first, baseline, expectedPhase),
             firstBoot,
+            ManifestInput.RequireSha256(value["bitLockerVolumeIdentitySha256"]),
             first.Canonical.Clone(),
             second.Canonical.Clone());
     }
@@ -417,6 +420,7 @@ internal static class ManifestV2
     internal static JsonElement SecurityReadbackPayload(
         string phase,
         string approvedPinSetSha256,
+        string bitLockerVolumeIdentitySha256,
         JsonElement firstPin,
         JsonElement secondPin,
         JsonElement firstBootIdentity,
@@ -427,6 +431,7 @@ internal static class ManifestV2
             ["schema"] = SecurityReadbackSchema,
             ["phase"] = phase,
             ["approvedPinSetSha256"] = approvedPinSetSha256,
+            ["bitLockerVolumeIdentitySha256"] = bitLockerVolumeIdentitySha256,
             ["pinSamples"] = new[] { firstPin, secondPin },
             ["bootIdentitySamples"] = new[] { firstBootIdentity, secondBootIdentity },
             ["first"] = first,

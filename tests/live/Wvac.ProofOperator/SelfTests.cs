@@ -23,6 +23,7 @@ internal static class SelfTests
             ProductionReceiptStoreStepExecutorTests();
             ProductionCertificateCreationDriverIntegrationTests();
             ProductionSignedAssetsCreationDriverIntegrationTests();
+            ProductionPreSecurityReadbackDriverIntegrationTests();
             WindowsSignedAssetsCreationPortPureTests();
             ProductionReceiptIndexDriverIntegrationTests();
             ProductionJournalAbortDriverIntegrationTests();
@@ -536,17 +537,20 @@ internal static class SelfTests
                 nameof(ProductionProofWorkflowPhase.PreSecurityReadback));
             Require(committedBeforeThrow.RecordCount == recordCountBefore + 2);
 
+            FakeSecurityRestorationPort unavailableReadback = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('a', 64)));
             ProductionProofWorkflowDriver freshDriver = new(
-                new ProductionReceiptStoreStepExecutor(
-                    new FakeCertificateCreationPort(
-                        CompleteCertificateCreationObservation()),
-                    new FakeSignedAssetsCreationPort(inf, sys, cat)));
+                new ProductionReceiptStoreStepExecutor(unavailableReadback));
             WorkflowStepResult freshStopped = freshDriver.AdvanceAsync(
                 committedBeforeThrow.Facade,
                 after,
                 CancellationToken.None).GetAwaiter().GetResult();
             Require(!freshStopped.Succeeded &&
-                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+                freshStopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(unavailableReadback.ReadbackCount == 1);
             Require(committedBeforeThrow.RecordCount == recordCountBefore + 2);
             Require(committedBeforeThrow.Facade.Verify().Phase ==
                 nameof(ProductionProofWorkflowPhase.PreSecurityReadback));
@@ -663,6 +667,281 @@ internal static class SelfTests
         Require(ProductionProofWorkflowDispatch.Select(current).Action ==
             ProductionProofWorkflowAction.CreateSignedAssets);
         return driver;
+    }
+
+    private static void ProductionPreSecurityReadbackDriverIntegrationTests()
+    {
+        byte[] inf = Encoding.UTF8.GetBytes("pre-security-test-inf");
+        byte[] sys = Encoding.UTF8.GetBytes("pre-security-test-sys");
+        byte[] cat = Encoding.UTF8.GetBytes("pre-security-test-cat");
+
+        using (TempReceiptScope scope = new())
+        {
+            PreparePreSecurityReadbackScope(scope, inf, sys, cat);
+            JsonElement payload = PreSecurityReadbackPayload(scope);
+            FakeSecurityRestorationPort port = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('a', 64)),
+                new SecurityRestorationReadback(
+                    true,
+                    payload,
+                    PreSecurityVolumeIdentitySha256()));
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                ProductionProofWorkflowAction.ReadPreSecurityBaseline);
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(result.Succeeded && result.Reason == OperatorReason.Ok);
+            Require(result.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(after.Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerStarted));
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(port.ReadbackCount == 1 && port.RestoreCount == 0 &&
+                port.BitLockerRestoreCount == 0);
+        }
+
+        using (TempReceiptScope wrongAction = new())
+        {
+            InitializeReceipt(wrongAction, out _, inf, sys, cat);
+            FakeSecurityRestorationPort port = PreSecurityReadbackPort(wrongAction);
+            int recordCountBefore = wrongAction.RecordCount;
+            ProductionProofExecutionOutcome outcome =
+                new ProductionReceiptStoreStepExecutor(port).ExecuteAsync(
+                    wrongAction.Facade,
+                    ProductionProofWorkflowAction.ReadPreSecurityBaseline,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!outcome.Succeeded &&
+                outcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.ReadbackCount == 0);
+            Require(wrongAction.RecordCount == recordCountBefore);
+        }
+
+        using (TempReceiptScope evidenceFailure = new())
+        {
+            PreparePreSecurityReadbackScope(evidenceFailure, inf, sys, cat);
+            FakeSecurityRestorationPort port = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('b', 64)),
+                new SecurityRestorationReadback(
+                    true,
+                    PreSecurityReadbackPayload(evidenceFailure, pass: false),
+                    PreSecurityVolumeIdentitySha256()));
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            int recordCountBefore = evidenceFailure.RecordCount;
+            WorkflowStepResult outcome = driver.AdvanceAsync(
+                evidenceFailure.Facade,
+                evidenceFailure.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!outcome.Succeeded &&
+                outcome.Reason == OperatorReason.EvidenceGateFailed &&
+                outcome.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.ReadbackCount == 1);
+            Require(evidenceFailure.RecordCount == recordCountBefore);
+            Require(evidenceFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.PreSecurityReadback));
+        }
+
+        using (TempReceiptScope missingVolumeIdentity = new())
+        {
+            PreparePreSecurityReadbackScope(missingVolumeIdentity, inf, sys, cat);
+            JsonElement payload = PreSecurityReadbackPayload(missingVolumeIdentity);
+            FakeSecurityRestorationPort port = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('d', 64)),
+                new SecurityRestorationReadback(true, payload));
+            int recordCountBefore = missingVolumeIdentity.RecordCount;
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(port)).AdvanceAsync(
+                    missingVolumeIdentity.Facade,
+                    missingVolumeIdentity.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.ReadbackCount == 1);
+            Require(missingVolumeIdentity.RecordCount == recordCountBefore);
+        }
+
+        using (TempReceiptScope driftedVolumeIdentity = new())
+        {
+            PreparePreSecurityReadbackScope(driftedVolumeIdentity, inf, sys, cat);
+            JsonElement payload = PreSecurityReadbackPayload(driftedVolumeIdentity);
+            FakeSecurityRestorationPort port = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('e', 64)),
+                new SecurityRestorationReadback(true, payload, new string('f', 64)));
+            int recordCountBefore = driftedVolumeIdentity.RecordCount;
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(port)).AdvanceAsync(
+                    driftedVolumeIdentity.Facade,
+                    driftedVolumeIdentity.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.ReadbackCount == 1);
+            Require(driftedVolumeIdentity.RecordCount == recordCountBefore);
+        }
+
+        using (TempReceiptScope malformedPayload = new())
+        {
+            PreparePreSecurityReadbackScope(malformedPayload, inf, sys, cat);
+            FakeSecurityRestorationPort port = new(
+                new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.Succeeded,
+                    0,
+                    new string('1', 64)),
+                new SecurityRestorationReadback(
+                    true,
+                    StrictJson.ToElement(Array.Empty<object>()),
+                    PreSecurityVolumeIdentitySha256()));
+            int recordCountBefore = malformedPayload.RecordCount;
+            WorkflowStepResult stopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(port)).AdvanceAsync(
+                    malformedPayload.Facade,
+                    malformedPayload.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(port.ReadbackCount == 1);
+            Require(malformedPayload.RecordCount == recordCountBefore);
+        }
+
+        using (TempReceiptScope preWriteFailure = new())
+        {
+            PreparePreSecurityReadbackScope(preWriteFailure, inf, sys, cat);
+            FakeSecurityRestorationPort firstPort =
+                PreSecurityReadbackPort(preWriteFailure);
+            ProductionProofWorkflowDriver firstDriver = new(
+                new ProductionReceiptStoreStepExecutor(firstPort));
+            int recordCountBefore = preWriteFailure.RecordCount;
+            preWriteFailure.Store.CrashPoint = AtomicWriteCrashPoint.BeforeTempCreate;
+            WorkflowStepResult stopped = firstDriver.AdvanceAsync(
+                preWriteFailure.Facade,
+                preWriteFailure.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!stopped.Succeeded &&
+                stopped.Reason == OperatorReason.StateUnavailable &&
+                stopped.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(firstPort.ReadbackCount == 1);
+            Require(preWriteFailure.RecordCount == recordCountBefore);
+            Require(preWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.PreSecurityReadback));
+
+            FakeSecurityRestorationPort freshPort =
+                PreSecurityReadbackPort(preWriteFailure);
+            WorkflowStepResult recovered = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(freshPort)).AdvanceAsync(
+                    preWriteFailure.Facade,
+                    preWriteFailure.Facade.Verify(),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(recovered.Succeeded &&
+                recovered.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(freshPort.ReadbackCount == 1);
+            Require(preWriteFailure.RecordCount == recordCountBefore + 2);
+            Require(preWriteFailure.Facade.Verify().Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerStarted));
+        }
+
+        using (TempReceiptScope committedBeforeThrow = new())
+        {
+            PreparePreSecurityReadbackScope(committedBeforeThrow, inf, sys, cat);
+            FakeSecurityRestorationPort port =
+                PreSecurityReadbackPort(committedBeforeThrow);
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(port));
+            int recordCountBefore = committedBeforeThrow.RecordCount;
+            committedBeforeThrow.Store.CrashPoint =
+                AtomicWriteCrashPoint.AfterCommitAtomicRename;
+            WorkflowStepResult committed = driver.AdvanceAsync(
+                committedBeforeThrow.Facade,
+                committedBeforeThrow.Facade.Verify(),
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(committed.Succeeded &&
+                committed.Stop == ProductionProofAdvanceStop.StepBoundary);
+            Require(port.ReadbackCount == 1);
+            Require(committedBeforeThrow.RecordCount == recordCountBefore + 2);
+            RecoverySnapshot after = committedBeforeThrow.Facade.Verify();
+            Require(after.Phase ==
+                nameof(ProductionProofWorkflowPhase.BitLockerStarted));
+
+            FakeSecurityRestorationPort freshPort =
+                PreSecurityReadbackPort(committedBeforeThrow);
+            WorkflowStepResult freshStopped = new ProductionProofWorkflowDriver(
+                new ProductionReceiptStoreStepExecutor(freshPort)).AdvanceAsync(
+                    committedBeforeThrow.Facade,
+                    after,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(!freshStopped.Succeeded &&
+                freshStopped.Stop == ProductionProofAdvanceStop.ExecutionUnavailable);
+            Require(freshPort.ReadbackCount == 0);
+            Require(committedBeforeThrow.RecordCount == recordCountBefore + 2);
+        }
+    }
+
+    private static FakeSecurityRestorationPort PreSecurityReadbackPort(
+        TempReceiptScope scope) => new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('c', 64)),
+            new SecurityRestorationReadback(
+                true,
+                PreSecurityReadbackPayload(scope),
+                PreSecurityVolumeIdentitySha256()));
+
+    private static string PreSecurityVolumeIdentitySha256() =>
+        Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                "pre-security")
+            .GetProperty("bitLockerVolumeIdentitySha256")
+            .GetString()!;
+
+    private static JsonElement PreSecurityReadbackPayload(
+        TempReceiptScope scope,
+        bool pass = true) => Wvac.ProtectedReceipts.SelfTests
+            .SecurityReadbackForOperatorSelfTest(
+                "pre-security",
+                pass,
+                manifest: scope.Facade.ReadManifest());
+
+    private static void PreparePreSecurityReadbackScope(
+        TempReceiptScope scope,
+        byte[] inf,
+        byte[] sys,
+        byte[] cat)
+    {
+        FakeSignedAssetsCreationPort signedAssetsPort = new(inf, sys, cat);
+        ProductionProofWorkflowDriver driver = PrepareSignedAssetsScope(
+            scope, inf, sys, cat, signedAssetsPort);
+        WorkflowStepResult created = driver.AdvanceAsync(
+            scope.Facade,
+            scope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(created.Succeeded);
+        WorkflowStepResult recorded = driver.AdvanceAsync(
+            scope.Facade,
+            scope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(recorded.Succeeded);
+        Require(scope.Facade.Verify().Phase ==
+            nameof(ProductionProofWorkflowPhase.PreSecurityReadback));
     }
 
     private static void WindowsSignedAssetsCreationPortPureTests()
@@ -1958,9 +2237,16 @@ internal static class SelfTests
                 CompletedProcess(new FakeProcessDefinition(0, privateReadback)),
                 CompletedProcess(new FakeProcessDefinition(0, privateReadback)),
             ]);
+            FakeSecurityRestorationProcessSession preSecuritySession = new(
+                pinBytes,
+                pinBytes,
+            [
+                CompletedProcess(new FakeProcessDefinition(0, privateReadback)),
+                CompletedProcess(new FakeProcessDefinition(0, privateReadback)),
+            ]);
             WindowsSecurityRestorationPort port = new(
                 new FakeSecurityRestorationProcessSessionFactory(
-                    [restoreSession, readbackSession]));
+                    [restoreSession, readbackSession, preSecuritySession]));
             TestSigningRestorationObservation restored =
                 port.RestoreTestSigningOnceAsync(
                     binding,
@@ -1991,6 +2277,19 @@ internal static class SelfTests
                 "testsigning-restored");
             Require(readbackPayload.GetProperty("bootIdentitySamples")
                 .GetArrayLength() == 2);
+
+            SecurityRestorationReadback preSecurity = port.CollectReadbackAsync(
+                "pre-security",
+                manifest.ApprovedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(preSecurity.Valid && preSecurity.Payload is not null);
+            JsonElement preSecurityPayload = preSecurity.Payload ??
+                throw new InvalidOperationException();
+            Require(preSecurityPayload.GetProperty("phase").GetString() ==
+                "pre-security");
+            Require(preSecuritySession.Requests.Count == 2);
+            Require(preSecuritySession.Requests.All(request =>
+                request.Operation == FixedProcessOperation.CollectPrivateSecurityReadback));
 
             JsonElement selector = binding.Selector.CloneJsonElement();
             JsonElement crossCaseSelector = StrictJson.ToElement(
@@ -8945,7 +9244,8 @@ internal static class SelfTests
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Require(phase is "testsigning-restored" or "secure-boot-on" or "bitlocker-on");
+            Require(phase is "pre-security" or "testsigning-restored" or
+                "secure-boot-on" or "bitlocker-on");
             Require(ContractPatterns.IsSha256(expectedPinSetSha256));
             ReadbackCount++;
             return ValueTask.FromResult(

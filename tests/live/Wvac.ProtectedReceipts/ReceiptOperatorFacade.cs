@@ -870,6 +870,9 @@ internal sealed class ReceiptOperatorFacade
     internal bool CanAppendSecurityReadbackAsPass(JsonElement payload) =>
         _store.CanAppendSecurityReadbackAsPass(payload);
 
+    internal bool CanAppendPreSecurityReadbackAsPass(JsonElement payload) =>
+        _store.CanAppendPreSecurityReadbackAsPass(payload);
+
     internal RecoverySnapshot RecordCertificateMutationStarted(string evidenceSha256)
     {
         JsonElement payload = StrictJson.ToElement(new Dictionary<string, object?>

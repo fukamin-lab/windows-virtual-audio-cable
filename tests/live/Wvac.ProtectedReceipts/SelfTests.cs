@@ -366,6 +366,7 @@ internal static class SelfTests
         JsonElement readback = ManifestV2.SecurityReadbackPayload(
             "pre-security",
             explicitOffInput.ApprovedPinSetSha256,
+            Hash("bitlocker-volume-identity"),
             pin,
             pin,
             boot,
@@ -378,6 +379,8 @@ internal static class SelfTests
             explicitOffInput.SecurityBaseline,
             explicitOffInput.ApprovedPinSetSha256);
         Require(validation.Passed);
+        Require(validation.BitLockerVolumeIdentitySha256 ==
+            Hash("bitlocker-volume-identity"));
 
         ExpectReason(
             () => ManifestV2.ValidateSecurityReadback(
@@ -385,6 +388,22 @@ internal static class SelfTests
                 "pre-security",
                 explicitOffInput.SecurityBaseline,
                 explicitOffInput.ApprovedPinSetSha256),
+            Reason.TransitionRejected);
+
+        JournalState volumeBound = NewState();
+        ApplyMutationPair(
+            volumeBound, "create-test-certificate", "remove-test-certificate");
+        ApplyMutationPair(
+            volumeBound, "create-signed-assets", "remove-signed-assets");
+        volumeBound.Apply("signed-assets", SignedAssetsPayload(volumeBound.Manifest));
+        volumeBound.Apply("security-readback", SecurityPayload("pre-security"));
+        ApplyMutationPair(volumeBound, "suspend-bitlocker", "resume-bitlocker");
+        ExpectReason(
+            () => volumeBound.Apply(
+                "security-readback",
+                SecurityPayload(
+                    "bitlocker-suspended",
+                    bitLockerVolumeIdentitySha256: Hash("other-bitlocker-volume"))),
             Reason.TransitionRejected);
         JsonElement otherBoot = ManifestV2.BootIdentityForSelfTest("2026-08-22T00:00:01Z");
         ExpectReason(
@@ -4966,7 +4985,8 @@ internal static class SelfTests
         string phase,
         bool pass = true,
         string? bootTimeOverride = null,
-        StoredManifest? manifest = null)
+        StoredManifest? manifest = null,
+        string? bitLockerVolumeIdentitySha256 = null)
     {
         StoredManifest selectedManifest = manifest ?? TestStoredManifest();
         JsonElement sample = TestReadinessSample(phase, drift: !pass);
@@ -4984,6 +5004,7 @@ internal static class SelfTests
         return ManifestV2.SecurityReadbackPayload(
             phase,
             selectedManifest.ApprovedPinSetSha256,
+            bitLockerVolumeIdentitySha256 ?? Hash("bitlocker-volume-identity"),
             pin,
             pin,
             boot,
@@ -4995,8 +5016,15 @@ internal static class SelfTests
     internal static JsonElement SecurityReadbackForOperatorSelfTest(
         string phase,
         bool pass = true,
-        string? bootTimeOverride = null) =>
-        SecurityPayload(phase, pass, bootTimeOverride);
+        string? bootTimeOverride = null,
+        StoredManifest? manifest = null,
+        string? bitLockerVolumeIdentitySha256 = null) =>
+        SecurityPayload(
+            phase,
+            pass,
+            bootTimeOverride,
+            manifest,
+            bitLockerVolumeIdentitySha256);
 
     internal static JsonElement ReadinessForOperatorSelfTest(
         string phase,

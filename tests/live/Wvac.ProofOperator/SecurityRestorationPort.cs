@@ -348,7 +348,8 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
         string expectedPinSetSha256,
         CancellationToken cancellationToken)
     {
-        if (phase is not ("testsigning-restored" or "secure-boot-on" or "bitlocker-on") ||
+        if (phase is not ("pre-security" or "testsigning-restored" or
+                "secure-boot-on" or "bitlocker-on") ||
             !ContractPatterns.IsSha256(expectedPinSetSha256))
         {
             return SecurityRestorationReadback.Unknown;
@@ -560,6 +561,7 @@ internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
         PrivateSecuritySample second) => ManifestV2.SecurityReadbackPayload(
             phase,
             expectedPinSetSha256,
+            first.BitLockerVolumeIdentitySha256,
             firstPin,
             secondPin,
             ManifestV2.CreateBootIdentity(first.BootTimeUtc),

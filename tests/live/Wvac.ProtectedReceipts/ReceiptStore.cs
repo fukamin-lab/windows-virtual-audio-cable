@@ -326,6 +326,25 @@ internal sealed class ReceiptStore
                 before.ActiveMutationIds.Count == after.ActiveMutationIds.Count + 1;
         });
 
+    internal bool CanAppendPreSecurityReadbackAsPass(JsonElement payload) =>
+        WithVerifiedActiveRun((_, _, state) =>
+        {
+            RecoverySnapshot before = state.ToRecoverySnapshot();
+            state.Apply("security-readback", payload.Clone());
+            RecoverySnapshot after = state.ToRecoverySnapshot();
+            return before.Phase == nameof(ForwardPhase.PreSecurityReadback) &&
+                after.Phase == nameof(ForwardPhase.BitLockerStarted) &&
+                before.ActiveMutationIds.SequenceEqual(
+                    after.ActiveMutationIds,
+                    StringComparer.Ordinal) &&
+                before.RequiredSecurityReadbacks.SequenceEqual(
+                    after.RequiredSecurityReadbacks,
+                    StringComparer.Ordinal) &&
+                before.PendingRollbackAttempts.SequenceEqual(
+                    after.PendingRollbackAttempts,
+                    StringComparer.Ordinal);
+        });
+
     private void AppendLocked(
         string runPath,
         byte[] key,

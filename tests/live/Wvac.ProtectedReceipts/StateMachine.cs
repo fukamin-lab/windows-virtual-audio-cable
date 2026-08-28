@@ -273,6 +273,7 @@ internal sealed class JournalState
     private readonly List<string> _requiredSecurityForwards = [];
     private readonly List<string> _pendingRollbackInverses = [];
     private string? _lastSecurityBootIdentitySha256;
+    private string? _securityBitLockerVolumeIdentitySha256;
     private string? _lastSecurityPhase;
     private string? _testSigningOnReadbackSha256;
     private string? _installObserverRunSetId;
@@ -854,13 +855,16 @@ internal sealed class JournalState
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
-        if (!validation.Passed || !SecurityBootTransitionMatches(
-                expectedPhase, validation.BootIdentitySha256))
+        if (!validation.Passed ||
+            !SecurityVolumeIdentityMatches(validation.BitLockerVolumeIdentitySha256) ||
+            !SecurityBootTransitionMatches(expectedPhase, validation.BootIdentitySha256))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
 
         _lastSecurityBootIdentitySha256 = validation.BootIdentitySha256;
+        _securityBitLockerVolumeIdentitySha256 =
+            validation.BitLockerVolumeIdentitySha256;
         _lastSecurityPhase = expectedPhase;
 
         if (expectedPhase == "testsigning-on")
@@ -894,6 +898,10 @@ internal sealed class JournalState
             _ => false,
         };
     }
+
+    private bool SecurityVolumeIdentityMatches(string volumeIdentitySha256) =>
+        _securityBitLockerVolumeIdentitySha256 is null ||
+        volumeIdentitySha256 == _securityBitLockerVolumeIdentitySha256;
 
     private void ApplyInstallWindowStart(string kind, JsonElement payload)
     {
@@ -3290,6 +3298,7 @@ internal sealed class JournalState
         _requiredSecurityReadbacks.RemoveAt(0);
         _requiredSecurityForwards.RemoveAt(0);
         bool semanticPass = pass.Passed &&
+            SecurityVolumeIdentityMatches(pass.BitLockerVolumeIdentitySha256) &&
             SecurityBootTransitionMatches(expectedPhase, pass.BootIdentitySha256);
         _lastSecurityBootIdentitySha256 = pass.BootIdentitySha256;
         _lastSecurityPhase = expectedPhase;
@@ -3300,6 +3309,8 @@ internal sealed class JournalState
         }
         else
         {
+            _securityBitLockerVolumeIdentitySha256 =
+                pass.BitLockerVolumeIdentitySha256;
             _activeMutations.Remove(forward);
         }
     }
@@ -3333,8 +3344,9 @@ internal sealed class JournalState
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
-        if (!pass.Passed || !SecurityBootTransitionMatches(
-                expectedPhase, pass.BootIdentitySha256))
+        if (!pass.Passed ||
+            !SecurityVolumeIdentityMatches(pass.BitLockerVolumeIdentitySha256) ||
+            !SecurityBootTransitionMatches(expectedPhase, pass.BootIdentitySha256))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
@@ -3342,6 +3354,8 @@ internal sealed class JournalState
         _activeMutations.Remove(forward);
         _pendingRollbackInverses.RemoveAt(0);
         _lastSecurityBootIdentitySha256 = pass.BootIdentitySha256;
+        _securityBitLockerVolumeIdentitySha256 =
+            pass.BitLockerVolumeIdentitySha256;
         _lastSecurityPhase = expectedPhase;
     }
 
@@ -3393,6 +3407,8 @@ internal sealed class JournalState
         if (StrictJson.RequireString(value["schema"], 64) !=
                 "WVAC_PROTECTED_FINAL_RESTORATION_V2" ||
             !security.Passed ||
+            !SecurityVolumeIdentityMatches(
+                security.BitLockerVolumeIdentitySha256) ||
             !SecurityBootTransitionMatches("bitlocker-on", security.BootIdentitySha256) ||
             !ManifestV2.FinalResidueMatches(security, Manifest.InitialResidue) ||
             !volumeIdentityMatches ||
@@ -3408,6 +3424,8 @@ internal sealed class JournalState
         }
 
         _lastSecurityBootIdentitySha256 = security.BootIdentitySha256;
+        _securityBitLockerVolumeIdentitySha256 =
+            security.BitLockerVolumeIdentitySha256;
         _lastSecurityPhase = "bitlocker-on";
         FinalRestorationRecorded = true;
     }

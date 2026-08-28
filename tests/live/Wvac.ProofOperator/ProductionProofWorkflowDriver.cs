@@ -604,6 +604,13 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 ExecuteReconcileStartedSignedAssets(receiptAuthority),
             ProductionProofWorkflowAction.RecordSignedAssets =>
                 ExecuteRecordSignedAssets(receiptAuthority),
+            ProductionProofWorkflowAction.ReadPreSecurityBaseline =>
+                await VerifySecurityReadbackAsync(
+                    receiptAuthority,
+                    action,
+                    "pre-security",
+                    ProductionProofAdvanceStop.AppendFailureNoRetry,
+                    cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
             ProductionProofWorkflowAction.RecordInterruptedInstallWindowAbort or
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
@@ -2168,10 +2175,26 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         }
 
         System.Text.Json.JsonElement payload = readback.Payload.Value;
+        if (action == ProductionProofWorkflowAction.ReadPreSecurityBaseline &&
+            (readback.BitLockerVolumeIdentitySha256 is null ||
+             !ContractPatterns.IsSha256(readback.BitLockerVolumeIdentitySha256) ||
+             payload.ValueKind != System.Text.Json.JsonValueKind.Object ||
+             !payload.TryGetProperty(
+                 "bitLockerVolumeIdentitySha256",
+                 out System.Text.Json.JsonElement recordedVolumeIdentity) ||
+             recordedVolumeIdentity.ValueKind != System.Text.Json.JsonValueKind.String ||
+             recordedVolumeIdentity.GetString() !=
+                 readback.BitLockerVolumeIdentitySha256))
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
         bool ready;
         try
         {
-            ready = receiptAuthority.CanAppendSecurityReadbackAsPass(payload);
+            ready = action == ProductionProofWorkflowAction.ReadPreSecurityBaseline
+                ? receiptAuthority.CanAppendPreSecurityReadbackAsPass(payload)
+                : receiptAuthority.CanAppendSecurityReadbackAsPass(payload);
         }
         catch (ReceiptException)
         {
@@ -2194,6 +2217,9 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     ProductionProofExecutionOutcome.PhysicalActionRequired(),
                 ProductionProofAdvanceStop.SecurityReadbackRequired =>
                     ProductionProofExecutionOutcome.SecurityReadbackRequired(),
+                ProductionProofAdvanceStop.AppendFailureNoRetry =>
+                    ProductionProofExecutionOutcome.AppendFailure(
+                        OperatorReason.EvidenceGateFailed),
                 _ => ProductionProofExecutionOutcome.AppendFailure(
                     OperatorReason.StateUnavailable),
             };
