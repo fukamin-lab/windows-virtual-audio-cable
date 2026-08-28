@@ -311,6 +311,21 @@ internal sealed class ReceiptStore
             AppendLocked(runPath, key, state, records, request));
     }
 
+    internal bool CanAppendSecurityReadbackAsPass(JsonElement payload) =>
+        WithVerifiedActiveRun((_, _, state) =>
+        {
+            RecoverySnapshot before = state.ToRecoverySnapshot();
+            state.Apply("security-readback", payload.Clone());
+            RecoverySnapshot after = state.ToRecoverySnapshot();
+            bool consumedOneGate =
+                before.RequiredSecurityReadbacks.Count ==
+                    after.RequiredSecurityReadbacks.Count + 1 ||
+                before.PendingRollbackAttempts.Count ==
+                    after.PendingRollbackAttempts.Count + 1;
+            return consumedOneGate &&
+                before.ActiveMutationIds.Count == after.ActiveMutationIds.Count + 1;
+        });
+
     private void AppendLocked(
         string runPath,
         byte[] key,
@@ -723,6 +738,30 @@ internal sealed class ReceiptStore
 
         return WithVerifiedActiveRun((_, _, state) =>
             new ExactRollbackSelector(state.ReadExactActiveRollbackSelector(forwardId)));
+    }
+
+    internal ExactTestSigningRollbackBinding ReadExactTestSigningRollbackBinding()
+    {
+        return WithVerifiedActiveRun((_, _, state) =>
+        {
+            JsonElement security = state.Manifest.SecurityBaseline;
+            bool elementPresent = security
+                .GetProperty("bcdTestSigningElementPresent").GetBoolean();
+            JsonElement elementValue = security.GetProperty("bcdTestSigningValue");
+            bool? expectedElementValue = elementValue.ValueKind == JsonValueKind.Null
+                ? null
+                : elementValue.GetBoolean();
+            return new ExactTestSigningRollbackBinding(
+                new ExactRollbackSelector(
+                    state.ReadExactActiveRollbackSelector("enable-testsigning")),
+                state.Manifest.RunId,
+                state.ManifestSha256,
+                state.Manifest.TargetScopeSha256,
+                BindingDigests.SourceAndPackage(state.Manifest),
+                state.Manifest.BaselineSha256,
+                elementPresent,
+                expectedElementValue);
+        });
     }
 
     internal void CreateDigestKeyAsset(ReadOnlySpan<byte> plaintextKey)

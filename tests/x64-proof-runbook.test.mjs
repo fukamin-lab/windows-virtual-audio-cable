@@ -309,6 +309,15 @@ test("runbook forbids broad or second-hypothesis mutation", () => {
   assert.doesNotMatch(runbook, /OLD-RUN-ID|d79c12d|WvacBuild/iu);
 });
 
+test("security restoration is attempt-first, fixed-argv, physical, and fresh-readback bound", () => {
+  assert.match(runbook, /durably appends both TESTSIGNING and Secure Boot attempts/iu);
+  assert.match(runbook, /baseline element absent: `& \$bcdedit \/deletevalue '\{current\}' testsigning`/iu);
+  assert.match(runbook, /baseline element present and explicit Off: `& \$bcdedit \/set '\{current\}' testsigning off`/iu);
+  assert.match(runbook, /attempt-outcome-ambiguous/iu);
+  assert.match(runbook, /Secure Boot remains a physical Owner action/iu);
+  assert.match(runbook, /private security-readback mode/iu);
+});
+
 test("every proof executable is resolved from a fixed path and never launched by bare name", () => {
   for (const variable of [
     "observerNode",

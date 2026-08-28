@@ -2245,7 +2245,10 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
     private static readonly FixedProcessOperation[] SessionOperationValues =
     [
         FixedProcessOperation.CollectReadiness,
+        FixedProcessOperation.CollectPrivateSecurityReadback,
         FixedProcessOperation.DeleteDriverPackage,
+        FixedProcessOperation.RestoreTestSigningAbsent,
+        FixedProcessOperation.RestoreTestSigningExplicitOff,
         FixedProcessOperation.ProtectedReceiptsRootAbsent,
         FixedProcessOperation.ProtectedReceiptsSelftest,
         FixedProcessOperation.LiveAudioSnapshotDigest,
@@ -2272,6 +2275,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
     private readonly string _systemRoot;
     private readonly string _cmd;
     private readonly string _pnputil;
+    private readonly string _bcdedit;
     private readonly string _userProfile;
     private readonly string _appData;
     private readonly string _localAppData;
@@ -2304,6 +2308,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             throw new OperatorException(OperatorReason.ProcessRejected));
         _cmd = Combine(_systemDirectory, "cmd.exe");
         _pnputil = Combine(_systemDirectory, "pnputil.exe");
+        _bcdedit = Combine(_systemDirectory, "bcdedit.exe");
         _userProfile = ExactFullPath(Environment.GetFolderPath(
             Environment.SpecialFolder.UserProfile));
         _appData = ExactFullPath(Environment.GetFolderPath(
@@ -2405,6 +2410,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
                 "Wvac.ProtectedReceipts.exe"),
             FixedExecutable.LiveAudio => Combine(_liveOutput, "Wvac.LiveAudio.exe"),
             FixedExecutable.PnpUtil => _pnputil,
+            FixedExecutable.BcdEdit => _bcdedit,
             _ => throw new OperatorException(OperatorReason.ProcessRejected),
         };
         string workingDirectory = operation == FixedProcessOperation.ChappyObserverPreflight
@@ -2504,6 +2510,8 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         IReadOnlyList<FixedBindingPath> pnputilClosure = CreatePnpUtilExecutableClosure(
             _systemDirectory,
             _pnputil);
+        IReadOnlyList<FixedBindingPath> bcdeditClosure =
+            [PathFile("system/bcdedit.exe", _bcdedit)];
         FixedBindingPath[] outputMemberships =
         [
             receiptClosure.Single(static path =>
@@ -2570,8 +2578,14 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         }
         result.Add(FixedProcessOperation.CollectReadiness, Unique([
             .. readinessClosure, .. outputMemberships, .. loaderSearchClosure]));
+        result.Add(FixedProcessOperation.CollectPrivateSecurityReadback, Unique([
+            .. readinessClosure, .. outputMemberships, .. loaderSearchClosure]));
         result.Add(FixedProcessOperation.DeleteDriverPackage, Unique([
             .. pnputilClosure, .. outputMemberships]));
+        result.Add(FixedProcessOperation.RestoreTestSigningAbsent, Unique([
+            .. bcdeditClosure, .. outputMemberships]));
+        result.Add(FixedProcessOperation.RestoreTestSigningExplicitOff, Unique([
+            .. bcdeditClosure, .. outputMemberships]));
         result.Add(FixedProcessOperation.ProtectedReceiptsRootAbsent, Unique([
             .. receiptClosure.Where(static path =>
                 path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
@@ -2986,9 +3000,12 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
 
     private static FixedExecutable ExpectedExecutable(FixedProcessOperation operation) => operation switch
     {
-        FixedProcessOperation.CollectPins or FixedProcessOperation.CollectReadiness =>
+        FixedProcessOperation.CollectPins or FixedProcessOperation.CollectReadiness or
+        FixedProcessOperation.CollectPrivateSecurityReadback =>
             FixedExecutable.WindowsPowerShell,
         FixedProcessOperation.DeleteDriverPackage => FixedExecutable.PnpUtil,
+        FixedProcessOperation.RestoreTestSigningAbsent or
+        FixedProcessOperation.RestoreTestSigningExplicitOff => FixedExecutable.BcdEdit,
         FixedProcessOperation.ChappyObserverPreflight => FixedExecutable.Node,
         FixedProcessOperation.ProtectedReceiptsRootAbsent or
         FixedProcessOperation.ProtectedReceiptsSelftest => FixedExecutable.ProtectedReceipts,

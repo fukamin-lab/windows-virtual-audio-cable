@@ -352,15 +352,23 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
     private const string CertificateInverseId = "remove-test-certificate";
     private const string SignedAssetsForwardId = "create-signed-assets";
     private const string SignedAssetsInverseId = "remove-signed-assets";
+    private const string TestSigningForwardId = "enable-testsigning";
+    private const string TestSigningInverseId = "restore-testsigning";
+    private const string SecureBootForwardId = "disable-secure-boot";
+    private const string SecureBootInverseId = "enable-secure-boot";
+    private const string SecurityRestorationEvidenceDomain =
+        "WVAC_PRODUCTION_SECURITY_RESTORATION_V1";
     private readonly IRootDeviceRollbackPort _rootDeviceRollbackPort;
     private readonly IDriverPackageRollbackPort _driverPackageRollbackPort;
     private readonly ICertificateRollbackPort _certificateRollbackPort;
+    private readonly ISecurityRestorationPort _securityRestorationPort;
 
     internal ProductionReceiptStoreStepExecutor()
         : this(
             new WindowsRootDeviceRollbackPort(),
             new WindowsDriverPackageRollbackPort(),
-            new WindowsCertificateRollbackPort())
+            new WindowsCertificateRollbackPort(),
+            new WindowsSecurityRestorationPort())
     {
     }
 
@@ -369,7 +377,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         : this(
             rootDeviceRollbackPort,
             UnavailableDriverPackageRollbackPort.Instance,
-            UnavailableCertificateRollbackPort.Instance)
+            UnavailableCertificateRollbackPort.Instance,
+            UnavailableSecurityRestorationPort.Instance)
     {
     }
 
@@ -379,7 +388,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         : this(
             rootDeviceRollbackPort,
             driverPackageRollbackPort,
-            UnavailableCertificateRollbackPort.Instance)
+            UnavailableCertificateRollbackPort.Instance,
+            UnavailableSecurityRestorationPort.Instance)
     {
     }
 
@@ -387,6 +397,29 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         IRootDeviceRollbackPort rootDeviceRollbackPort,
         IDriverPackageRollbackPort driverPackageRollbackPort,
         ICertificateRollbackPort certificateRollbackPort)
+        : this(
+            rootDeviceRollbackPort,
+            driverPackageRollbackPort,
+            certificateRollbackPort,
+            UnavailableSecurityRestorationPort.Instance)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        ISecurityRestorationPort securityRestorationPort)
+        : this(
+            new WindowsRootDeviceRollbackPort(),
+            new WindowsDriverPackageRollbackPort(),
+            new WindowsCertificateRollbackPort(),
+            securityRestorationPort)
+    {
+    }
+
+    internal ProductionReceiptStoreStepExecutor(
+        IRootDeviceRollbackPort rootDeviceRollbackPort,
+        IDriverPackageRollbackPort driverPackageRollbackPort,
+        ICertificateRollbackPort certificateRollbackPort,
+        ISecurityRestorationPort securityRestorationPort)
     {
         _rootDeviceRollbackPort = rootDeviceRollbackPort ??
             throw new ArgumentNullException(nameof(rootDeviceRollbackPort));
@@ -394,6 +427,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             throw new ArgumentNullException(nameof(driverPackageRollbackPort));
         _certificateRollbackPort = certificateRollbackPort ??
             throw new ArgumentNullException(nameof(certificateRollbackPort));
+        _securityRestorationPort = securityRestorationPort ??
+            throw new ArgumentNullException(nameof(securityRestorationPort));
     }
 
     internal bool UsesExactWindowsRootDeviceRollbackPort() =>
@@ -410,6 +445,11 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
         _certificateRollbackPort.GetType() == typeof(WindowsCertificateRollbackPort) &&
         ((WindowsCertificateRollbackPort)_certificateRollbackPort)
             .UsesExactWindowsNativeApi();
+
+    internal bool UsesExactWindowsSecurityRestorationPort() =>
+        _securityRestorationPort.GetType() == typeof(WindowsSecurityRestorationPort) &&
+        ((WindowsSecurityRestorationPort)_securityRestorationPort)
+            .UsesExactProductionDependencies();
 
     public async ValueTask<ProductionProofExecutionOutcome> ExecuteAsync(
         ReceiptOperatorFacade receiptAuthority,
@@ -434,12 +474,49 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 ExecuteCertificateRollback(receiptAuthority),
             ProductionProofWorkflowAction.RollbackSignedAssets =>
                 ExecuteSignedAssetsRollback(receiptAuthority),
+            ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot =>
+                await ExecuteGroupedSecurityRestorationAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RollbackTestSigning =>
+                await ExecuteTestSigningRestorationAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RollbackSecureBoot =>
+                ExecuteSecureBootRestorationRequest(receiptAuthority),
             ProductionProofWorkflowAction.ReconcilePendingRootDeviceRollback or
             ProductionProofWorkflowAction.ReconcilePendingDriverPackageRollback or
             ProductionProofWorkflowAction.ReconcilePendingCertificateRollback =>
                 ReconcilePendingOrdinaryRollback(receiptAuthority, action),
             ProductionProofWorkflowAction.ReconcilePendingSignedAssetsRollback =>
                 ReconcilePendingSignedAssetsRollback(receiptAuthority),
+            ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback =>
+                ReconcilePendingSecurityAmbiguity(
+                    receiptAuthority,
+                    TestSigningForwardId,
+                    TestSigningInverseId,
+                    action),
+            ProductionProofWorkflowAction.VerifyRequiredTestSigningRestoration =>
+                await VerifySecurityReadbackAsync(
+                    receiptAuthority,
+                    action,
+                    "testsigning-restored",
+                    ProductionProofAdvanceStop.RebootRequired,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.VerifyRequiredSecureBootRestoration =>
+                await VerifySecurityReadbackAsync(
+                    receiptAuthority,
+                    action,
+                    "secure-boot-on",
+                    ProductionProofAdvanceStop.PhysicalActionRequired,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.ReconcilePendingSecureBootRollback =>
+                await VerifySecurityReadbackAsync(
+                    receiptAuthority,
+                    action,
+                    "secure-boot-on",
+                    ProductionProofAdvanceStop.PhysicalActionRequired,
+                    cancellationToken).ConfigureAwait(false),
             _ => ProductionProofExecutionOutcome.Unavailable(),
         };
     }
@@ -838,6 +915,478 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             ? ProductionProofExecutionOutcome.StepCompleted()
             : ProductionProofExecutionOutcome.FirstFailure(
                 OperatorReason.EvidenceGateFailed);
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteTestSigningRestorationAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        ExactTestSigningRollbackBinding binding;
+        string selectorSha256;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RollbackTestSigning)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            binding = receiptAuthority.ReadExactTestSigningRollbackBinding();
+            selectorSha256 = CanonicalSha256(binding.Selector.CloneJsonElement());
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        if (!AppendSecurityAttempt(
+                receiptAuthority,
+                TestSigningForwardId,
+                TestSigningInverseId,
+                selectorSha256))
+        {
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+
+        TestSigningRestorationObservation observation;
+        try
+        {
+            observation = await _securityRestorationPort.RestoreTestSigningOnceAsync(
+                binding,
+                before.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            observation = new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.OutcomeUnknown,
+                null,
+                EvidenceSha256(
+                    SecurityRestorationEvidenceDomain,
+                    "testsigning-port-outcome-unknown"));
+        }
+        if (!Enum.IsDefined(observation.Invocation) ||
+            observation.Invocation == TestSigningRestorationInvocation.OutcomeUnknown ||
+            observation.ActionExitCode is < 0 or > 65_535 ||
+            !ContractPatterns.IsSha256(observation.ProcessEvidenceSha256))
+        {
+            return ClosePendingSecurityAmbiguity(
+                receiptAuthority,
+                TestSigningForwardId,
+                TestSigningInverseId);
+        }
+
+        bool succeeded = observation.Invocation ==
+            TestSigningRestorationInvocation.Succeeded &&
+            observation.ActionExitCode == 0;
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-result",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = TestSigningForwardId,
+                    ["inverseId"] = TestSigningInverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["actionExitCode"] = observation.ActionExitCode,
+                    ["rebootRequired"] = succeeded,
+                    ["readbackSha256"] = observation.ProcessEvidenceSha256,
+                    ["outcome"] = succeeded ? "reboot-pending" : "failed",
+                }));
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot committed = receiptAuthority.Verify();
+                if (succeeded && committed.RequiredSecurityReadbacks.SequenceEqual(
+                        ["testsigning-restored"],
+                        StringComparer.Ordinal))
+                {
+                    return ProductionProofExecutionOutcome.RebootRequired();
+                }
+                if (!succeeded && committed.FailureRecorded)
+                {
+                    return ProductionProofExecutionOutcome.FirstFailure(
+                        OperatorReason.EvidenceGateFailed);
+                }
+            }
+            catch (ReceiptException)
+            {
+            }
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.StateUnavailable);
+        }
+        return succeeded
+            ? ProductionProofExecutionOutcome.RebootRequired()
+            : ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+    }
+
+    private static ProductionProofExecutionOutcome ExecuteSecureBootRestorationRequest(
+        ReceiptOperatorFacade receiptAuthority)
+    {
+        string selectorSha256;
+        try
+        {
+            RecoverySnapshot before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RollbackSecureBoot)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            selectorSha256 = CanonicalSha256(
+                receiptAuthority.ReadExactRollbackSelector(SecureBootForwardId)
+                    .CloneJsonElement());
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        return AppendSecurityAttempt(
+            receiptAuthority,
+            SecureBootForwardId,
+            SecureBootInverseId,
+            selectorSha256)
+                ? ProductionProofExecutionOutcome.PhysicalActionRequired()
+                : ProductionProofExecutionOutcome.FirstFailure(
+                    OperatorReason.EvidenceGateFailed);
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteGroupedSecurityRestorationAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        ExactTestSigningRollbackBinding testSigningBinding;
+        string testSigningSelectorSha256;
+        string secureBootSelectorSha256;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+            testSigningBinding = receiptAuthority
+                .ReadExactTestSigningRollbackBinding();
+            testSigningSelectorSha256 = CanonicalSha256(
+                testSigningBinding.Selector.CloneJsonElement());
+            secureBootSelectorSha256 = CanonicalSha256(
+                receiptAuthority.ReadExactRollbackSelector(SecureBootForwardId)
+                    .CloneJsonElement());
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        if (!AppendSecurityAttempt(
+                receiptAuthority,
+                TestSigningForwardId,
+                TestSigningInverseId,
+                testSigningSelectorSha256) ||
+            !AppendSecurityAttempt(
+                receiptAuthority,
+                SecureBootForwardId,
+                SecureBootInverseId,
+                secureBootSelectorSha256))
+        {
+            // Commit-before-throw is a permanent no-retry boundary. The port is
+            // never entered unless both attempts were durably appended here.
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        }
+
+        TestSigningRestorationObservation observation;
+        try
+        {
+            observation = await _securityRestorationPort.RestoreTestSigningOnceAsync(
+                testSigningBinding,
+                before.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            observation = new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.OutcomeUnknown,
+                null,
+                EvidenceSha256(
+                    SecurityRestorationEvidenceDomain,
+                    "testsigning-port-outcome-unknown"));
+        }
+
+        if (!Enum.IsDefined(observation.Invocation) ||
+            observation.ActionExitCode is < 0 or > 65_535 ||
+            !ContractPatterns.IsSha256(observation.ProcessEvidenceSha256))
+        {
+            return ClosePendingSecurityAmbiguity(
+                receiptAuthority,
+                TestSigningForwardId,
+                TestSigningInverseId);
+        }
+        if (observation.Invocation == TestSigningRestorationInvocation.OutcomeUnknown)
+        {
+            return ClosePendingSecurityAmbiguity(
+                receiptAuthority,
+                TestSigningForwardId,
+                TestSigningInverseId);
+        }
+
+        bool succeeded = observation.Invocation ==
+            TestSigningRestorationInvocation.Succeeded &&
+            observation.ActionExitCode == 0;
+        string outcome = succeeded ? "reboot-pending" : "failed";
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-result",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = TestSigningForwardId,
+                    ["inverseId"] = TestSigningInverseId,
+                    ["selectorSha256"] = testSigningSelectorSha256,
+                    ["actionExitCode"] = observation.ActionExitCode,
+                    ["rebootRequired"] = succeeded,
+                    ["readbackSha256"] = observation.ProcessEvidenceSha256,
+                    ["outcome"] = outcome,
+                }));
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot committed = receiptAuthority.Verify();
+                if (succeeded &&
+                    committed.RequiredSecurityReadbacks.SequenceEqual(
+                        ["testsigning-restored"],
+                        StringComparer.Ordinal) &&
+                    committed.PendingRollbackAttempts.SequenceEqual(
+                        [SecureBootInverseId],
+                        StringComparer.Ordinal))
+                {
+                    return ProductionProofExecutionOutcome.PhysicalActionRequired();
+                }
+                if (!succeeded && committed.FailureRecorded &&
+                    committed.PendingRollbackAttempts.SequenceEqual(
+                        [SecureBootInverseId],
+                        StringComparer.Ordinal))
+                {
+                    return ProductionProofExecutionOutcome.FirstFailure(
+                        OperatorReason.EvidenceGateFailed);
+                }
+            }
+            catch (ReceiptException)
+            {
+            }
+            return ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        return succeeded
+            ? ProductionProofExecutionOutcome.PhysicalActionRequired()
+            : ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+    }
+
+    private static bool AppendSecurityAttempt(
+        ReceiptOperatorFacade receiptAuthority,
+        string forwardId,
+        string inverseId,
+        string selectorSha256)
+    {
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-attempt",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = forwardId,
+                    ["inverseId"] = inverseId,
+                    ["selectorSha256"] = selectorSha256,
+                    ["evidenceSha256"] = EvidenceSha256(
+                        SecurityRestorationEvidenceDomain,
+                        "rollback-attempt",
+                        forwardId,
+                        inverseId,
+                        selectorSha256),
+                }));
+            return true;
+        }
+        catch (ReceiptException)
+        {
+            // A commit-before-throw attempt is a permanent process boundary.
+            // Even when a fresh replay can see the attempt, this process may
+            // neither append the next grouped attempt nor enter the OS port.
+            return false;
+        }
+    }
+
+    private static ProductionProofExecutionOutcome ReconcilePendingSecurityAmbiguity(
+        ReceiptOperatorFacade receiptAuthority,
+        string forwardId,
+        string inverseId,
+        ProductionProofWorkflowAction expectedAction)
+    {
+        try
+        {
+            if (ProductionProofWorkflowDispatch.Select(receiptAuthority.Verify()).Action !=
+                expectedAction)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        return ClosePendingSecurityAmbiguity(receiptAuthority, forwardId, inverseId);
+    }
+
+    private static ProductionProofExecutionOutcome ClosePendingSecurityAmbiguity(
+        ReceiptOperatorFacade receiptAuthority,
+        string forwardId,
+        string inverseId)
+    {
+        try
+        {
+            _ = receiptAuthority.Append(
+                "rollback-unavailable",
+                StrictJson.ToElement(new Dictionary<string, object?>
+                {
+                    ["forwardId"] = forwardId,
+                    ["inverseId"] = inverseId,
+                    ["reasonCode"] = "attempt-outcome-ambiguous",
+                    ["evidenceSha256"] = EvidenceSha256(
+                        SecurityRestorationEvidenceDomain,
+                        "attempt-outcome-ambiguous",
+                        forwardId,
+                        inverseId),
+                }));
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot fresh = receiptAuthority.Verify();
+                if (fresh.FailureRecorded &&
+                    !fresh.PendingRollbackAttempts.Contains(
+                        inverseId,
+                        StringComparer.Ordinal))
+                {
+                    return ProductionProofExecutionOutcome.FirstFailure(
+                        OperatorReason.EvidenceGateFailed);
+                }
+            }
+            catch (ReceiptException)
+            {
+            }
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        return ProductionProofExecutionOutcome.FirstFailure(
+            OperatorReason.EvidenceGateFailed);
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome> VerifySecurityReadbackAsync(
+        ReceiptOperatorFacade receiptAuthority,
+        ProductionProofWorkflowAction action,
+        string phase,
+        ProductionProofAdvanceStop waitingStop,
+        CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action != action)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        SecurityRestorationReadback readback;
+        try
+        {
+            readback = await _securityRestorationPort.CollectReadbackAsync(
+                phase,
+                before.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        if (!readback.Valid || readback.Payload is null)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        System.Text.Json.JsonElement payload = readback.Payload.Value;
+        bool ready;
+        try
+        {
+            ready = receiptAuthority.CanAppendSecurityReadbackAsPass(payload);
+        }
+        catch (ReceiptException)
+        {
+            ready = false;
+        }
+        if (!ready)
+        {
+            return waitingStop == ProductionProofAdvanceStop.RebootRequired
+                ? ProductionProofExecutionOutcome.RebootRequired()
+                : ProductionProofExecutionOutcome.PhysicalActionRequired();
+        }
+
+        try
+        {
+            _ = receiptAuthority.Append("security-readback", payload);
+        }
+        catch (ReceiptException)
+        {
+            try
+            {
+                RecoverySnapshot after = receiptAuthority.Verify();
+                ProductionProofExecutionOutcome completed =
+                    ProductionProofExecutionOutcome.StepCompleted();
+                return ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+                    action,
+                    before,
+                    after,
+                    completed)
+                        ? completed
+                        : ProductionProofExecutionOutcome.AppendFailure(
+                            OperatorReason.StateUnavailable);
+            }
+            catch (ReceiptException)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        return ProductionProofExecutionOutcome.StepCompleted();
     }
 
     private static ProductionProofExecutionOutcome ExecuteSignedAssetsRollback(
@@ -1844,12 +2393,12 @@ internal static class ProductionProofWorkflowDispatch
                 "testsigning-restored"),
             ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot =>
                 GroupedTestSigningSecureBootRollbackTransition(before, after),
-            ProductionProofWorkflowAction.RollbackSecureBoot => RollbackTransition(
-                before,
-                after,
-                "enable-secure-boot",
-                DisableSecureBoot,
-                "secure-boot-on"),
+            ProductionProofWorkflowAction.RollbackSecureBoot =>
+                SecurityRollbackAttemptStartedTransition(
+                    before,
+                    after,
+                    "enable-secure-boot",
+                    DisableSecureBoot),
             ProductionProofWorkflowAction.RollbackBitLocker => RollbackTransition(
                 before,
                 after,
@@ -2639,6 +3188,52 @@ internal static class ProductionProofWorkflowDispatch
         return ExactTransition(before, after, expected);
     }
 
+    private static bool SecurityRollbackAttemptStartedTransition(
+        RecoverySnapshot before,
+        RecoverySnapshot after,
+        string inverseId,
+        string forwardId)
+    {
+        if (!string.Equals(
+                before.Phase,
+                nameof(ProductionProofWorkflowPhase.Rollback),
+                StringComparison.Ordinal) ||
+            before.PendingRollbackOrder.Count == 0 ||
+            !string.Equals(
+                before.PendingRollbackOrder[0],
+                inverseId,
+                StringComparison.Ordinal) ||
+            before.PendingRollbackAttempts.Count != 0 ||
+            before.RequiredSecurityReadbacks.Count != 0 ||
+            !before.ActiveMutationIds.Contains(forwardId, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        RecoveryMutationSnapshot prior = GetMutation(before.Mutations, forwardId);
+        if (!prior.Active || !prior.SelectorPresent || !IsSha256(prior.SelectorSha256) ||
+            prior.RollbackAttempted || prior.RollbackAttemptPending)
+        {
+            return false;
+        }
+        RecoverySnapshot expected = before with
+        {
+            PendingRollbackInverse = inverseId,
+            PendingRollbackAttempts = Array.AsReadOnly(new[] { inverseId }),
+            PendingRollbackOrder = Array.AsReadOnly(
+                before.PendingRollbackOrder.Skip(1).ToArray()),
+            Mutations = UpdateMutation(
+                before.Mutations,
+                forwardId,
+                mutation => mutation with
+                {
+                    RollbackAttempted = true,
+                    RollbackAttemptPending = true,
+                }),
+        };
+        return ExactTransition(before, after, expected);
+    }
+
     private static bool GroupedTestSigningSecureBootRollbackTransition(
         RecoverySnapshot before,
         RecoverySnapshot after)
@@ -2660,7 +3255,6 @@ internal static class ProductionProofWorkflowDispatch
             return false;
         }
 
-        IReadOnlyList<string> attempts = Array.AsReadOnly(expectedAttempts);
         RecoveryMutationSnapshot testSigning = GetMutation(
             before.Mutations,
             EnableTestSigning);
@@ -2684,7 +3278,7 @@ internal static class ProductionProofWorkflowDispatch
                 mutation => mutation with
                 {
                     RollbackAttempted = true,
-                    RollbackAttemptPending = true,
+                    RollbackAttemptPending = false,
                 }),
             DisableSecureBoot,
             mutation => mutation with
@@ -2694,8 +3288,12 @@ internal static class ProductionProofWorkflowDispatch
             });
         RecoverySnapshot expected = before with
         {
-            PendingRollbackInverse = expectedAttempts[0],
-            PendingRollbackAttempts = attempts,
+            RequiredSecurityReadback = "testsigning-restored",
+            RequiredSecurityReadbacks = Array.AsReadOnly(
+                new[] { "testsigning-restored" }),
+            PendingRollbackInverse = expectedAttempts[1],
+            PendingRollbackAttempts = Array.AsReadOnly(
+                new[] { expectedAttempts[1] }),
             PendingRollbackOrder = Array.AsReadOnly(
                 before.PendingRollbackOrder.Skip(expectedAttempts.Length).ToArray()),
             Mutations = mutations,
@@ -3250,6 +3848,10 @@ internal sealed class ProductionProofWorkflowDriver : IProofWorkflowDriver
     internal bool UsesExactWindowsCertificateRollbackPort() =>
         _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
         receiptExecutor.UsesExactWindowsCertificateRollbackPort();
+
+    internal bool UsesExactWindowsSecurityRestorationPort() =>
+        _executor is ProductionReceiptStoreStepExecutor receiptExecutor &&
+        receiptExecutor.UsesExactWindowsSecurityRestorationPort();
 
     public async ValueTask<WorkflowStepResult> AdvanceAsync(
         ReceiptOperatorFacade receiptAuthority,

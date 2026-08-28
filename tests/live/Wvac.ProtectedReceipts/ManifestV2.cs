@@ -433,7 +433,7 @@ internal static class ManifestV2
             ["second"] = second,
         });
 
-    internal static JsonElement BootIdentityForSelfTest(string bootTimeUtc)
+    internal static JsonElement CreateBootIdentity(string bootTimeUtc)
     {
         JsonElement unsigned = StrictJson.ToElement(new Dictionary<string, object?>
         {
@@ -447,6 +447,9 @@ internal static class ManifestV2
             ["bootIdentitySha256"] = DomainSha256(BootIdentityDomain, unsigned),
         });
     }
+
+    internal static JsonElement BootIdentityForSelfTest(string bootTimeUtc) =>
+        CreateBootIdentity(bootTimeUtc);
 
     internal static ReadinessFacts ParseReadinessForSelfTest(JsonElement value) =>
         ParseReadiness(value, Reason.InvalidRequest);

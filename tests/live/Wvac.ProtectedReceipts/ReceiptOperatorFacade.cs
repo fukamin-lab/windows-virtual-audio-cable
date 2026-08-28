@@ -728,6 +728,19 @@ internal sealed class ExactRollbackSelector
     public override string ToString() => nameof(ExactRollbackSelector);
 }
 
+internal sealed record ExactTestSigningRollbackBinding(
+    ExactRollbackSelector Selector,
+    string RunId,
+    string ManifestSha256,
+    string TargetScopeSha256,
+    string SourceAndPackageBindingSha256,
+    string BaselineReadbackSha256,
+    bool ElementPresent,
+    bool? ElementValue)
+{
+    public override string ToString() => nameof(ExactTestSigningRollbackBinding);
+}
+
 /// <summary>
 /// Opaque, in-process approval capability. It cannot be parsed from JSON, argv,
 /// environment variables, or caller-supplied booleans. A trusted authority must
@@ -839,6 +852,9 @@ internal sealed class ReceiptOperatorFacade
         _ = _store.Append(new AppendRequest(runId, kind, payload.Clone()));
         return _store.ReadRecoverySnapshot();
     }
+
+    internal bool CanAppendSecurityReadbackAsPass(JsonElement payload) =>
+        _store.CanAppendSecurityReadbackAsPass(payload);
 
     internal RecoverySnapshot RecordPartialCertificateMutationFailure(
         PartialCertificateRealizationV2 realization,
@@ -993,6 +1009,9 @@ internal sealed class ReceiptOperatorFacade
     /// </summary>
     internal ExactRollbackSelector ReadExactRollbackSelector(string forwardId) =>
         _store.ReadExactRollbackSelector(forwardId);
+
+    internal ExactTestSigningRollbackBinding ReadExactTestSigningRollbackBinding() =>
+        _store.ReadExactTestSigningRollbackBinding();
 
     private RecoverySnapshot AppendPartialMutationFailure(
         StoredManifest manifest,

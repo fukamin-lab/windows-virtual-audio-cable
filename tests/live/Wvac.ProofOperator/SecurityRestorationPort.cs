@@ -1,0 +1,476 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Wvac.ProtectedReceipts;
+
+namespace Wvac.ProofOperator;
+
+internal enum TestSigningRestorationInvocation
+{
+    Succeeded,
+    Failed,
+    OutcomeUnknown,
+}
+
+internal sealed record TestSigningRestorationObservation(
+    TestSigningRestorationInvocation Invocation,
+    int? ActionExitCode,
+    string ProcessEvidenceSha256)
+{
+    public override string ToString() => nameof(TestSigningRestorationObservation);
+}
+
+internal sealed record SecurityRestorationReadback(
+    bool Valid,
+    JsonElement? Payload)
+{
+    internal static SecurityRestorationReadback Unknown { get; } = new(false, null);
+
+    public override string ToString() => nameof(SecurityRestorationReadback);
+}
+
+internal interface ISecurityRestorationPort
+{
+    ValueTask<TestSigningRestorationObservation> RestoreTestSigningOnceAsync(
+        ExactTestSigningRollbackBinding binding,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken);
+
+    ValueTask<SecurityRestorationReadback> CollectReadbackAsync(
+        string phase,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken);
+}
+
+internal sealed class UnavailableSecurityRestorationPort : ISecurityRestorationPort
+{
+    internal static UnavailableSecurityRestorationPort Instance { get; } = new();
+
+    private UnavailableSecurityRestorationPort()
+    {
+    }
+
+    public ValueTask<TestSigningRestorationObservation> RestoreTestSigningOnceAsync(
+        ExactTestSigningRollbackBinding binding,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken) =>
+        throw new OperatorException(OperatorReason.MutationNotImplemented);
+
+    public ValueTask<SecurityRestorationReadback> CollectReadbackAsync(
+        string phase,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken) =>
+        throw new OperatorException(OperatorReason.MutationNotImplemented);
+}
+
+internal interface ISecurityRestorationProcessSession : IDisposable
+{
+    byte[] CloneFirstPinSample();
+
+    byte[] CloneSecondPinSample();
+
+    ValueTask<ProcessExecutionResult> RunAsync(
+        FixedProcessRequest request,
+        CancellationToken cancellationToken);
+}
+
+internal interface ISecurityRestorationProcessSessionFactory
+{
+    ValueTask<ISecurityRestorationProcessSession?> OpenAsync(
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken);
+}
+
+internal sealed class WindowsSecurityRestorationPort : ISecurityRestorationPort
+{
+    private const string TestSigningForwardId = "enable-testsigning";
+    private const string TestSigningInverseId = "restore-testsigning";
+    private const string TestSigningSelectorType = "testsigning";
+    private const string PrivateReadbackSchema = "WVAC_PRIVATE_SECURITY_READBACK_V1";
+    private const string ProcessEvidenceDomain = "WVAC_SECURITY_RESTORATION_PROCESS_V1";
+    private static readonly string EmptySha256 = StrictJson.Sha256Hex([]);
+    private readonly ISecurityRestorationProcessSessionFactory _sessionFactory;
+
+    internal WindowsSecurityRestorationPort()
+        : this(new ProductionSecurityRestorationProcessSessionFactory())
+    {
+    }
+
+    internal WindowsSecurityRestorationPort(
+        ISecurityRestorationProcessSessionFactory sessionFactory)
+    {
+        _sessionFactory = sessionFactory ??
+            throw new ArgumentNullException(nameof(sessionFactory));
+    }
+
+    internal bool UsesExactProductionDependencies() =>
+        _sessionFactory.GetType() ==
+            typeof(ProductionSecurityRestorationProcessSessionFactory);
+
+    public async ValueTask<TestSigningRestorationObservation>
+        RestoreTestSigningOnceAsync(
+            ExactTestSigningRollbackBinding binding,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        TestSigningSelector parsed;
+        try
+        {
+            parsed = ParseTestSigningSelector(binding);
+        }
+        catch (Exception exception) when (exception is ReceiptException or OperatorException)
+        {
+            return UnknownObservation();
+        }
+
+        ISecurityRestorationProcessSession? session;
+        try
+        {
+            session = await _sessionFactory.OpenAsync(
+                expectedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            session = null;
+        }
+        if (session is null)
+        {
+            return UnknownObservation();
+        }
+
+        using (session)
+        using (ProcessExecutionResult result = await session.RunAsync(
+            FixedProcessCatalog.CreateRestoreTestSigning(parsed.ElementPresent),
+            cancellationToken).ConfigureAwait(false))
+        {
+            string evidence = ProcessEvidenceSha256(result);
+            bool stable = result.Status == ProcessExecutionStatus.Completed &&
+                result.ExitCode is >= 0 and <= 65_535 &&
+                result.ProcessMayHaveRun &&
+                !result.ProcessMayBeAlive &&
+                !result.ExitDrainUncertain;
+            if (!stable)
+            {
+                return new TestSigningRestorationObservation(
+                    TestSigningRestorationInvocation.OutcomeUnknown,
+                    null,
+                    evidence);
+            }
+            int exitCode = result.ExitCode!.Value;
+            return new TestSigningRestorationObservation(
+                exitCode == 0
+                    ? TestSigningRestorationInvocation.Succeeded
+                    : TestSigningRestorationInvocation.Failed,
+                exitCode,
+                evidence);
+        }
+    }
+
+    public async ValueTask<SecurityRestorationReadback> CollectReadbackAsync(
+        string phase,
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken)
+    {
+        if (phase is not ("testsigning-restored" or "secure-boot-on") ||
+            !ContractPatterns.IsSha256(expectedPinSetSha256))
+        {
+            return SecurityRestorationReadback.Unknown;
+        }
+
+        ISecurityRestorationProcessSession? session;
+        try
+        {
+            session = await _sessionFactory.OpenAsync(
+                expectedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            session = null;
+        }
+        if (session is null)
+        {
+            return SecurityRestorationReadback.Unknown;
+        }
+
+        using (session)
+        {
+            JsonElement firstPin;
+            JsonElement secondPin;
+            try
+            {
+                firstPin = ParseSingleJson(session.CloneFirstPinSample());
+                secondPin = ParseSingleJson(session.CloneSecondPinSample());
+            }
+            catch
+            {
+                return SecurityRestorationReadback.Unknown;
+            }
+
+            PrivateSecuritySample? first = await ReadSampleAsync(
+                session,
+                cancellationToken).ConfigureAwait(false);
+            PrivateSecuritySample? second = await ReadSampleAsync(
+                session,
+                cancellationToken).ConfigureAwait(false);
+            if (first is null || second is null)
+            {
+                return SecurityRestorationReadback.Unknown;
+            }
+
+            JsonElement payload = ManifestV2.SecurityReadbackPayload(
+                phase,
+                expectedPinSetSha256,
+                firstPin,
+                secondPin,
+                ManifestV2.CreateBootIdentity(first.BootTimeUtc),
+                ManifestV2.CreateBootIdentity(second.BootTimeUtc),
+                first.Readiness,
+                second.Readiness);
+            return new SecurityRestorationReadback(true, payload);
+        }
+    }
+
+    private static async ValueTask<PrivateSecuritySample?> ReadSampleAsync(
+        ISecurityRestorationProcessSession session,
+        CancellationToken cancellationToken)
+    {
+        using ProcessExecutionResult result = await session.RunAsync(
+            FixedProcessCatalog.Create(FixedProcessOperation.CollectPrivateSecurityReadback),
+            cancellationToken).ConfigureAwait(false);
+        if (result.Status != ProcessExecutionStatus.Completed || result.ExitCode != 0 ||
+            result.ProcessMayBeAlive || result.ExitDrainUncertain ||
+            !result.ProcessMayHaveRun || result.Stdout.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            JsonElement root = ParseSingleJson(result.Stdout);
+            Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+                root,
+                "code",
+                "bootIdentityReadSucceeded",
+                "bootTimeUtc",
+                "readiness",
+                "mutatesSystem");
+            if (StrictJson.RequireString(value["code"], 64) != PrivateReadbackSchema ||
+                !StrictJson.RequireBoolean(value["bootIdentityReadSucceeded"]) ||
+                StrictJson.RequireBoolean(value["mutatesSystem"]))
+            {
+                return null;
+            }
+            string bootTime = StrictJson.RequireString(value["bootTimeUtc"], 40);
+            _ = ManifestV2.CreateBootIdentity(bootTime);
+            return new PrivateSecuritySample(bootTime, value["readiness"].Clone());
+        }
+        catch (ReceiptException)
+        {
+            return null;
+        }
+    }
+
+    private static TestSigningSelector ParseTestSigningSelector(
+        ExactTestSigningRollbackBinding binding)
+    {
+        ExactRollbackSelector selector = binding.Selector ??
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        Dictionary<string, JsonElement> envelope = StrictJson.RequireObject(
+            selector.CloneJsonElement(),
+            "schema",
+            "runId",
+            "manifestSha256",
+            "forwardId",
+            "inverseId",
+            "targetScopeSha256",
+            "sourceAndPackageBindingSha256",
+            "selectorType",
+            "selectorData");
+        if (StrictJson.RequireString(envelope["schema"], 64) !=
+                ContractConstants.RollbackSelectorSchema ||
+            StrictJson.RequireString(envelope["forwardId"], 64) != TestSigningForwardId ||
+            StrictJson.RequireString(envelope["inverseId"], 64) != TestSigningInverseId ||
+            StrictJson.RequireString(envelope["selectorType"], 64) !=
+                TestSigningSelectorType ||
+            StrictJson.RequireString(envelope["runId"], 36) != binding.RunId ||
+            ManifestInput.RequireSha256(envelope["manifestSha256"]) !=
+                binding.ManifestSha256 ||
+            ManifestInput.RequireSha256(envelope["targetScopeSha256"]) !=
+                binding.TargetScopeSha256 ||
+            ManifestInput.RequireSha256(
+                envelope["sourceAndPackageBindingSha256"]) !=
+                binding.SourceAndPackageBindingSha256)
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+
+        Dictionary<string, JsonElement> data = StrictJson.RequireObject(
+            envelope["selectorData"],
+            "baselineReadbackSha256",
+            "elementPresent",
+            "elementValue");
+        if (ManifestInput.RequireSha256(data["baselineReadbackSha256"]) !=
+            binding.BaselineReadbackSha256)
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        bool present = StrictJson.RequireBoolean(data["elementPresent"]);
+        if ((!present && data["elementValue"].ValueKind != JsonValueKind.Null) ||
+            (present && data["elementValue"].ValueKind != JsonValueKind.False) ||
+            present != binding.ElementPresent ||
+            (present
+                ? binding.ElementValue != false
+                : binding.ElementValue is not null))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return new TestSigningSelector(present);
+    }
+
+    private static JsonElement ParseSingleJson(byte[] bytes)
+    {
+        try
+        {
+            using JsonDocument document = StrictJson.Parse(bytes);
+            return document.RootElement.Clone();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    private static string ProcessEvidenceSha256(ProcessExecutionResult result) =>
+        EvidenceSha256(StrictJson.ToElement(new Dictionary<string, object?>
+        {
+            ["status"] = result.Status.ToString(),
+            ["exitCode"] = result.ExitCode,
+            ["stdoutBytes"] = result.StdoutBytes,
+            ["stdoutSha256"] = result.StdoutSha256,
+            ["stderrBytes"] = result.StderrBytes,
+            ["stderrSha256"] = result.StderrSha256,
+            ["processMayBeAlive"] = result.ProcessMayBeAlive,
+            ["exitDrainUncertain"] = result.ExitDrainUncertain,
+            ["processMayHaveRun"] = result.ProcessMayHaveRun,
+        }));
+
+    private static string EvidenceSha256(JsonElement value)
+    {
+        byte[] canonical = StrictJson.Canonicalize(value);
+        try
+        {
+            using IncrementalHash hash = IncrementalHash.CreateHash(
+                HashAlgorithmName.SHA256);
+            hash.AppendData(System.Text.Encoding.UTF8.GetBytes(ProcessEvidenceDomain));
+            hash.AppendData([0]);
+            hash.AppendData(canonical);
+            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(canonical);
+        }
+    }
+
+    private static TestSigningRestorationObservation UnknownObservation() => new(
+        TestSigningRestorationInvocation.OutcomeUnknown,
+        null,
+        EmptySha256);
+
+    private sealed record TestSigningSelector(bool ElementPresent);
+
+    private sealed record PrivateSecuritySample(string BootTimeUtc, JsonElement Readiness);
+}
+
+internal sealed class ProductionSecurityRestorationProcessSessionFactory :
+    ISecurityRestorationProcessSessionFactory
+{
+    public async ValueTask<ISecurityRestorationProcessSession?> OpenAsync(
+        string expectedPinSetSha256,
+        CancellationToken cancellationToken)
+    {
+        if (!ContractPatterns.IsSha256(expectedPinSetSha256))
+        {
+            return null;
+        }
+        (PinBoundProcessBindingController controller, FixedProcessRunner runner) =
+            ProductionProcessBindings.CreateBootstrap();
+        PinBoundProcessSession? session = await PinBoundProcessSessionFactory.CreateAsync(
+            expectedPinSetSha256,
+            controller,
+            runner,
+            cancellationToken).ConfigureAwait(false);
+        if (session is null)
+        {
+            return null;
+        }
+        try
+        {
+            if (!string.Equals(
+                    session.ApprovedPinSetSha256,
+                    expectedPinSetSha256,
+                    StringComparison.Ordinal))
+            {
+                session.Dispose();
+                return null;
+            }
+            (byte[] first, byte[] second) = session.TransferPinSamples();
+            return new ProductionSecurityRestorationProcessSession(session, first, second);
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
+    }
+}
+
+internal sealed class ProductionSecurityRestorationProcessSession :
+    ISecurityRestorationProcessSession
+{
+    private PinBoundProcessSession? _session;
+    private byte[]? _firstPin;
+    private byte[]? _secondPin;
+
+    internal ProductionSecurityRestorationProcessSession(
+        PinBoundProcessSession session,
+        byte[] firstPin,
+        byte[] secondPin)
+    {
+        _session = session;
+        _firstPin = firstPin;
+        _secondPin = secondPin;
+    }
+
+    public byte[] CloneFirstPinSample() => (_firstPin ??
+        throw new ObjectDisposedException(nameof(ProductionSecurityRestorationProcessSession)))
+        .ToArray();
+
+    public byte[] CloneSecondPinSample() => (_secondPin ??
+        throw new ObjectDisposedException(nameof(ProductionSecurityRestorationProcessSession)))
+        .ToArray();
+
+    public ValueTask<ProcessExecutionResult> RunAsync(
+        FixedProcessRequest request,
+        CancellationToken cancellationToken) => (_session ??
+            throw new ObjectDisposedException(nameof(ProductionSecurityRestorationProcessSession)))
+        .RunAsync(request, cancellationToken);
+
+    public void Dispose()
+    {
+        Interlocked.Exchange(ref _session, null)?.Dispose();
+        Zero(ref _firstPin);
+        Zero(ref _secondPin);
+    }
+
+    private static void Zero(ref byte[]? value)
+    {
+        byte[]? removed = Interlocked.Exchange(ref value, null);
+        if (removed is not null)
+        {
+            CryptographicOperations.ZeroMemory(removed);
+        }
+    }
+}

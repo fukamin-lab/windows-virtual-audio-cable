@@ -27,8 +27,10 @@ internal static class SelfTests
             WindowsRootDeviceRollbackPortPureTests();
             WindowsDriverPackageRollbackPortPureTests();
             WindowsCertificateRollbackPortPureTests();
+            WindowsSecurityRestorationPortPureTests();
             ProductionOrdinaryRollbackAmbiguityDriverIntegrationTests();
             ProductionSignedAssetsRollbackDriverIntegrationTests();
+            ProductionSecurityRestorationDriverIntegrationTests();
             StrictCliTests();
             ProcessShapeTests();
             FixedBindingAndNativeSmokePureTests();
@@ -1106,6 +1108,127 @@ internal static class SelfTests
         Require(uncertainAliveSession.Requests.Count == 1);
     }
 
+    private static void WindowsSecurityRestorationPortPureTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        ExactTestSigningRollbackBinding binding = scope.Facade
+            .ReadExactTestSigningRollbackBinding();
+        ManifestInput manifest = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
+        JsonElement pin = manifest.PreflightEvidence.GetProperty("pinSamples")[0];
+        byte[] pinBytes = StrictJson.Canonicalize(pin);
+        JsonElement readiness = manifest.PreflightEvidence
+            .GetProperty("readinessSamples")[0];
+        byte[] privateReadback = JsonBytes(new Dictionary<string, object?>
+        {
+            ["code"] = "WVAC_PRIVATE_SECURITY_READBACK_V1",
+            ["bootIdentityReadSucceeded"] = true,
+            ["bootTimeUtc"] = "2026-08-22T00:00:00.0000000Z",
+            ["readiness"] = readiness,
+            ["mutatesSystem"] = false,
+        });
+        try
+        {
+            FakeSecurityRestorationProcessSession restoreSession = new(
+                pinBytes,
+                pinBytes,
+            [
+                CompletedProcess(new FakeProcessDefinition(0, [])),
+            ]);
+            FakeSecurityRestorationProcessSession readbackSession = new(
+                pinBytes,
+                pinBytes,
+            [
+                CompletedProcess(new FakeProcessDefinition(0, privateReadback)),
+                CompletedProcess(new FakeProcessDefinition(0, privateReadback)),
+            ]);
+            WindowsSecurityRestorationPort port = new(
+                new FakeSecurityRestorationProcessSessionFactory(
+                    [restoreSession, readbackSession]));
+            TestSigningRestorationObservation restored =
+                port.RestoreTestSigningOnceAsync(
+                    binding,
+                    manifest.ApprovedPinSetSha256,
+                    CancellationToken.None).GetAwaiter().GetResult();
+            Require(restored.Invocation == TestSigningRestorationInvocation.Succeeded);
+            Require(restored.ActionExitCode == 0);
+            Require(ContractPatterns.IsSha256(restored.ProcessEvidenceSha256));
+            Require(restoreSession.Requests.Count == 1);
+            Require(restoreSession.Requests[0].Operation ==
+                FixedProcessOperation.RestoreTestSigningAbsent);
+            Require(restoreSession.Requests[0].Executable == FixedExecutable.BcdEdit);
+            Require(restoreSession.Requests[0].Arguments.SequenceEqual(
+                ["/deletevalue", "{current}", "testsigning"],
+                StringComparer.Ordinal));
+
+            SecurityRestorationReadback readback = port.CollectReadbackAsync(
+                "testsigning-restored",
+                manifest.ApprovedPinSetSha256,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(readback.Valid && readback.Payload is not null);
+            JsonElement readbackPayload = readback.Payload ??
+                throw new InvalidOperationException();
+            Require(readbackSession.Requests.Count == 2);
+            Require(readbackSession.Requests.All(request =>
+                request.Operation == FixedProcessOperation.CollectPrivateSecurityReadback));
+            Require(readbackPayload.GetProperty("phase").GetString() ==
+                "testsigning-restored");
+            Require(readbackPayload.GetProperty("bootIdentitySamples")
+                .GetArrayLength() == 2);
+
+            JsonElement selector = binding.Selector.CloneJsonElement();
+            JsonElement crossCaseSelector = StrictJson.ToElement(
+                new Dictionary<string, object?>
+                {
+                    ["schema"] = selector.GetProperty("schema").GetString(),
+                    ["runId"] = selector.GetProperty("runId").GetString(),
+                    ["manifestSha256"] = selector.GetProperty("manifestSha256").GetString(),
+                    ["forwardId"] = selector.GetProperty("forwardId").GetString(),
+                    ["inverseId"] = selector.GetProperty("inverseId").GetString(),
+                    ["targetScopeSha256"] = selector
+                        .GetProperty("targetScopeSha256").GetString(),
+                    ["sourceAndPackageBindingSha256"] = selector
+                        .GetProperty("sourceAndPackageBindingSha256").GetString(),
+                    ["selectorType"] = selector.GetProperty("selectorType").GetString(),
+                    ["selectorData"] = new Dictionary<string, object?>
+                    {
+                        ["baselineReadbackSha256"] = selector
+                            .GetProperty("selectorData")
+                            .GetProperty("baselineReadbackSha256").GetString(),
+                        ["elementPresent"] = true,
+                        ["elementValue"] = false,
+                    },
+                });
+            FakeSecurityRestorationProcessSession rejectedSession = new(
+                pinBytes,
+                pinBytes,
+            [
+                CompletedProcess(new FakeProcessDefinition(0, [])),
+            ]);
+            FakeSecurityRestorationProcessSessionFactory rejectedFactory = new(
+                [rejectedSession]);
+            TestSigningRestorationObservation rejected =
+                new WindowsSecurityRestorationPort(rejectedFactory)
+                    .RestoreTestSigningOnceAsync(
+                        binding with
+                        {
+                            Selector = new ExactRollbackSelector(crossCaseSelector),
+                        },
+                        manifest.ApprovedPinSetSha256,
+                        CancellationToken.None).GetAwaiter().GetResult();
+            Require(rejected.Invocation ==
+                TestSigningRestorationInvocation.OutcomeUnknown);
+            Require(rejectedFactory.OpenCount == 0);
+            Require(rejectedSession.Requests.Count == 0);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pinBytes);
+            CryptographicOperations.ZeroMemory(privateReadback);
+        }
+    }
+
     private static void WindowsCertificateRollbackPortPureTests()
     {
         using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
@@ -1447,6 +1570,8 @@ internal static class SelfTests
             .UsesExactWindowsDriverPackageRollbackPort());
         Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
             .UsesExactWindowsCertificateRollbackPort());
+        Require(((ProductionProofWorkflowDriver)productionWorkflowDriver)
+            .UsesExactWindowsSecurityRestorationPort());
         Require(productionProcessSafetyReader.GetType() ==
             typeof(ProductionEphemeralProcessSafetyState));
 
@@ -2024,6 +2149,146 @@ internal static class SelfTests
         }
     }
 
+    private static void ProductionSecurityRestorationDriverIntegrationTests()
+    {
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope scope =
+            Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        ProductionProofWorkflowDriver driver = new(
+            new ProductionReceiptStoreStepExecutor(
+                new FakeSecurityRestorationPort(
+                    new TestSigningRestorationObservation(
+                        TestSigningRestorationInvocation.Succeeded,
+                        0,
+                        new string('a', 64)))));
+
+        RecoverySnapshot beforeAssets = scope.Facade.Verify();
+        Require(ProductionProofWorkflowDispatch.Select(beforeAssets).Action ==
+            ProductionProofWorkflowAction.RollbackSignedAssets);
+        WorkflowStepResult assets = driver.AdvanceAsync(
+            scope.Facade,
+            beforeAssets,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(assets.Succeeded);
+
+        RecoverySnapshot beforeSecurity = scope.Facade.Verify();
+        Require(ProductionProofWorkflowDispatch.Select(beforeSecurity).Action ==
+            ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot);
+        int recordCountBefore = scope.RecordCount;
+        WorkflowStepResult result = driver.AdvanceAsync(
+            scope.Facade,
+            beforeSecurity,
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        Require(result.Succeeded);
+        Require(result.Reason == OperatorReason.Ok);
+        Require(result.Stop == ProductionProofAdvanceStop.PhysicalActionRequired);
+        RecoverySnapshot after = scope.Facade.Verify();
+        Require(after.RequiredSecurityReadbacks.SequenceEqual(
+            ["testsigning-restored"],
+            StringComparer.Ordinal));
+        Require(after.PendingRollbackAttempts.SequenceEqual(
+            ["enable-secure-boot"],
+            StringComparer.Ordinal));
+        Require(scope.RecordCount == recordCountBefore + 3);
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            ambiguousScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        FakeSecurityRestorationPort ambiguousPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.OutcomeUnknown,
+                null,
+                new string('b', 64)));
+        ProductionProofWorkflowDriver ambiguousDriver = new(
+            new ProductionReceiptStoreStepExecutor(ambiguousPort));
+        Require(ambiguousDriver.AdvanceAsync(
+            ambiguousScope.Facade,
+            ambiguousScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        WorkflowStepResult ambiguousResult = ambiguousDriver.AdvanceAsync(
+            ambiguousScope.Facade,
+            ambiguousScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!ambiguousResult.Succeeded);
+        Require(ambiguousResult.Stop == ProductionProofAdvanceStop.FirstFailure);
+        RecoverySnapshot ambiguousAfter = ambiguousScope.Facade.Verify();
+        Require(ambiguousPort.RestoreCount == 1);
+        Require(ambiguousAfter.FailureRecorded);
+        Require(ambiguousAfter.PendingRollbackAttempts.SequenceEqual(
+            ["enable-secure-boot"],
+            StringComparer.Ordinal));
+        Require(ProductionProofWorkflowDispatch.Select(ambiguousAfter).Action ==
+            ProductionProofWorkflowAction.ReconcilePendingSecureBootRollback);
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            attemptCrashScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        FakeSecurityRestorationPort attemptCrashPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('c', 64)));
+        ProductionProofWorkflowDriver attemptCrashDriver = new(
+            new ProductionReceiptStoreStepExecutor(attemptCrashPort));
+        Require(attemptCrashDriver.AdvanceAsync(
+            attemptCrashScope.Facade,
+            attemptCrashScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        int crashRecordCount = attemptCrashScope.RecordCount;
+        attemptCrashScope.Store.CrashPoint = AtomicWriteCrashPoint.AfterAtomicRename;
+        WorkflowStepResult attemptCrash = attemptCrashDriver.AdvanceAsync(
+            attemptCrashScope.Facade,
+            attemptCrashScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!attemptCrash.Succeeded);
+        Require(attemptCrashPort.RestoreCount == 0);
+        Require(attemptCrashScope.RecordCount == crashRecordCount + 1);
+        Require(attemptCrashScope.Facade.Verify().PendingRollbackAttempts
+            .SequenceEqual(["restore-testsigning"], StringComparer.Ordinal));
+
+        using Wvac.ProtectedReceipts.SelfTests.OperatorSignedAssetsRollbackStoreScope
+            preRebootScope = Wvac.ProtectedReceipts.SelfTests
+                .CreateSecurityRestorationStoreForOperatorSelfTest();
+        SecurityRestorationReadback preRebootReadback = new(
+            true,
+            Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                "testsigning-restored",
+                pass: true,
+                bootTimeOverride: "2026-08-22T00:02:00Z"));
+        FakeSecurityRestorationPort preRebootPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('d', 64)),
+            preRebootReadback);
+        ProductionProofWorkflowDriver preRebootDriver = new(
+            new ProductionReceiptStoreStepExecutor(preRebootPort));
+        Require(preRebootDriver.AdvanceAsync(
+            preRebootScope.Facade,
+            preRebootScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        Require(preRebootDriver.AdvanceAsync(
+            preRebootScope.Facade,
+            preRebootScope.Facade.Verify(),
+            CancellationToken.None).GetAwaiter().GetResult().Succeeded);
+        RecoverySnapshot preRebootBefore = preRebootScope.Facade.Verify();
+        int preRebootRecordCount = preRebootScope.RecordCount;
+        WorkflowStepResult preReboot = preRebootDriver.AdvanceAsync(
+            preRebootScope.Facade,
+            preRebootBefore,
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoverySnapshot preRebootAfter = preRebootScope.Facade.Verify();
+        Require(preReboot.Succeeded);
+        Require(preReboot.Stop == ProductionProofAdvanceStop.RebootRequired);
+        Require(preRebootPort.ReadbackCount == 1);
+        Require(preRebootScope.RecordCount == preRebootRecordCount);
+        Require(!preRebootAfter.FailureRecorded);
+        Require(preRebootAfter.RequiredSecurityReadbacks.SequenceEqual(
+            preRebootBefore.RequiredSecurityReadbacks,
+            StringComparer.Ordinal));
+    }
+
     private static void StrictCliTests()
     {
         string expectedPin = Digest('a');
@@ -2397,8 +2662,15 @@ internal static class SelfTests
                         operation,
                         secret ?? []);
                     Require(FixedProcessCatalog.Validate(request));
-                    Require(request.Arguments.All(static value =>
-                        !value.Contains("private", StringComparison.OrdinalIgnoreCase)));
+                    if (operation == FixedProcessOperation.CollectPrivateSecurityReadback)
+                    {
+                        Require(request.Arguments[^1] == "-PrivateSecurityReadback");
+                    }
+                    else
+                    {
+                        Require(request.Arguments.All(static value =>
+                            !value.Contains("private", StringComparison.OrdinalIgnoreCase)));
+                    }
                     Require(FixedProcessCatalog.AllowedEnvironmentNames(operation).All(name =>
                         !FixedProcessCatalog.IsForbiddenEnvironmentName(name)));
                 }
@@ -5358,6 +5630,7 @@ internal static class SelfTests
 
     private sealed class FakeBindingLease : IFixedProcessBindingLease
     {
+        private readonly object _sync = new();
         private readonly CancellationTokenSource _breakCancellation = new();
         private readonly TaskCompletionSource<bool> _break = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -5377,11 +5650,20 @@ internal static class SelfTests
 
         internal void RequestBreak()
         {
-            _break.TrySetResult(true);
-            _breakCancellation.Cancel();
+            lock (_sync)
+            {
+                _breakCancellation.Cancel();
+                _break.TrySetResult(true);
+            }
         }
 
-        public void Dispose() => _breakCancellation.Dispose();
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                _breakCancellation.Dispose();
+            }
+        }
     }
 
     private sealed class PureBindingCatalog(bool includeDriverPackageRollback = false) :
@@ -6633,6 +6915,96 @@ internal static class SelfTests
             OpenCount++;
             ExpectedPinSetSha256 = expectedPinSetSha256;
             return ValueTask.FromResult<IDriverPackageRollbackProcessSession?>(session);
+        }
+    }
+
+    private sealed class FakeSecurityRestorationPort(
+        TestSigningRestorationObservation restoration,
+        SecurityRestorationReadback? readback = null) : ISecurityRestorationPort
+    {
+        internal int RestoreCount { get; private set; }
+
+        internal int ReadbackCount { get; private set; }
+
+        public ValueTask<TestSigningRestorationObservation>
+            RestoreTestSigningOnceAsync(
+                ExactTestSigningRollbackBinding binding,
+                string expectedPinSetSha256,
+                CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = binding ?? throw new ArgumentNullException(nameof(binding));
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            RestoreCount++;
+            return ValueTask.FromResult(restoration);
+        }
+
+        public ValueTask<SecurityRestorationReadback> CollectReadbackAsync(
+            string phase,
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(phase is "testsigning-restored" or "secure-boot-on");
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            ReadbackCount++;
+            return ValueTask.FromResult(
+                readback ?? SecurityRestorationReadback.Unknown);
+        }
+    }
+
+    private sealed class FakeSecurityRestorationProcessSessionFactory(
+        IEnumerable<ISecurityRestorationProcessSession> sessions) :
+        ISecurityRestorationProcessSessionFactory
+    {
+        private readonly Queue<ISecurityRestorationProcessSession> _sessions =
+            new(sessions);
+
+        internal int OpenCount { get; private set; }
+
+        public ValueTask<ISecurityRestorationProcessSession?> OpenAsync(
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Require(ContractPatterns.IsSha256(expectedPinSetSha256));
+            OpenCount++;
+            return ValueTask.FromResult<ISecurityRestorationProcessSession?>(
+                _sessions.Dequeue());
+        }
+    }
+
+    private sealed class FakeSecurityRestorationProcessSession(
+        byte[] firstPin,
+        byte[] secondPin,
+        IEnumerable<ProcessExecutionResult> results) :
+        ISecurityRestorationProcessSession
+    {
+        private readonly byte[] _firstPin = firstPin.ToArray();
+        private readonly byte[] _secondPin = secondPin.ToArray();
+        private readonly Queue<ProcessExecutionResult> _results = new(results);
+
+        internal List<FixedProcessRequest> Requests { get; } = [];
+
+        public byte[] CloneFirstPinSample() => _firstPin.ToArray();
+
+        public byte[] CloneSecondPinSample() => _secondPin.ToArray();
+
+        public ValueTask<ProcessExecutionResult> RunAsync(
+            FixedProcessRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Requests.Add(request);
+            return ValueTask.FromResult(_results.Dequeue());
+        }
+
+        public void Dispose()
+        {
+            while (_results.TryDequeue(out ProcessExecutionResult? result))
+            {
+                result.Dispose();
+            }
         }
     }
 

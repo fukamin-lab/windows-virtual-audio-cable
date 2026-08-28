@@ -1794,8 +1794,10 @@ internal sealed class JournalState
             element,
             "baselineReadbackSha256",
             "baselineEnabled");
-        _ = ManifestInput.RequireSha256(value["baselineReadbackSha256"]);
-        if (!StrictJson.RequireBoolean(value["baselineEnabled"]))
+        if (ManifestInput.RequireSha256(value["baselineReadbackSha256"]) !=
+                Manifest.BaselineSha256 ||
+            StrictJson.RequireBoolean(value["baselineEnabled"]) !=
+                Manifest.SecurityBaseline.GetProperty("secureBoot").GetBoolean())
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }
@@ -1813,10 +1815,20 @@ internal sealed class JournalState
             "baselineReadbackSha256",
             "elementPresent",
             "elementValue");
-        _ = ManifestInput.RequireSha256(value["baselineReadbackSha256"]);
+        if (ManifestInput.RequireSha256(value["baselineReadbackSha256"]) !=
+            Manifest.BaselineSha256)
+        {
+            throw new ReceiptException(Reason.TransitionRejected);
+        }
         bool present = StrictJson.RequireBoolean(value["elementPresent"]);
-        if ((!present && value["elementValue"].ValueKind != JsonValueKind.Null) ||
-            (present && value["elementValue"].ValueKind != JsonValueKind.False))
+        JsonElement baselinePresent = Manifest.SecurityBaseline.GetProperty(
+            "bcdTestSigningElementPresent");
+        JsonElement baselineValue = Manifest.SecurityBaseline.GetProperty(
+            "bcdTestSigningValue");
+        if (present != baselinePresent.GetBoolean() ||
+            value["elementValue"].ValueKind != baselineValue.ValueKind ||
+            (present && value["elementValue"].GetBoolean() != baselineValue.GetBoolean()) ||
+            (!present && value["elementValue"].ValueKind != JsonValueKind.Null))
         {
             throw new ReceiptException(Reason.TransitionRejected);
         }

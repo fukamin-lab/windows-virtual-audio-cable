@@ -873,7 +873,9 @@ internal static class ProductionProofWorkflowDriverSelfTests
         RecoverySnapshot groupedAfter = Snapshot(
             phase: nameof(ProductionProofWorkflowPhase.Rollback),
             active: ["disable-secure-boot", "enable-testsigning"],
-            pendingAttempts: ["restore-testsigning", "enable-secure-boot"]);
+            required: ["testsigning-restored"],
+            pendingAttempts: ["enable-secure-boot"],
+            rollbackAttempted: ["restore-testsigning"]);
         Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
             ProductionProofWorkflowAction.RollbackTestSigningAndSecureBoot,
             groupedBefore,
@@ -884,21 +886,39 @@ internal static class ProductionProofWorkflowDriverSelfTests
             groupedBefore,
             groupedAfter with
             {
-                PendingRollbackInverse = "restore-testsigning",
+                PendingRollbackInverse = null,
                 PendingRollbackAttempts = Array.AsReadOnly(
-                    new[] { "restore-testsigning" }),
+                    Array.Empty<string>()),
             },
             physical));
+        RecoverySnapshot ambiguousGroupedAfter = Snapshot(
+            phase: nameof(ProductionProofWorkflowPhase.Rollback),
+            active: ["disable-secure-boot", "enable-testsigning"],
+            pendingAttempts: ["restore-testsigning", "enable-secure-boot"]);
         Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
             ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback,
-            groupedAfter,
-            groupedAfter,
+            ambiguousGroupedAfter,
+            ambiguousGroupedAfter,
             ProductionProofExecutionOutcome.RebootRequired()));
         Require(!ProductionProofWorkflowDispatch.IsPostconditionAllowed(
             ProductionProofWorkflowAction.ReconcilePendingTestSigningRollback,
-            groupedAfter,
-            groupedAfter with { TrialIndex = 1 },
+            ambiguousGroupedAfter,
+            ambiguousGroupedAfter with { TrialIndex = 1 },
             ProductionProofExecutionOutcome.RebootRequired()));
+
+        RecoverySnapshot standaloneSecureBootBefore = Snapshot(
+            phase: nameof(ProductionProofWorkflowPhase.Rollback),
+            active: ["disable-secure-boot"],
+            pendingOrder: ["enable-secure-boot"]);
+        RecoverySnapshot secureBootRequested = Snapshot(
+            phase: nameof(ProductionProofWorkflowPhase.Rollback),
+            active: ["disable-secure-boot"],
+            pendingAttempts: ["enable-secure-boot"]);
+        Require(ProductionProofWorkflowDispatch.IsPostconditionAllowed(
+            ProductionProofWorkflowAction.RollbackSecureBoot,
+            standaloneSecureBootBefore,
+            secureBootRequested,
+            physical));
 
         RecoverySnapshot pendingSecureBootRollback = Snapshot(
             phase: nameof(ProductionProofWorkflowPhase.Rollback),

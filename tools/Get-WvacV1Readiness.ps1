@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param()
+param(
+  [switch]$PrivateSecurityReadback
+)
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -651,7 +653,7 @@ $manualSigningPrechecksStatus = if (-not $targetCertificateSelectorKnown) {
   'fail'
 }
 
-[ordered]@{
+$readiness = [ordered]@{
   code = 'WVAC_READINESS_V1'
   platformReady = $platformReady
   administrator = $isAdministrator
@@ -713,4 +715,33 @@ $manualSigningPrechecksStatus = if (-not $targetCertificateSelectorKnown) {
   manualSigningPrechecksStatus = $manualSigningPrechecksStatus
   installReadinessStatus = 'not_executed'
   mutatesSystem = $false
-} | ConvertTo-Json -Compress
+}
+
+if ($PrivateSecurityReadback) {
+  $bootTimeUtc = $null
+  $bootIdentityReadSucceeded = $false
+  try {
+    $operatingSystem = Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop
+    if ($null -eq $operatingSystem -or $null -eq $operatingSystem.LastBootUpTime) {
+      throw 'Win32_OperatingSystem did not return LastBootUpTime'
+    }
+    $bootTimeUtc = $operatingSystem.LastBootUpTime.ToUniversalTime().ToString(
+      'yyyy-MM-ddTHH:mm:ss.fffffffZ',
+      [System.Globalization.CultureInfo]::InvariantCulture
+    )
+    $bootIdentityReadSucceeded = $true
+  } catch {
+    $bootTimeUtc = $null
+    $bootIdentityReadSucceeded = $false
+  }
+
+  [ordered]@{
+    code = 'WVAC_PRIVATE_SECURITY_READBACK_V1'
+    bootIdentityReadSucceeded = $bootIdentityReadSucceeded
+    bootTimeUtc = $bootTimeUtc
+    readiness = $readiness
+    mutatesSystem = $false
+  } | ConvertTo-Json -Compress -Depth 8
+} else {
+  $readiness | ConvertTo-Json -Compress
+}

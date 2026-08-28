@@ -16,13 +16,17 @@ internal enum FixedExecutable
     LiveAudio,
     ProofOperator,
     PnpUtil,
+    BcdEdit,
 }
 
 internal enum FixedProcessOperation
 {
     CollectPins,
     CollectReadiness,
+    CollectPrivateSecurityReadback,
     DeleteDriverPackage,
+    RestoreTestSigningAbsent,
+    RestoreTestSigningExplicitOff,
     ProtectedReceiptsRootAbsent,
     ProtectedReceiptsSelftest,
     LiveAudioSnapshotDigest,
@@ -181,6 +185,19 @@ internal static class FixedProcessCatalog
         return request;
     }
 
+    internal static FixedProcessRequest CreateRestoreTestSigning(bool baselineElementPresent)
+    {
+        FixedProcessOperation operation = baselineElementPresent
+            ? FixedProcessOperation.RestoreTestSigningExplicitOff
+            : FixedProcessOperation.RestoreTestSigningAbsent;
+        FixedProcessRequest request = Expected(operation, [], expectedPinSetSha256: null);
+        if (!Validate(request))
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+        return request;
+    }
+
     internal static byte[] CloneNativeSmokeChallenge() => NativeSmokeChallenge.ToArray();
 
     internal static bool Validate(FixedProcessRequest request)
@@ -255,6 +272,40 @@ internal static class FixedProcessCatalog
                 [],
                 maximumStdinBytes: 0,
                 maximumStdoutBytes: 64 * 1024,
+                maximumStderrBytes: 16 * 1024,
+                timeout: TimeSpan.FromMinutes(2),
+                secret: secret),
+            FixedProcessOperation.CollectPrivateSecurityReadback => new FixedProcessRequest(
+                operation,
+                FixedExecutable.WindowsPowerShell,
+                [
+                    .. PowerShellPrefix,
+                    @".\tools\Get-WvacV1Readiness.ps1",
+                    "-PrivateSecurityReadback",
+                ],
+                [],
+                maximumStdinBytes: 0,
+                maximumStdoutBytes: 64 * 1024,
+                maximumStderrBytes: 16 * 1024,
+                timeout: TimeSpan.FromMinutes(2),
+                secret: secret),
+            FixedProcessOperation.RestoreTestSigningAbsent => new FixedProcessRequest(
+                operation,
+                FixedExecutable.BcdEdit,
+                ["/deletevalue", "{current}", "testsigning"],
+                [],
+                maximumStdinBytes: 0,
+                maximumStdoutBytes: 16 * 1024,
+                maximumStderrBytes: 16 * 1024,
+                timeout: TimeSpan.FromMinutes(2),
+                secret: secret),
+            FixedProcessOperation.RestoreTestSigningExplicitOff => new FixedProcessRequest(
+                operation,
+                FixedExecutable.BcdEdit,
+                ["/set", "{current}", "testsigning", "off"],
+                [],
+                maximumStdinBytes: 0,
+                maximumStdoutBytes: 16 * 1024,
                 maximumStderrBytes: 16 * 1024,
                 timeout: TimeSpan.FromMinutes(2),
                 secret: secret),
@@ -388,9 +439,13 @@ internal static class FixedProcessCatalog
                 "APPDATA", "ComSpec", "LOCALAPPDATA", "OS", "ProgramData", "SystemDrive",
                 "SystemRoot", "TEMP", "TMP", "USERPROFILE", "WINDIR",
             ],
-            FixedProcessOperation.CollectReadiness or FixedProcessOperation.WvacNativeTests =>
+            FixedProcessOperation.CollectReadiness or
+            FixedProcessOperation.CollectPrivateSecurityReadback or
+            FixedProcessOperation.WvacNativeTests =>
                 ["ComSpec", "OS", "SystemDrive", "SystemRoot", "TEMP", "TMP", "WINDIR"],
-            FixedProcessOperation.DeleteDriverPackage => ["SystemRoot", "WINDIR"],
+            FixedProcessOperation.DeleteDriverPackage or
+            FixedProcessOperation.RestoreTestSigningAbsent or
+            FixedProcessOperation.RestoreTestSigningExplicitOff => ["SystemRoot", "WINDIR"],
             FixedProcessOperation.WvacCoreTests or
             FixedProcessOperation.ChappyObserverPreflight or
             FixedProcessOperation.ChappyTests =>

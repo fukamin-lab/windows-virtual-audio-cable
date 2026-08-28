@@ -2738,6 +2738,58 @@ internal static class SelfTests
                 () => state.Apply("mutation-complete", wrongFamilyCompletion),
                 Reason.TransitionRejected);
 
+            if (forward is "disable-secure-boot" or "enable-testsigning")
+            {
+                JsonElement wrongBaselineData = ReplaceProperties(
+                    selector.GetProperty("selectorData"),
+                    ("baselineReadbackSha256", Hash("wrong-security-baseline")));
+                JsonElement wrongBaselineSelector = ReplaceProperties(
+                    selector,
+                    ("selectorData", wrongBaselineData));
+                JsonElement wrongBaselineCompletion = ReplaceProperties(
+                    completion,
+                    ("selector", wrongBaselineSelector),
+                    ("selectorSha256", CanonicalObjectHash(wrongBaselineSelector)));
+                ExpectReason(
+                    () => state.Apply("mutation-complete", wrongBaselineCompletion),
+                    Reason.TransitionRejected);
+            }
+
+            if (forward == "enable-testsigning")
+            {
+                JsonElement wrongBcdData = ReplaceProperties(
+                    selector.GetProperty("selectorData"),
+                    ("elementPresent", true),
+                    ("elementValue", false));
+                JsonElement wrongBcdSelector = ReplaceProperties(
+                    selector,
+                    ("selectorData", wrongBcdData));
+                JsonElement wrongBcdCompletion = ReplaceProperties(
+                    completion,
+                    ("selector", wrongBcdSelector),
+                    ("selectorSha256", CanonicalObjectHash(wrongBcdSelector)));
+                ExpectReason(
+                    () => state.Apply("mutation-complete", wrongBcdCompletion),
+                    Reason.TransitionRejected);
+            }
+
+            if (forward == "disable-secure-boot")
+            {
+                JsonElement wrongSecureBootData = ReplaceProperties(
+                    selector.GetProperty("selectorData"),
+                    ("baselineEnabled", false));
+                JsonElement wrongSecureBootSelector = ReplaceProperties(
+                    selector,
+                    ("selectorData", wrongSecureBootData));
+                JsonElement wrongSecureBootCompletion = ReplaceProperties(
+                    completion,
+                    ("selector", wrongSecureBootSelector),
+                    ("selectorSha256", CanonicalObjectHash(wrongSecureBootSelector)));
+                ExpectReason(
+                    () => state.Apply("mutation-complete", wrongSecureBootCompletion),
+                    Reason.TransitionRejected);
+            }
+
             state.Apply("mutation-complete", completion);
             Require(state.Phase == ForwardPhase.Rollback);
             Require(state.FailureRecorded);
@@ -4914,6 +4966,12 @@ internal static class SelfTests
             sample);
     }
 
+    internal static JsonElement SecurityReadbackForOperatorSelfTest(
+        string phase,
+        bool pass = true,
+        string? bootTimeOverride = null) =>
+        SecurityPayload(phase, pass, bootTimeOverride);
+
     private static JsonElement InstallSelectorPayload(StoredManifest manifest)
     {
         string device = ExpectedDeviceInstanceId(manifest.RunId);
@@ -5028,14 +5086,20 @@ internal static class SelfTests
             },
             "disable-secure-boot" => new Dictionary<string, object?>
             {
-                ["baselineReadbackSha256"] = Hash("secure-boot-baseline"),
-                ["baselineEnabled"] = true,
+                ["baselineReadbackSha256"] = manifest.BaselineSha256,
+                ["baselineEnabled"] = manifest.SecurityBaseline
+                    .GetProperty("secureBoot").GetBoolean(),
             },
             "enable-testsigning" => new Dictionary<string, object?>
             {
-                ["baselineReadbackSha256"] = Hash("testsigning-baseline"),
-                ["elementPresent"] = false,
-                ["elementValue"] = null,
+                ["baselineReadbackSha256"] = manifest.BaselineSha256,
+                ["elementPresent"] = manifest.SecurityBaseline
+                    .GetProperty("bcdTestSigningElementPresent").GetBoolean(),
+                ["elementValue"] = manifest.SecurityBaseline
+                    .GetProperty("bcdTestSigningValue").ValueKind == JsonValueKind.Null
+                        ? null
+                        : manifest.SecurityBaseline
+                            .GetProperty("bcdTestSigningValue").GetBoolean(),
             },
             "create-root-device" => new Dictionary<string, object?>
             {
@@ -6657,6 +6721,89 @@ internal static class SelfTests
         PartialDeleteFailure,
         ResultCommitAfterRename,
         PendingAttemptAfterDelete,
+    }
+
+    internal static OperatorSignedAssetsRollbackStoreScope
+        CreateSecurityRestorationStoreForOperatorSelfTest()
+    {
+        TempStoreScope scope = new();
+        try
+        {
+            byte[] privacyKey = Enumerable.Range(160, 32)
+                .Select(static value => (byte)value).ToArray();
+            StoreOutcome initialized;
+            try
+            {
+                initialized = scope.Store.InitializeWithDigestKey(
+                    TestManifestInput(),
+                    privacyKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(privacyKey);
+            }
+
+            JournalState state = initialized.State;
+            StoredManifest manifest = state.Manifest;
+            string manifestSha256 = state.ManifestSha256;
+            void Append(string kind, JsonElement payload)
+            {
+                state = scope.Store.Append(new AppendRequest(TestRunId, kind, payload)).State;
+            }
+            void AppendMutation(string forward, string inverse)
+            {
+                Append(
+                    "mutation-started",
+                    MutationStartedPayload(
+                        forward,
+                        inverse,
+                        $"operator-security-{forward}-started"));
+                Append(
+                    "mutation-complete",
+                    MutationCompletedPayload(
+                        forward,
+                        inverse,
+                        $"operator-security-{forward}-complete",
+                        pass: true,
+                        manifest,
+                        manifestSha256));
+            }
+
+            AppendMutation("create-test-certificate", "remove-test-certificate");
+            AppendMutation("create-signed-assets", "remove-signed-assets");
+            CreatePartialPackageDirectoryForSelfTest(scope, "package", fileCount: 3);
+            Append("signed-assets", SignedAssetsPayload(manifest));
+            Append("security-readback", SecurityPayload("pre-security", manifest: manifest));
+            AppendMutation("suspend-bitlocker", "resume-bitlocker");
+            Append(
+                "security-readback",
+                SecurityPayload("bitlocker-suspended", manifest: manifest));
+            AppendMutation("disable-secure-boot", "enable-secure-boot");
+            Append(
+                "security-readback",
+                SecurityPayload("secure-boot-off", manifest: manifest));
+            AppendMutation("enable-testsigning", "restore-testsigning");
+            Append(
+                "security-readback",
+                SecurityPayload("testsigning-on", manifest: manifest));
+            Append("abort", AbortPayload("guard-failure"));
+            AppendRollbackPair(
+                scope.Store,
+                "create-test-certificate",
+                "remove-test-certificate",
+                "operator-security-certificate-rollback",
+                pass: true,
+                manifest,
+                manifestSha256);
+
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+            return new OperatorSignedAssetsRollbackStoreScope(scope, facade);
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
     }
 
     internal static OperatorSignedAssetsRollbackStoreScope
