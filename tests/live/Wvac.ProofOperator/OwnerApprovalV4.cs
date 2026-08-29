@@ -1,0 +1,1499 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Wvac.ProtectedReceipts;
+
+namespace Wvac.ProofOperator;
+
+internal sealed record DetachedOwnerGrantExpectationV4(
+    string SourceCommit,
+    string SourceTree,
+    string ObserverSourceCommit,
+    string ObserverSourceTree,
+    string PinSetSha256,
+    string PreapprovalEvidenceSha256,
+    string ProofOperationsSha256);
+
+internal sealed record DetachedOwnerGrantIssuanceV4(
+    string GrantId,
+    string RunId,
+    DateTimeOffset IssuedAtUtc,
+    DateTimeOffset ExpiresAtUtc);
+
+internal sealed class VerifiedDetachedOwnerGrantV4
+{
+    private int _consumeStarted;
+
+    private VerifiedDetachedOwnerGrantV4(
+        string trustRootId,
+        string verificationKeyIdSha256,
+        string grantId,
+        string runId,
+        string targetScopeSha256,
+        string bindingSha256,
+        DateTimeOffset issuedAtUtc,
+        DateTimeOffset expiresAtUtc,
+        OwnerApprovalClockStamp verificationStamp)
+    {
+        TrustRootId = trustRootId;
+        VerificationKeyIdSha256 = verificationKeyIdSha256;
+        GrantId = grantId;
+        RunId = runId;
+        TargetScopeSha256 = targetScopeSha256;
+        BindingSha256 = bindingSha256;
+        IssuedAtUtc = issuedAtUtc;
+        ExpiresAtUtc = expiresAtUtc;
+        VerificationStamp = verificationStamp;
+    }
+
+    internal string TrustRootId { get; }
+
+    internal string VerificationKeyIdSha256 { get; }
+
+    internal string GrantId { get; }
+
+    internal string RunId { get; }
+
+    internal string TargetScopeSha256 { get; }
+
+    internal string BindingSha256 { get; }
+
+    internal DateTimeOffset IssuedAtUtc { get; }
+
+    internal DateTimeOffset ExpiresAtUtc { get; }
+
+    internal OwnerApprovalClockStamp VerificationStamp { get; }
+
+    internal bool TryBeginConsume() =>
+        Interlocked.CompareExchange(ref _consumeStarted, 1, 0) == 0;
+
+    internal static VerifiedDetachedOwnerGrantV4 Create(
+        string trustRootId,
+        string verificationKeyIdSha256,
+        string grantId,
+        string runId,
+        string targetScopeSha256,
+        string bindingSha256,
+        DateTimeOffset issuedAtUtc,
+        DateTimeOffset expiresAtUtc,
+        OwnerApprovalClockStamp verificationStamp) => new(
+            trustRootId,
+            verificationKeyIdSha256,
+            grantId,
+            runId,
+            targetScopeSha256,
+            bindingSha256,
+            issuedAtUtc,
+            expiresAtUtc,
+            verificationStamp);
+}
+
+internal sealed class OwnerApprovalTrustRootV1
+{
+    internal const string Schema = "WVAC_OWNER_APPROVAL_TRUST_ROOT_V1";
+    internal const string ActiveStatus = "active";
+    internal const string RevokedStatus = "revoked";
+    internal const int MaximumRevokedGrantIds = 64;
+    internal const string P256CurveOid = "1.2.840.10045.3.1.7";
+
+    private readonly HashSet<string> _revokedGrantIds;
+
+    private OwnerApprovalTrustRootV1(
+        string trustRootId,
+        int revision,
+        string status,
+        string verificationKeyIdSha256,
+        byte[] subjectPublicKeyInfo,
+        string trustDocumentSha256,
+        DateTimeOffset validFromUtc,
+        DateTimeOffset validUntilUtc,
+        DateTimeOffset? revokedBeforeUtc,
+        HashSet<string> revokedGrantIds)
+    {
+        TrustRootId = trustRootId;
+        Revision = revision;
+        Status = status;
+        VerificationKeyIdSha256 = verificationKeyIdSha256;
+        SubjectPublicKeyInfo = subjectPublicKeyInfo;
+        TrustDocumentSha256 = trustDocumentSha256;
+        ValidFromUtc = validFromUtc;
+        ValidUntilUtc = validUntilUtc;
+        RevokedBeforeUtc = revokedBeforeUtc;
+        _revokedGrantIds = revokedGrantIds;
+    }
+
+    internal string TrustRootId { get; }
+
+    internal int Revision { get; }
+
+    internal string Status { get; }
+
+    internal string VerificationKeyIdSha256 { get; }
+
+    private byte[] SubjectPublicKeyInfo { get; }
+
+    internal string TrustDocumentSha256 { get; }
+
+    internal DateTimeOffset ValidFromUtc { get; }
+
+    internal DateTimeOffset ValidUntilUtc { get; }
+
+    internal DateTimeOffset? RevokedBeforeUtc { get; }
+
+    internal ECDsa CreateVerificationKey()
+    {
+        try
+        {
+            ECDsa key = ECDsa.Create();
+            key.ImportSubjectPublicKeyInfo(SubjectPublicKeyInfo, out int consumed);
+            if (consumed != SubjectPublicKeyInfo.Length)
+            {
+                key.Dispose();
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            RequireP256Key(key);
+            return key;
+        }
+        catch (OperatorException)
+        {
+            throw;
+        }
+        catch (CryptographicException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+
+    internal static OwnerApprovalTrustRootV1 Parse(byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        try
+        {
+            using JsonDocument document = StrictJson.Parse(bytes);
+            Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+                document.RootElement,
+                "schema", "trustRootId", "revision", "status", "signatureAlgorithm",
+                "verificationKeyIdSha256", "subjectPublicKeyInfoBase64",
+                "validFromUtc", "validUntilUtc", "revokedBeforeUtc",
+                "revokedGrantIds");
+            StrictJson.RequireLiteral(value["schema"], Schema);
+            string trustRootId = StrictJson.RequireRunId(value["trustRootId"]);
+            int revision = StrictJson.RequireInteger(
+                value["revision"], 1, int.MaxValue);
+            string status = StrictJson.RequireOneOf(
+                value["status"], ActiveStatus, RevokedStatus);
+            StrictJson.RequireLiteral(
+                value["signatureAlgorithm"],
+                DetachedOwnerGrantVerifierV4.SignatureAlgorithm);
+            string keyId = StrictJson.RequireSha256(
+                value["verificationKeyIdSha256"]);
+            byte[] publicKey;
+            try
+            {
+                publicKey = Convert.FromBase64String(
+                    StrictJson.RequireString(value["subjectPublicKeyInfoBase64"], 256));
+            }
+            catch (FormatException)
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            try
+            {
+                if (publicKey.Length is < 64 or > 256 ||
+                    !FixedEquals(StrictJson.Sha256Hex(publicKey), keyId))
+                {
+                    throw new OperatorException(OperatorReason.ApprovalRequired);
+                }
+                using ECDsa key = ECDsa.Create();
+                key.ImportSubjectPublicKeyInfo(publicKey, out int consumed);
+                if (consumed != publicKey.Length)
+                {
+                    throw new OperatorException(OperatorReason.ApprovalRequired);
+                }
+                RequireP256Key(key);
+
+                DateTimeOffset validFrom = OwnerApprovalTime.ParseUtc(
+                    value["validFromUtc"]);
+                DateTimeOffset validUntil = OwnerApprovalTime.ParseUtc(
+                    value["validUntilUtc"]);
+                DateTimeOffset? revokedBefore = value["revokedBeforeUtc"].ValueKind ==
+                    JsonValueKind.Null
+                        ? null
+                        : OwnerApprovalTime.ParseUtc(value["revokedBeforeUtc"]);
+                if (validUntil <= validFrom ||
+                    (revokedBefore.HasValue && revokedBefore.Value < validFrom))
+                {
+                    throw new OperatorException(OperatorReason.ApprovalRequired);
+                }
+
+                HashSet<string> revokedIds = ParseRevokedGrantIds(
+                    value["revokedGrantIds"]);
+                byte[] canonicalTrust = StrictJson.Canonicalize(document.RootElement);
+                string trustDocumentSha256;
+                try
+                {
+                    trustDocumentSha256 = StrictJson.Sha256Hex(canonicalTrust);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(canonicalTrust);
+                }
+                return new OwnerApprovalTrustRootV1(
+                    trustRootId,
+                    revision,
+                    status,
+                    keyId,
+                    publicKey.ToArray(),
+                    trustDocumentSha256,
+                    validFrom,
+                    validUntil,
+                    revokedBefore,
+                    revokedIds);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(publicKey);
+            }
+        }
+        catch (OperatorException exception) when (
+            exception.Reason is OperatorReason.InvalidRequest or
+                OperatorReason.BindingMismatch)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        catch (CryptographicException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+
+    internal void RequireGrantAllowed(
+        string grantId,
+        DateTimeOffset issuedAtUtc,
+        DateTimeOffset nowUtc)
+    {
+        DateTimeOffset now = nowUtc.ToUniversalTime();
+        DateTimeOffset issued = issuedAtUtc.ToUniversalTime();
+        if (!string.Equals(Status, ActiveStatus, StringComparison.Ordinal) ||
+            now < ValidFromUtc || now >= ValidUntilUtc ||
+            issued < ValidFromUtc || issued >= ValidUntilUtc ||
+            (RevokedBeforeUtc.HasValue && issued <= RevokedBeforeUtc.Value) ||
+            _revokedGrantIds.Contains(grantId))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+
+    private static HashSet<string> ParseRevokedGrantIds(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        string? previous = null;
+        foreach (JsonElement child in element.EnumerateArray())
+        {
+            string current = StrictJson.RequireRunId(child);
+            if (ids.Count >= MaximumRevokedGrantIds ||
+                !ids.Add(current) ||
+                (previous is not null &&
+                 StringComparer.Ordinal.Compare(previous, current) >= 0))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            previous = current;
+        }
+        return ids;
+    }
+
+    internal static bool FixedEquals(string left, string right)
+    {
+        byte[] leftBytes = Encoding.ASCII.GetBytes(left);
+        byte[] rightBytes = Encoding.ASCII.GetBytes(right);
+        try
+        {
+            return CryptographicOperations.FixedTimeEquals(leftBytes, rightBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(leftBytes);
+            CryptographicOperations.ZeroMemory(rightBytes);
+        }
+    }
+
+    internal static void RequireP256Key(ECDsa key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ECParameters parameters = key.ExportParameters(includePrivateParameters: false);
+        if (key.KeySize != 256 ||
+            !string.Equals(
+                parameters.Curve.Oid.Value,
+                P256CurveOid,
+                StringComparison.Ordinal))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+}
+
+internal sealed class OwnerApprovalTrustRootFileV1
+{
+    internal const int MaximumBytes = 16 * 1024;
+    internal const string DirectoryName = "owner-approval-v1";
+    internal const string TrustRootFileName = "trust-root.json";
+    internal const string ClaimsDirectoryName = "consumed-grants";
+
+    private readonly string _rootPath;
+
+    private OwnerApprovalTrustRootFileV1(string rootPath)
+    {
+        _rootPath = Path.GetFullPath(rootPath);
+    }
+
+    internal string RootPath => _rootPath;
+
+    internal string ClaimsPath => Path.Combine(_rootPath, ClaimsDirectoryName);
+
+    internal static OwnerApprovalTrustRootFileV1 CreateProduction()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        string localAppData = Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localAppData))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        return new OwnerApprovalTrustRootFileV1(Path.Combine(
+            localAppData,
+            "WvacTest",
+            DirectoryName));
+    }
+
+    internal static OwnerApprovalTrustRootFileV1 CreateForSelfTest(string rootPath) =>
+        new(rootPath);
+
+    internal OwnerApprovalTrustRootV1 Load()
+    {
+        using PinnedOwnerApprovalTrustRootV1 pinned = Pin();
+        return pinned.Root;
+    }
+
+    internal PinnedOwnerApprovalTrustRootV1 Pin()
+    {
+        string trustPath = Path.Combine(_rootPath, TrustRootFileName);
+        FileStream? stream = null;
+        try
+        {
+            RequireLocalFixedStorage();
+            PathGuard.RequireNoReparseComponents(_rootPath);
+            ProtectedAcl.VerifyDirectory(_rootPath);
+            stream = new FileStream(
+                trustPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                4096,
+                FileOptions.SequentialScan);
+            PathGuard.RequireNoReparse(trustPath);
+            ProtectedAcl.VerifyFile(trustPath);
+            PinnedOwnerApprovalTrustRootV1 pinned = new(stream, MaximumBytes);
+            stream = null;
+            return pinned;
+        }
+        catch (OperatorException)
+        {
+            throw;
+        }
+        catch
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        finally
+        {
+            stream?.Dispose();
+        }
+    }
+
+    internal void RequireLocalFixedStorage()
+    {
+        try
+        {
+            string? volumeRoot = Path.GetPathRoot(_rootPath);
+            if (!Path.IsPathFullyQualified(_rootPath) ||
+                string.IsNullOrWhiteSpace(volumeRoot) ||
+                volumeRoot.Length != 3 ||
+                volumeRoot[1] != ':' ||
+                (volumeRoot[2] != '\\' && volumeRoot[2] != '/'))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            DriveInfo drive = new(volumeRoot);
+            if (drive.DriveType != DriveType.Fixed ||
+                (drive.DriveFormat != "NTFS" && drive.DriveFormat != "ReFS"))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+        }
+        catch (OperatorException)
+        {
+            throw;
+        }
+        catch
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+
+    internal static byte[] ReadBounded(string path, int maximumBytes)
+    {
+        using FileStream stream = new(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            4096,
+            FileOptions.SequentialScan);
+        return ReadBounded(stream, maximumBytes);
+    }
+
+    internal static byte[] ReadBounded(FileStream stream, int maximumBytes)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        stream.Position = 0;
+        if (stream.Length <= 0 || stream.Length > maximumBytes)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        using MemoryStream buffer = new((int)stream.Length);
+        stream.CopyTo(buffer);
+        if (buffer.Length != stream.Length)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        return buffer.ToArray();
+    }
+}
+
+internal sealed class PinnedOwnerApprovalTrustRootV1 : IDisposable
+{
+    private readonly FileStream _stream;
+    private readonly int _maximumBytes;
+    private int _disposed;
+
+    internal PinnedOwnerApprovalTrustRootV1(FileStream stream, int maximumBytes)
+    {
+        _stream = stream ?? throw new ArgumentNullException(nameof(stream));
+        _maximumBytes = maximumBytes;
+        Root = ReadCurrent();
+    }
+
+    internal OwnerApprovalTrustRootV1 Root { get; }
+
+    internal OwnerApprovalTrustRootV1 ReadCurrent()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(PinnedOwnerApprovalTrustRootV1));
+        }
+        byte[] bytes = OwnerApprovalTrustRootFileV1.ReadBounded(
+            _stream,
+            _maximumBytes);
+        try
+        {
+            return OwnerApprovalTrustRootV1.Parse(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _stream.Dispose();
+        }
+    }
+}
+
+internal enum OwnerApprovalTrustRootUpdateStatus
+{
+    Updated,
+    BlockedByActiveLease,
+}
+
+internal static class OwnerApprovalTrustRootUpdaterV1
+{
+    private const uint MoveFileReplaceExisting = 0x1;
+    private const uint MoveFileWriteThrough = 0x8;
+    private const int ErrorSharingViolation = 32;
+    private const int ErrorLockViolation = 33;
+    private const int ErrorAccessDenied = 5;
+
+    internal static OwnerApprovalTrustRootUpdateStatus TryUpdate(
+        OwnerApprovalTrustRootFileV1 trustRootFile,
+        byte[] candidateBytes,
+        string expectedCurrentDocumentSha256)
+    {
+        ArgumentNullException.ThrowIfNull(trustRootFile);
+        ArgumentNullException.ThrowIfNull(candidateBytes);
+        if (candidateBytes.Length is <= 0 or > OwnerApprovalTrustRootFileV1.MaximumBytes ||
+            !ContractPatterns.IsSha256(expectedCurrentDocumentSha256))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        byte[] canonicalCandidate;
+        try
+        {
+            using JsonDocument document = StrictJson.Parse(candidateBytes);
+            canonicalCandidate = StrictJson.Canonicalize(document.RootElement);
+        }
+        catch (OperatorException exception) when (
+            exception.Reason is OperatorReason.InvalidRequest or
+                OperatorReason.BindingMismatch)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        if (canonicalCandidate.Length is <= 0 or > OwnerApprovalTrustRootFileV1.MaximumBytes)
+        {
+            CryptographicOperations.ZeroMemory(canonicalCandidate);
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        OwnerApprovalTrustRootV1 candidate;
+        try
+        {
+            candidate = OwnerApprovalTrustRootV1.Parse(canonicalCandidate);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(canonicalCandidate);
+            throw;
+        }
+        string root = trustRootFile.RootPath;
+        string trustPath = Path.Combine(
+            root,
+            OwnerApprovalTrustRootFileV1.TrustRootFileName);
+        string lockPath = Path.Combine(root, "trust-root.update.lock");
+        string tempPath = Path.Combine(
+            root,
+            "trust-root.update-" + Guid.NewGuid().ToString("N") + ".tmp");
+        bool tempCreated = false;
+        try
+        {
+            trustRootFile.RequireLocalFixedStorage();
+            PathGuard.RequireNoReparseComponents(root);
+            ProtectedAcl.VerifyDirectory(root);
+            if (File.Exists(lockPath) || Directory.Exists(lockPath))
+            {
+                PathGuard.RequireNoReparse(lockPath);
+            }
+            using FileStream updateLock = new(
+                lockPath,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                1,
+                FileOptions.WriteThrough);
+            PathGuard.RequireNoReparse(lockPath);
+            ProtectedAcl.ProtectFile(lockPath);
+            ProtectedAcl.VerifyFile(lockPath);
+
+            OwnerApprovalTrustRootV1 current;
+            using (PinnedOwnerApprovalTrustRootV1 pinned = trustRootFile.Pin())
+            {
+                current = pinned.Root;
+                if (!OwnerApprovalTrustRootV1.FixedEquals(
+                        current.TrustDocumentSha256,
+                        expectedCurrentDocumentSha256) ||
+                    !OwnerApprovalTrustRootV1.FixedEquals(
+                        current.TrustRootId,
+                        candidate.TrustRootId) ||
+                    !OwnerApprovalTrustRootV1.FixedEquals(
+                        current.VerificationKeyIdSha256,
+                        candidate.VerificationKeyIdSha256) ||
+                    candidate.Revision != checked(current.Revision + 1))
+                {
+                    throw new OperatorException(OperatorReason.ApprovalRequired);
+                }
+            }
+
+            using (FileStream temp = new(
+                tempPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                4096,
+                FileOptions.WriteThrough))
+            {
+                tempCreated = true;
+                ProtectedAcl.ProtectFile(tempPath);
+                temp.Write(canonicalCandidate);
+                temp.Flush(flushToDisk: true);
+            }
+            PathGuard.RequireNoReparse(tempPath);
+            ProtectedAcl.VerifyFile(tempPath);
+            if (!MoveFileEx(
+                    tempPath,
+                    trustPath,
+                    MoveFileReplaceExisting | MoveFileWriteThrough))
+            {
+                int error = Marshal.GetLastWin32Error();
+                return IsBlockedByActiveLease(trustPath, error)
+                    ? OwnerApprovalTrustRootUpdateStatus.BlockedByActiveLease
+                    : throw new OperatorException(OperatorReason.StateUnavailable);
+            }
+            tempCreated = false;
+            using PinnedOwnerApprovalTrustRootV1 readback = trustRootFile.Pin();
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    readback.Root.TrustDocumentSha256,
+                    candidate.TrustDocumentSha256) ||
+                readback.Root.Revision != candidate.Revision)
+            {
+                throw new OperatorException(OperatorReason.StateUnavailable);
+            }
+            return OwnerApprovalTrustRootUpdateStatus.Updated;
+        }
+        catch (OperatorException)
+        {
+            throw;
+        }
+        catch (IOException)
+        {
+            throw new OperatorException(OperatorReason.StateUnavailable);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        catch (ReceiptException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(canonicalCandidate);
+            if (tempCreated)
+            {
+                try
+                {
+                    PathGuard.RequireNoReparse(tempPath);
+                    ProtectedAcl.VerifyFile(tempPath);
+                    File.Delete(tempPath);
+                }
+                catch
+                {
+                }
+            }
+        }
+    }
+
+    [DllImport(
+        "kernel32.dll",
+        EntryPoint = "MoveFileExW",
+        SetLastError = true,
+        CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MoveFileEx(
+        string existingFileName,
+        string newFileName,
+        uint flags);
+
+    private static bool IsBlockedByActiveLease(string trustPath, int moveError)
+    {
+        if (moveError is ErrorSharingViolation or ErrorLockViolation)
+        {
+            return true;
+        }
+        if (moveError != ErrorAccessDenied)
+        {
+            return false;
+        }
+        try
+        {
+            using FileStream writeShareProbe = new(
+                trustPath,
+                FileMode.Open,
+                FileAccess.Write,
+                FileShare.ReadWrite | FileShare.Delete);
+            return false;
+        }
+        catch (IOException exception)
+        {
+            int probeError = exception.HResult & 0xffff;
+            return probeError is ErrorSharingViolation or ErrorLockViolation;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+}
+
+internal sealed class DetachedOwnerGrantVerifierV4
+{
+    internal const string EnvelopeSchema = "WVAC_DETACHED_OWNER_GRANT_ENVELOPE_V4";
+    internal const string GrantSchema = "WVAC_DETACHED_OWNER_GRANT_V4";
+    internal const string SignatureAlgorithm = "ecdsa-p256-sha256-p1363";
+    internal const string Scope = "wvac-production-run-v1";
+    internal static readonly TimeSpan MaximumLifetime = TimeSpan.FromMinutes(30);
+    internal static readonly TimeSpan MaximumClockSkew = TimeSpan.FromMinutes(2);
+
+    private readonly OwnerApprovalTrustRootV1 _trustRoot;
+    private readonly IOwnerApprovalClock _clock;
+
+    internal DetachedOwnerGrantVerifierV4(
+        OwnerApprovalTrustRootV1 trustRoot,
+        IOwnerApprovalClock? clock = null)
+    {
+        _trustRoot = trustRoot ?? throw new ArgumentNullException(nameof(trustRoot));
+        _clock = clock ?? SystemOwnerApprovalClock.Instance;
+    }
+
+    internal VerifiedDetachedOwnerGrantV4 Verify(
+        byte[] envelopeBytes,
+        DetachedOwnerGrantExpectationV4 expected)
+    {
+        ArgumentNullException.ThrowIfNull(envelopeBytes);
+        ArgumentNullException.ThrowIfNull(expected);
+        try
+        {
+            OwnerApprovalClockStamp verificationStamp = _clock.Capture();
+            DateTimeOffset nowUtc = verificationStamp.WallUtc;
+            using JsonDocument document = StrictJson.Parse(envelopeBytes);
+            Dictionary<string, JsonElement> envelope = StrictJson.RequireObject(
+                document.RootElement,
+                "schema", "grant", "signatureAlgorithm",
+                "verificationKeyIdSha256", "signatureBase64");
+            StrictJson.RequireLiteral(envelope["schema"], EnvelopeSchema);
+            StrictJson.RequireLiteral(
+                envelope["signatureAlgorithm"], SignatureAlgorithm);
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    StrictJson.RequireSha256(
+                        envelope["verificationKeyIdSha256"]),
+                    _trustRoot.VerificationKeyIdSha256))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+
+            Dictionary<string, JsonElement> grant = RequireGrant(envelope["grant"]);
+            string trustRootId = StrictJson.RequireRunId(grant["trustRootId"]);
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    trustRootId,
+                    _trustRoot.TrustRootId))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            string grantId = StrictJson.RequireRunId(grant["grantId"]);
+            string runId = StrictJson.RequireRunId(grant["runId"]);
+            string targetScope = StrictJson.RequireSha256(
+                grant["targetScopeSha256"]);
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    targetScope,
+                    ManifestV2.ComputeTargetScope(runId)))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            if (StrictJson.RequireInteger(grant["maxRuns"], 1, 1) != 1)
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+
+            DateTimeOffset issuedAt = OwnerApprovalTime.ParseUtc(
+                grant["issuedAtUtc"]);
+            DateTimeOffset expiresAt = OwnerApprovalTime.ParseUtc(
+                grant["expiresAtUtc"]);
+            OwnerApprovalTime.RequireGrantWindow(issuedAt, expiresAt, nowUtc);
+            _trustRoot.RequireGrantAllowed(grantId, issuedAt, nowUtc);
+
+            RequireGitObjectEqual(grant["sourceCommit"], expected.SourceCommit);
+            RequireGitObjectEqual(grant["sourceTree"], expected.SourceTree);
+            RequireGitObjectEqual(
+                grant["observerSourceCommit"], expected.ObserverSourceCommit);
+            RequireGitObjectEqual(
+                grant["observerSourceTree"], expected.ObserverSourceTree);
+            RequireSha256Equal(grant["pinSetSha256"], expected.PinSetSha256);
+            RequireSha256Equal(
+                grant["preapprovalEvidenceSha256"],
+                expected.PreapprovalEvidenceSha256);
+            RequireSha256Equal(
+                grant["proofOperationsSha256"], expected.ProofOperationsSha256);
+
+            byte[] signature;
+            try
+            {
+                signature = Convert.FromBase64String(
+                    StrictJson.RequireString(envelope["signatureBase64"], 128));
+            }
+            catch (FormatException)
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            byte[] canonical = StrictJson.Canonicalize(envelope["grant"]);
+            try
+            {
+                using ECDsa key = _trustRoot.CreateVerificationKey();
+                if (signature.Length != 64 ||
+                    !key.VerifyData(
+                        canonical,
+                        signature,
+                        HashAlgorithmName.SHA256,
+                        DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+                {
+                    throw new OperatorException(OperatorReason.ApprovalRequired);
+                }
+                return VerifiedDetachedOwnerGrantV4.Create(
+                    trustRootId,
+                    _trustRoot.VerificationKeyIdSha256,
+                    grantId,
+                    runId,
+                    targetScope,
+                    StrictJson.Sha256Hex(canonical),
+                    issuedAt,
+                    expiresAt,
+                    verificationStamp);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(signature);
+                CryptographicOperations.ZeroMemory(canonical);
+            }
+        }
+        catch (OperatorException exception) when (
+            exception.Reason is OperatorReason.InvalidRequest or
+                OperatorReason.BindingMismatch)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        catch (CryptographicException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+
+    private static Dictionary<string, JsonElement> RequireGrant(JsonElement element)
+    {
+        Dictionary<string, JsonElement> grant = StrictJson.RequireObject(
+            element,
+            "schema", "scope", "trustRootId", "grantId", "runId",
+            "issuedAtUtc", "expiresAtUtc", "maxRuns", "sourceCommit",
+            "sourceTree", "observerSourceCommit", "observerSourceTree",
+            "pinSetSha256", "preapprovalEvidenceSha256",
+            "proofOperationsSha256", "targetScopeSha256");
+        StrictJson.RequireLiteral(grant["schema"], GrantSchema);
+        StrictJson.RequireLiteral(grant["scope"], Scope);
+        return grant;
+    }
+
+    private static void RequireGitObjectEqual(JsonElement element, string expected)
+    {
+        string actual = StrictJson.RequireGitObject(element);
+        if (!ContractPatterns.IsGitObject(expected) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(actual, expected))
+        {
+            throw new OperatorException(OperatorReason.BindingMismatch);
+        }
+    }
+
+    private static void RequireSha256Equal(JsonElement element, string expected)
+    {
+        string actual = StrictJson.RequireSha256(element);
+        if (!ContractPatterns.IsSha256(expected) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(actual, expected))
+        {
+            throw new OperatorException(OperatorReason.BindingMismatch);
+        }
+    }
+}
+
+internal static class DetachedOwnerGrantIssuerV4
+{
+    internal static byte[] Issue(
+        DetachedOwnerGrantIssuanceV4 issuance,
+        DetachedOwnerGrantExpectationV4 expected,
+        OwnerApprovalTrustRootV1 trustRoot,
+        ECDsa signingKey,
+        DateTimeOffset signingTimeUtc)
+    {
+        ArgumentNullException.ThrowIfNull(issuance);
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(trustRoot);
+        ArgumentNullException.ThrowIfNull(signingKey);
+        if (!ContractPatterns.IsRunId(issuance.GrantId) ||
+            !ContractPatterns.IsRunId(issuance.RunId))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        OwnerApprovalTime.RequireGrantWindow(
+            issuance.IssuedAtUtc,
+            issuance.ExpiresAtUtc,
+            signingTimeUtc);
+        trustRoot.RequireGrantAllowed(
+            issuance.GrantId,
+            issuance.IssuedAtUtc,
+            signingTimeUtc);
+        byte[] publicKey = signingKey.ExportSubjectPublicKeyInfo();
+        try
+        {
+            OwnerApprovalTrustRootV1.RequireP256Key(signingKey);
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    StrictJson.Sha256Hex(publicKey),
+                    trustRoot.VerificationKeyIdSha256))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+
+            JsonElement grant = StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                ["schema"] = DetachedOwnerGrantVerifierV4.GrantSchema,
+                ["scope"] = DetachedOwnerGrantVerifierV4.Scope,
+                ["trustRootId"] = trustRoot.TrustRootId,
+                ["grantId"] = issuance.GrantId,
+                ["runId"] = issuance.RunId,
+                ["issuedAtUtc"] = OwnerApprovalTime.FormatUtc(
+                    issuance.IssuedAtUtc),
+                ["expiresAtUtc"] = OwnerApprovalTime.FormatUtc(
+                    issuance.ExpiresAtUtc),
+                ["maxRuns"] = 1,
+                ["sourceCommit"] = RequireGitObject(expected.SourceCommit),
+                ["sourceTree"] = RequireGitObject(expected.SourceTree),
+                ["observerSourceCommit"] = RequireGitObject(
+                    expected.ObserverSourceCommit),
+                ["observerSourceTree"] = RequireGitObject(
+                    expected.ObserverSourceTree),
+                ["pinSetSha256"] = RequireSha256(expected.PinSetSha256),
+                ["preapprovalEvidenceSha256"] = RequireSha256(
+                    expected.PreapprovalEvidenceSha256),
+                ["proofOperationsSha256"] = RequireSha256(
+                    expected.ProofOperationsSha256),
+                ["targetScopeSha256"] = ManifestV2.ComputeTargetScope(
+                    issuance.RunId),
+            });
+            byte[] canonical = StrictJson.Canonicalize(grant);
+            byte[] signature = signingKey.SignData(
+                canonical,
+                HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            try
+            {
+                return StrictJson.Canonicalize(StrictJson.ToElement(
+                    new Dictionary<string, object?>
+                    {
+                        ["schema"] = DetachedOwnerGrantVerifierV4.EnvelopeSchema,
+                        ["grant"] = grant,
+                        ["signatureAlgorithm"] =
+                            DetachedOwnerGrantVerifierV4.SignatureAlgorithm,
+                        ["verificationKeyIdSha256"] =
+                            trustRoot.VerificationKeyIdSha256,
+                        ["signatureBase64"] = Convert.ToBase64String(signature),
+                    }));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(canonical);
+                CryptographicOperations.ZeroMemory(signature);
+            }
+        }
+        catch (CryptographicException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(publicKey);
+        }
+    }
+
+    private static string RequireGitObject(string value) =>
+        ContractPatterns.IsGitObject(value)
+            ? value
+            : throw new OperatorException(OperatorReason.ApprovalRequired);
+
+    private static string RequireSha256(string value) =>
+        ContractPatterns.IsSha256(value)
+            ? value
+            : throw new OperatorException(OperatorReason.ApprovalRequired);
+}
+
+internal enum OwnerGrantClaimCrashPoint
+{
+    None,
+    AfterCreate,
+    AfterFlush,
+}
+
+internal enum OwnerGrantAuditStatus
+{
+    NotConsumed,
+    ConsumedAudited,
+    ConsumedOutcomeUnknown,
+}
+
+internal sealed record DurablyConsumedOwnerGrantV4(
+    string GrantId,
+    string RunId,
+    string TargetScopeSha256,
+    string GrantBindingSha256)
+{
+    public override string ToString() => nameof(DurablyConsumedOwnerGrantV4);
+}
+
+internal interface IOwnerApprovalInitializationCommitterV4
+{
+    // This deliberately synchronous, one-method capability may commit only the
+    // protected journal initialization. It exposes no OS-mutation selector.
+    void CommitProtectedJournalInitialization(
+        DurablyConsumedOwnerGrantV4 consumedGrant);
+}
+
+internal readonly record struct OwnerApprovalClockStamp(
+    DateTimeOffset WallUtc,
+    long MonotonicTimestamp);
+
+internal interface IOwnerApprovalClock
+{
+    OwnerApprovalClockStamp Capture();
+
+    TimeSpan GetElapsedTime(long startingTimestamp, long endingTimestamp);
+}
+
+internal sealed class SystemOwnerApprovalClock : IOwnerApprovalClock
+{
+    internal static readonly SystemOwnerApprovalClock Instance = new();
+
+    private SystemOwnerApprovalClock()
+    {
+    }
+
+    public OwnerApprovalClockStamp Capture() => new(
+        DateTimeOffset.UtcNow,
+        System.Diagnostics.Stopwatch.GetTimestamp());
+
+    public TimeSpan GetElapsedTime(long startingTimestamp, long endingTimestamp) =>
+        System.Diagnostics.Stopwatch.GetElapsedTime(
+            startingTimestamp,
+            endingTimestamp);
+}
+
+internal sealed class OwnerApprovalInitializationLeaseV4 : IDisposable
+{
+    private readonly PinnedOwnerApprovalTrustRootV1 _pinnedTrustRoot;
+    private readonly VerifiedDetachedOwnerGrantV4 _grant;
+    private readonly DurablyConsumedOwnerGrantV4 _consumed;
+    private readonly IOwnerApprovalClock _clock;
+    private int _state;
+
+    internal OwnerApprovalInitializationLeaseV4(
+        PinnedOwnerApprovalTrustRootV1 pinnedTrustRoot,
+        VerifiedDetachedOwnerGrantV4 grant,
+        DurablyConsumedOwnerGrantV4 consumed,
+        IOwnerApprovalClock clock)
+    {
+        _pinnedTrustRoot = pinnedTrustRoot;
+        _grant = grant;
+        _consumed = consumed;
+        _clock = clock;
+    }
+
+    internal Action? BeforeInitializationForSelfTest { get; set; }
+
+    internal void Redeem(IOwnerApprovalInitializationCommitterV4 committer)
+    {
+        ArgumentNullException.ThrowIfNull(committer);
+        if (Interlocked.CompareExchange(ref _state, 1, 0) != 0)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        try
+        {
+            OwnerApprovalTrustRootV1 initial = _pinnedTrustRoot.Root;
+            BeforeInitializationForSelfTest?.Invoke();
+            OwnerApprovalTrustRootV1 current = _pinnedTrustRoot.ReadCurrent();
+            DateTimeOffset now = OwnerApprovalTime.GetEffectiveNow(
+                _clock,
+                _grant.VerificationStamp);
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    initial.TrustDocumentSha256,
+                    current.TrustDocumentSha256) ||
+                initial.Revision != current.Revision ||
+                now < _grant.IssuedAtUtc ||
+                now >= _grant.ExpiresAtUtc)
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            current.RequireGrantAllowed(
+                _grant.GrantId,
+                _grant.IssuedAtUtc,
+                now);
+            // Authorization linearizes here: the fresh trust/time checks are
+            // immediately followed by the synchronous protected-journal call.
+            committer.CommitProtectedJournalInitialization(_consumed);
+        }
+        finally
+        {
+            _pinnedTrustRoot.Dispose();
+            Interlocked.Exchange(ref _state, 2);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.CompareExchange(ref _state, 2, 0) == 0)
+        {
+            _pinnedTrustRoot.Dispose();
+        }
+    }
+}
+
+internal sealed class OwnerGrantConsumptionStoreV1
+{
+    internal const string ClaimSchema = "WVAC_OWNER_GRANT_CONSUMPTION_V1";
+    internal const int MaximumClaimBytes = 4096;
+
+    private readonly OwnerApprovalTrustRootFileV1 _trustRootFile;
+    private readonly IOwnerApprovalClock _clock;
+
+    internal OwnerGrantConsumptionStoreV1(
+        OwnerApprovalTrustRootFileV1 trustRootFile,
+        IOwnerApprovalClock? clock = null)
+    {
+        _trustRootFile = trustRootFile ??
+            throw new ArgumentNullException(nameof(trustRootFile));
+        _clock = clock ?? SystemOwnerApprovalClock.Instance;
+    }
+
+    internal OwnerGrantClaimCrashPoint CrashPoint { get; set; }
+
+    internal Action? AfterClaimFlushedForSelfTest { get; set; }
+
+    internal Action? AfterClaimCreatedForSelfTest { get; set; }
+
+    internal OwnerApprovalInitializationLeaseV4 Consume(
+        VerifiedDetachedOwnerGrantV4 grant)
+    {
+        ArgumentNullException.ThrowIfNull(grant);
+        DateTimeOffset now = OwnerApprovalTime.GetEffectiveNow(
+            _clock,
+            grant.VerificationStamp);
+        if (now < grant.IssuedAtUtc || now >= grant.ExpiresAtUtc ||
+            !grant.TryBeginConsume())
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+
+        PinnedOwnerApprovalTrustRootV1? pinnedTrustRoot = _trustRootFile.Pin();
+        OwnerApprovalTrustRootV1 trustRoot = pinnedTrustRoot.Root;
+        try
+        {
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    trustRoot.TrustRootId, grant.TrustRootId) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    trustRoot.VerificationKeyIdSha256,
+                    grant.VerificationKeyIdSha256))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            trustRoot.RequireGrantAllowed(grant.GrantId, grant.IssuedAtUtc, now);
+        }
+        catch
+        {
+            pinnedTrustRoot.Dispose();
+            throw;
+        }
+
+        string claimsPath = _trustRootFile.ClaimsPath;
+        string claimPath = Path.Combine(claimsPath, grant.GrantId + ".claim.json");
+        bool created = false;
+        byte[] canonical;
+        try
+        {
+            canonical = StrictJson.Canonicalize(StrictJson.ToElement(
+                new Dictionary<string, object?>
+                {
+                ["schema"] = ClaimSchema,
+                ["trustRootId"] = grant.TrustRootId,
+                ["verificationKeyIdSha256"] = grant.VerificationKeyIdSha256,
+                ["trustRevision"] = trustRoot.Revision,
+                ["trustDocumentSha256"] = trustRoot.TrustDocumentSha256,
+                ["grantId"] = grant.GrantId,
+                ["runId"] = grant.RunId,
+                ["targetScopeSha256"] = grant.TargetScopeSha256,
+                ["grantBindingSha256"] = grant.BindingSha256,
+                ["issuedAtUtc"] = OwnerApprovalTime.FormatUtc(grant.IssuedAtUtc),
+                ["expiresAtUtc"] = OwnerApprovalTime.FormatUtc(grant.ExpiresAtUtc),
+                    ["consumedAtUtc"] = OwnerApprovalTime.FormatUtc(now),
+                }));
+        }
+        catch
+        {
+            pinnedTrustRoot.Dispose();
+            throw;
+        }
+        try
+        {
+            PathGuard.RequireNoReparseComponents(claimsPath);
+            ProtectedAcl.VerifyDirectory(claimsPath);
+            if (File.Exists(claimPath) || Directory.Exists(claimPath))
+            {
+                PathGuard.RequireNoReparse(claimPath);
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            using (FileStream stream = new(
+                claimPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                4096,
+                FileOptions.WriteThrough))
+            {
+                created = true;
+                AfterClaimCreatedForSelfTest?.Invoke();
+                if (CrashPoint == OwnerGrantClaimCrashPoint.AfterCreate)
+                {
+                    CrashPoint = OwnerGrantClaimCrashPoint.None;
+                    throw new OperatorException(OperatorReason.StateUnavailable);
+                }
+                ProtectedAcl.ProtectFile(claimPath);
+                stream.Write(canonical);
+                stream.Flush(flushToDisk: true);
+                if (CrashPoint == OwnerGrantClaimCrashPoint.AfterFlush)
+                {
+                    CrashPoint = OwnerGrantClaimCrashPoint.None;
+                    throw new OperatorException(OperatorReason.StateUnavailable);
+                }
+            }
+            AfterClaimFlushedForSelfTest?.Invoke();
+            PathGuard.RequireNoReparse(claimPath);
+            ProtectedAcl.VerifyFile(claimPath);
+            OwnerApprovalTrustRootV1 finalTrustRoot = pinnedTrustRoot.ReadCurrent();
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    finalTrustRoot.TrustDocumentSha256,
+                    trustRoot.TrustDocumentSha256) ||
+                finalTrustRoot.Revision != trustRoot.Revision)
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            DateTimeOffset afterClaim = OwnerApprovalTime.GetEffectiveNow(
+                _clock,
+                grant.VerificationStamp);
+            if (afterClaim < grant.IssuedAtUtc || afterClaim >= grant.ExpiresAtUtc)
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            finalTrustRoot.RequireGrantAllowed(
+                grant.GrantId,
+                grant.IssuedAtUtc,
+                afterClaim);
+            DurablyConsumedOwnerGrantV4 consumed = new(
+                grant.GrantId,
+                grant.RunId,
+                grant.TargetScopeSha256,
+                grant.BindingSha256);
+            OwnerApprovalInitializationLeaseV4 lease = new(
+                pinnedTrustRoot,
+                grant,
+                consumed,
+                _clock);
+            pinnedTrustRoot = null;
+            return lease;
+        }
+        catch (IOException)
+        {
+            if (!created && File.Exists(claimPath))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            throw new OperatorException(OperatorReason.StateUnavailable);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        catch (ReceiptException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(canonical);
+            pinnedTrustRoot?.Dispose();
+        }
+    }
+
+    internal OwnerGrantAuditStatus ReadAuditStatus(string grantId)
+    {
+        if (!ContractPatterns.IsRunId(grantId))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        string claimPath = Path.Combine(
+            _trustRootFile.ClaimsPath,
+            grantId + ".claim.json");
+        try
+        {
+            _trustRootFile.RequireLocalFixedStorage();
+            PathGuard.RequireNoReparseComponents(_trustRootFile.ClaimsPath);
+            ProtectedAcl.VerifyDirectory(_trustRootFile.ClaimsPath);
+            if (!ExactClaimEntryExists(claimPath))
+            {
+                return OwnerGrantAuditStatus.NotConsumed;
+            }
+            PathGuard.RequireNoReparse(claimPath);
+            ProtectedAcl.VerifyFile(claimPath);
+            byte[] bytes = OwnerApprovalTrustRootFileV1.ReadBounded(
+                claimPath,
+                MaximumClaimBytes);
+            try
+            {
+                using JsonDocument document = StrictJson.Parse(bytes);
+                Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+                    document.RootElement,
+                    "schema", "trustRootId", "verificationKeyIdSha256",
+                    "trustRevision", "trustDocumentSha256", "grantId", "runId", "targetScopeSha256",
+                    "grantBindingSha256", "issuedAtUtc", "expiresAtUtc",
+                    "consumedAtUtc");
+                StrictJson.RequireLiteral(value["schema"], ClaimSchema);
+                if (!OwnerApprovalTrustRootV1.FixedEquals(
+                        StrictJson.RequireRunId(value["grantId"]),
+                        grantId))
+                {
+                    return OwnerGrantAuditStatus.ConsumedOutcomeUnknown;
+                }
+                _ = StrictJson.RequireRunId(value["trustRootId"]);
+                _ = StrictJson.RequireSha256(value["verificationKeyIdSha256"]);
+                _ = StrictJson.RequireInteger(value["trustRevision"], 1, int.MaxValue);
+                _ = StrictJson.RequireSha256(value["trustDocumentSha256"]);
+                _ = StrictJson.RequireRunId(value["runId"]);
+                _ = StrictJson.RequireSha256(value["targetScopeSha256"]);
+                _ = StrictJson.RequireSha256(value["grantBindingSha256"]);
+                DateTimeOffset issued = OwnerApprovalTime.ParseUtc(
+                    value["issuedAtUtc"]);
+                DateTimeOffset expires = OwnerApprovalTime.ParseUtc(
+                    value["expiresAtUtc"]);
+                DateTimeOffset consumed = OwnerApprovalTime.ParseUtc(
+                    value["consumedAtUtc"]);
+                return issued < expires && consumed >= issued && consumed < expires
+                    ? OwnerGrantAuditStatus.ConsumedAudited
+                    : OwnerGrantAuditStatus.ConsumedOutcomeUnknown;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        }
+        catch
+        {
+            // Existence is the replay barrier. A malformed or torn claim is a
+            // burned grant with an explicitly unknown audit outcome, never an
+            // absent claim that can be tried again.
+            return OwnerGrantAuditStatus.ConsumedOutcomeUnknown;
+        }
+    }
+
+    private bool ExactClaimEntryExists(string claimPath)
+    {
+        string leaf = Path.GetFileName(claimPath);
+        return Directory.EnumerateFileSystemEntries(
+                _trustRootFile.ClaimsPath,
+                leaf,
+                new EnumerationOptions
+                {
+                    AttributesToSkip = 0,
+                    IgnoreInaccessible = false,
+                        MatchCasing = MatchCasing.PlatformDefault,
+                    RecurseSubdirectories = false,
+                    ReturnSpecialDirectories = false,
+                })
+            .Any(entry => string.Equals(
+                Path.GetFileName(entry),
+                leaf,
+                StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+internal static class OwnerApprovalTime
+{
+    internal static DateTimeOffset GetEffectiveNow(
+        IOwnerApprovalClock clock,
+        OwnerApprovalClockStamp baseline)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        OwnerApprovalClockStamp current = clock.Capture();
+        if (current.MonotonicTimestamp < baseline.MonotonicTimestamp)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        TimeSpan elapsed;
+        try
+        {
+            elapsed = clock.GetElapsedTime(
+                baseline.MonotonicTimestamp,
+                current.MonotonicTimestamp);
+        }
+        catch
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        if (elapsed < TimeSpan.Zero ||
+            elapsed > DetachedOwnerGrantVerifierV4.MaximumLifetime +
+                DetachedOwnerGrantVerifierV4.MaximumClockSkew)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        DateTimeOffset monotonicFloor;
+        try
+        {
+            monotonicFloor = baseline.WallUtc.ToUniversalTime().Add(elapsed);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        DateTimeOffset wall = current.WallUtc.ToUniversalTime();
+        return wall >= monotonicFloor ? wall : monotonicFloor;
+    }
+
+    internal static DateTimeOffset ParseUtc(JsonElement element)
+    {
+        string value = StrictJson.RequireString(element, 32);
+        if (!DateTimeOffset.TryParseExact(
+                value,
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out DateTimeOffset parsed))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        return parsed;
+    }
+
+    internal static string FormatUtc(DateTimeOffset value) =>
+        value.ToUniversalTime().ToString(
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            CultureInfo.InvariantCulture);
+
+    internal static void RequireGrantWindow(
+        DateTimeOffset issuedAtUtc,
+        DateTimeOffset expiresAtUtc,
+        DateTimeOffset nowUtc)
+    {
+        DateTimeOffset issued = issuedAtUtc.ToUniversalTime();
+        DateTimeOffset expires = expiresAtUtc.ToUniversalTime();
+        DateTimeOffset now = nowUtc.ToUniversalTime();
+        if (expires <= issued ||
+            expires - issued > DetachedOwnerGrantVerifierV4.MaximumLifetime ||
+            issued > now + DetachedOwnerGrantVerifierV4.MaximumClockSkew ||
+            expires <= now)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+}

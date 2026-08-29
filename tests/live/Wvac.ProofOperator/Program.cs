@@ -6,6 +6,12 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (OwnerApprovalV4ProcessSelfTest.TryHandleInternal(
+                args,
+                out int approvalSelfTestExitCode))
+        {
+            return approvalSelfTestExitCode;
+        }
         if (NativeProcessSmoke.TryHandleInternal(args, out int internalExitCode))
         {
             return internalExitCode;

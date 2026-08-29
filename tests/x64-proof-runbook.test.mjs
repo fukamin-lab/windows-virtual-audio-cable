@@ -35,15 +35,28 @@ test("runbook has a fixed approval-before-mutation read-only evidence command", 
   assert.match(runbook, /does not start UAC|does not launch UAC/iu);
 });
 
-test("runbook keeps detached grant verification fail closed without a trust root", () => {
-  assert.match(runbook, /detached Owner-signed grant verifier/iu);
+test("runbook fixes the dormant V4 trust and durable single-use boundary", () => {
+  assert.match(runbook, /V4 detached Owner-signed grant verifier/iu);
   assert.match(runbook, /source commit.*source tree.*observer source commit.*observer source tree/isu);
   assert.match(runbook, /pin-set digest.*preapproval evidence digest.*fixed proof-operation digest/isu);
-  assert.match(runbook, /issued-at.*expires-at.*one-run grant identifier/isu);
-  assert.match(runbook, /production Owner verification key.*not pinned/isu);
-  assert.match(runbook, /cross-process replay protection.*`NOT_IMPLEMENTED`/isu);
+  assert.match(runbook, /issued-at.*expires-at.*grant identifier.*exact RunId.*target-scope digest/isu);
+  assert.match(runbook, /trust-root\.json/u);
+  assert.match(runbook, /Owner\+SYSTEM-only ACL/u);
+  assert.match(runbook, /an `active` or `revoked` status/u);
+  assert.match(runbook, /NIST P-256.*curve OID/iu);
+  assert.match(runbook, /positive monotone revision/iu);
+  assert.match(runbook, /`grantId\.claim\.json`/u);
+  assert.match(runbook, /`FileMode\.CreateNew`/u);
+  assert.match(runbook, /write-through flush/u);
+  assert.match(runbook, /two real OS processes.*one winner.*process restart.*reject/isu);
+  assert.match(runbook, /forced process exit.*burns.*ConsumedOutcomeUnknown/isu);
+  assert.match(runbook, /exact expiry boundary.*expiresAtUtc.*reject/isu);
+  assert.match(runbook, /fresh wall UTC.*monotonic/isu);
+  assert.match(runbook, /deny-write\/deny-delete.*one-use initialization callback/isu);
+  assert.match(runbook, /BlockedByActiveLease/iu);
+  assert.match(runbook, /protected journal initialization commit.*no external OS mutation/isu);
   assert.match(runbook, /production approval authority remains unavailable/iu);
-  assert.match(runbook, /no issuer or private-key creation path/iu);
+  assert.match(runbook, /injected ECDSA signer.*no production signing command.*no private-key creation/isu);
 });
 
 test("runbook defines fail-closed manual recovery when the Operator is unavailable", () => {

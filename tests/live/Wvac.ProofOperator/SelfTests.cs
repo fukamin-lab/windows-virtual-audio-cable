@@ -52,7 +52,7 @@ internal static class SelfTests
             ProductionPreflightAdapterPureTests();
             ProcessLifetimeTests();
             ProductionPreflightCollectorPureTests();
-            DetachedOwnerGrantVerifierPureTests();
+            OwnerApprovalV4SelfTests.Run();
             Require(ProductionProofWorkflowDriverSelfTests.Run());
             ReceiptAuthorityTests();
             return true;
@@ -8871,123 +8871,6 @@ internal static class SelfTests
         Require(key.All(static value => value == 0));
         Require(fixture.FirstPinReference.All(static value => value == 0));
         Require(fixture.SecondPinReference.All(static value => value == 0));
-    }
-
-    private static void DetachedOwnerGrantVerifierPureTests()
-    {
-        DateTimeOffset now = new(2026, 8, 29, 0, 0, 0, TimeSpan.Zero);
-        DetachedOwnerGrantExpectation expected = new(
-            Digest('1')[..40],
-            Digest('2')[..40],
-            Digest('3')[..40],
-            Digest('4')[..40],
-            Digest('5'),
-            Digest('6'),
-            TrialMatrix.CanonicalSha256);
-        using ECDsa ownerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        byte[] publicKey = ownerKey.ExportSubjectPublicKeyInfo();
-        try
-        {
-            DetachedOwnerGrantVerifierV3 verifier = new(publicKey);
-            JsonElement grant = StrictJson.ToElement(new Dictionary<string, object?>
-            {
-                ["schema"] = DetachedOwnerGrantVerifierV3.GrantSchema,
-                ["scope"] = DetachedOwnerGrantVerifierV3.Scope,
-                ["grantId"] = TestRunId,
-                ["issuedAtUtc"] = "2026-08-28T23:58:00Z",
-                ["expiresAtUtc"] = "2026-08-29T00:28:00Z",
-                ["maxRuns"] = 1,
-                ["sourceCommit"] = expected.SourceCommit,
-                ["sourceTree"] = expected.SourceTree,
-                ["observerSourceCommit"] = expected.ObserverSourceCommit,
-                ["observerSourceTree"] = expected.ObserverSourceTree,
-                ["pinSetSha256"] = expected.PinSetSha256,
-                ["preapprovalEvidenceSha256"] = expected.PreapprovalEvidenceSha256,
-                ["proofOperationsSha256"] = expected.ProofOperationsSha256,
-            });
-            byte[] canonical = StrictJson.Canonicalize(grant);
-            byte[] signature = ownerKey.SignData(
-                canonical,
-                HashAlgorithmName.SHA256,
-                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-            try
-            {
-                byte[] envelope = StrictJson.Canonicalize(StrictJson.ToElement(
-                    new Dictionary<string, object?>
-                    {
-                        ["schema"] = DetachedOwnerGrantVerifierV3.EnvelopeSchema,
-                        ["grant"] = grant,
-                        ["signatureAlgorithm"] =
-                            DetachedOwnerGrantVerifierV3.SignatureAlgorithm,
-                        ["verificationKeyIdSha256"] = StrictJson.Sha256Hex(publicKey),
-                        ["signatureBase64"] = Convert.ToBase64String(signature),
-                    }));
-                try
-                {
-                    VerifiedDetachedOwnerGrant verified = verifier.Verify(
-                        envelope,
-                        expected,
-                        now);
-                    Require(verified.GrantId == TestRunId);
-                    Require(verified.BindingSha256.Length == 64);
-                    Require(verified.TryConsume());
-                    Require(!verified.TryConsume());
-                    ExpectReason(
-                        () => verifier.Verify(
-                            envelope,
-                            expected with { SourceTree = Digest('9')[..40] },
-                            now),
-                        OperatorReason.ApprovalRequired);
-                    ExpectReason(
-                        () => verifier.Verify(
-                            envelope,
-                            expected,
-                            new DateTimeOffset(
-                                2026, 8, 29, 0, 28, 0, TimeSpan.Zero)),
-                        OperatorReason.ApprovalRequired);
-                    ExpectReason(
-                        () => verifier.Verify(
-                            envelope,
-                            expected,
-                            now.AddHours(1)),
-                        OperatorReason.ApprovalRequired);
-
-                    byte[] tampered = envelope.ToArray();
-                    int index = Array.IndexOf(tampered, (byte)'5');
-                    Require(index >= 0);
-                    tampered[index] = (byte)'a';
-                    try
-                    {
-                        ExpectReason(
-                            () => verifier.Verify(tampered, expected, now),
-                            OperatorReason.ApprovalRequired);
-                    }
-                    finally
-                    {
-                        CryptographicOperations.ZeroMemory(tampered);
-                    }
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(envelope);
-                }
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(canonical);
-                CryptographicOperations.ZeroMemory(signature);
-            }
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(publicKey);
-        }
-
-        // The detached verifier has no production issuer or production trust
-        // root, and the production authority remains exactly fail-closed.
-        Require(ReferenceEquals(
-            UnavailableApprovalAuthority.Instance,
-            UnavailableApprovalAuthority.Instance));
     }
 
     private static void ProductionPreflightCollectorBuildsExactSemanticEvidence()
