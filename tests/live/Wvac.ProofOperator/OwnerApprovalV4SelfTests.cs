@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Wvac.ProtectedReceipts;
 
 namespace Wvac.ProofOperator;
@@ -17,6 +18,7 @@ internal static class OwnerApprovalV4SelfTests
         CrashBurnExpiryAndRevocationTests();
         InitializationAuthorizationBoundaryTests();
         ProtectedJournalInitializationAdapterTests();
+        IncompleteProtectedJournalInitializationRecoveryV4Tests();
         PinnedTrustRevocationInterleavingTests();
         AuditAbsenceTests();
         Require(ReferenceEquals(
@@ -47,14 +49,8 @@ internal static class OwnerApprovalV4SelfTests
                         ["preflightEvidence"] = fixture.PreflightEvidence,
                     }));
             ManifestInput expectedManifest = validated.Materialize(runId);
-            DetachedOwnerGrantExpectationV4 expected = new(
-                expectedManifest.SourceCommit,
-                expectedManifest.SourceTree,
-                Digest('6')[..40],
-                Digest('7')[..40],
-                expectedManifest.ApprovedPinSetSha256,
-                Digest('8'),
-                expectedManifest.TrialMatrixSha256);
+            DetachedOwnerGrantExpectationV4 expected =
+                CreateManifestExpectation(expectedManifest);
             DetachedOwnerGrantIssuanceV4 issuance = new(
                 grantId,
                 runId,
@@ -188,8 +184,7 @@ internal static class OwnerApprovalV4SelfTests
                 .SequenceEqual([
                     typeof(ManifestV2.ValidatedPreflightV2),
                     typeof(ReadOnlySpan<byte>),
-                    typeof(string),
-                    typeof(string),
+                    typeof(ConsumedGrantInitializationBindingV4),
                 ]));
             Require(!facadeMethod.GetParameters().Any(parameter =>
                 parameter.ParameterType == typeof(ApprovalGrantV2)));
@@ -198,6 +193,381 @@ internal static class OwnerApprovalV4SelfTests
         {
             CryptographicOperations.ZeroMemory(privacyDigestKey);
             CryptographicOperations.ZeroMemory(publicKey);
+        }
+    }
+
+    private static void IncompleteProtectedJournalInitializationRecoveryV4Tests()
+    {
+        using ECDsa ownerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] publicKey = ownerKey.ExportSubjectPublicKeyInfo();
+        using TempApprovalScope approvalScope = new(publicKey);
+        try
+        {
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "a1111111-1111-4111-8111-111111111111",
+                "a2222222-2222-4222-8222-222222222222",
+                static store => store.InitializationIntentCrashPointV4 =
+                    InitializationIntentCrashPointV4.AfterStagingDirectoryCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "d1111111-1111-4111-8111-111111111111",
+                "d2222222-2222-4222-8222-222222222222",
+                static store => store.AssetCrashPoint =
+                    AtomicAssetCrashPoint.AfterAtomicRename,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Recovered,
+                expectedRecoveryChildExitCode: 0);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "d3111111-1111-4111-8111-111111111111",
+                "d4222222-2222-4222-8222-222222222222",
+                static store => store.InitializationIntentCrashPointV4 =
+                    InitializationIntentCrashPointV4.AfterAtomicRename,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned,
+                expectedRecoveryChildExitCode: 5);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "e1111111-1111-4111-8111-111111111111",
+                "e2222222-2222-4222-8222-222222222222",
+                static store => store.InitializationIntentCrashPointV4 =
+                    InitializationIntentCrashPointV4.BeforeTempCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "e3111111-1111-4111-8111-111111111111",
+                "e4222222-2222-4222-8222-222222222222",
+                static store => store.InitializationIntentCrashPointV4 =
+                    InitializationIntentCrashPointV4.AfterTempFlush,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "a3111111-1111-4111-8111-111111111111",
+                "a4222222-2222-4222-8222-222222222222",
+                static store => store.InitializationIntentCrashPointV4 =
+                    InitializationIntentCrashPointV4.AfterStagingRename,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "a5111111-1111-4111-8111-111111111111",
+                "a6222222-2222-4222-8222-222222222222",
+                static store => store.InitializationIntentCrashPointV4 =
+                    InitializationIntentCrashPointV4.AfterManifestCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "a7111111-1111-4111-8111-111111111111",
+                "a8222222-2222-4222-8222-222222222222",
+                static store => store.InitializationIntentCrashPointV4 =
+                    InitializationIntentCrashPointV4.AfterManifestFlush,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "a9111111-1111-4111-8111-111111111111",
+                "aa222222-2222-4222-8222-222222222222",
+                static store => store.CrashPoint =
+                    AtomicWriteCrashPoint.AfterTempFlush,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "d5111111-1111-4111-8111-111111111111",
+                "d6222222-2222-4222-8222-222222222222",
+                static store => store.AssetCrashPoint =
+                    AtomicAssetCrashPoint.BeforeTempCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned,
+                IncompleteInitializationCleanupCrashPoint.AfterRootTombstoneRename);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "d7111111-1111-4111-8111-111111111111",
+                "d8222222-2222-4222-8222-222222222222",
+                static store => store.AssetCrashPoint =
+                    AtomicAssetCrashPoint.BeforeTempCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned,
+                IncompleteInitializationCleanupCrashPoint.AfterRunDeletion);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "d9111111-1111-4111-8111-111111111111",
+                "da222222-2222-4222-8222-222222222222",
+                static store => store.AssetCrashPoint =
+                    AtomicAssetCrashPoint.BeforeTempCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned,
+                IncompleteInitializationCleanupCrashPoint.AfterIntentDeletion);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "db111111-1111-4111-8111-111111111111",
+                "dc222222-2222-4222-8222-222222222222",
+                static store => store.AssetCrashPoint =
+                    AtomicAssetCrashPoint.BeforeTempCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned,
+                tamperIntent: true);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "ad111111-1111-4111-8111-111111111111",
+                "ae222222-2222-4222-8222-222222222222",
+                static store => store.AssetCrashPoint =
+                    AtomicAssetCrashPoint.BeforeTempCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned,
+                tamperClaim: true);
+            RunInitializationRecoveryV4Case(
+                approvalScope,
+                ownerKey,
+                "af111111-1111-4111-8111-111111111111",
+                "b0222222-2222-4222-8222-222222222222",
+                static store => store.AssetCrashPoint =
+                    AtomicAssetCrashPoint.BeforeTempCreate,
+                OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned,
+                rewriteClaimBinding: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(publicKey);
+        }
+    }
+
+    private static void RunInitializationRecoveryV4Case(
+        TempApprovalScope approvalScope,
+        ECDsa ownerKey,
+        string grantId,
+        string runId,
+        Action<ReceiptStore> configureInitializationCrash,
+        OwnerApprovalInitializationRecoveryOutcomeV4 expectedOutcome,
+        IncompleteInitializationCleanupCrashPoint cleanupCrashPoint =
+            IncompleteInitializationCleanupCrashPoint.None,
+        bool tamperIntent = false,
+        bool tamperClaim = false,
+        bool rewriteClaimBinding = false,
+        int? expectedRecoveryChildExitCode = null)
+    {
+        using TempJournalScope journalScope = new();
+        byte[] privacyDigestKey = Enumerable.Range(33, 32)
+            .Select(static value => (byte)value)
+            .ToArray();
+        ManifestInput fixture = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
+        ManifestV2.ValidatedPreflightV2 validated =
+            ManifestV2.ValidatedPreflightV2.Parse(StrictJson.ToElement(
+                new Dictionary<string, object?>
+                {
+                    ["schema"] = "WVAC_PROTECTED_PREFLIGHT_VALIDATION_REQUEST_V2",
+                    ["approvedPinSetSha256"] = fixture.ApprovedPinSetSha256,
+                    ["preflightEvidence"] = fixture.PreflightEvidence,
+                }));
+        ManifestInput expectedManifest = validated.Materialize(runId);
+        DetachedOwnerGrantExpectationV4 expected =
+            CreateManifestExpectation(expectedManifest);
+        DetachedOwnerGrantIssuanceV4 issuance = new(
+            grantId,
+            runId,
+            Now.AddMinutes(-1),
+            Now.AddMinutes(29));
+        byte[] envelope = Issue(approvalScope, ownerKey, expected, issuance);
+        try
+        {
+            FixedOwnerApprovalClock clock = new(Now);
+            VerifiedDetachedOwnerGrantV4 verified = Verify(
+                approvalScope,
+                envelope,
+                expected,
+                clock);
+            configureInitializationCrash(journalScope.Store);
+            using OwnerApprovalProtectedJournalInitializationCommitterV4 committer =
+                new(journalScope.Facade, validated, privacyDigestKey, verified);
+            using OwnerApprovalInitializationLeaseV4 lease =
+                new OwnerGrantConsumptionStoreV1(
+                    approvalScope.TrustRootFile,
+                    clock).Consume(verified);
+            ExpectReceiptReason(
+                () => lease.Redeem(committer),
+                Reason.StorageFailure);
+            OwnerGrantConsumptionStoreV1 restartedConsumptionStore = new(
+                approvalScope.TrustRootFile,
+                clock);
+            Require(restartedConsumptionStore.ReadAuditStatus(grantId) ==
+                OwnerGrantAuditStatus.ConsumedAudited);
+
+            if (tamperClaim || rewriteClaimBinding)
+            {
+                string claimPath = Path.Combine(
+                    approvalScope.TrustRootFile.ClaimsPath,
+                    grantId + ".claim.json");
+                if (rewriteClaimBinding)
+                {
+                    RewriteClaimSourceBinding(claimPath);
+                }
+                else
+                {
+                    byte[] bytes = File.ReadAllBytes(claimPath);
+                    try
+                    {
+                        bytes[^1] ^= 0x01;
+                        File.WriteAllBytes(claimPath, bytes);
+                        ProtectedAcl.ProtectFile(claimPath);
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(bytes);
+                    }
+                }
+                OwnerApprovalProtectedJournalInitializationRecoveryV4 rejected = new(
+                    ReceiptOperatorFacade.CreateForSelfTest(
+                        new ReceiptStore(journalScope.RootPath, production: false)),
+                    validated,
+                    restartedConsumptionStore);
+                ExpectReason(
+                    () => rejected.RecoverOrCleanup(),
+                    OperatorReason.ApprovalRequired);
+                Require(Directory.Exists(journalScope.RootPath));
+                return;
+            }
+
+            if (tamperIntent)
+            {
+                string intentPath = Path.Combine(
+                    journalScope.RootPath,
+                    "initialization-intent.v4.dpapi");
+                byte[] bytes = File.ReadAllBytes(intentPath);
+                try
+                {
+                    bytes[^1] ^= 0x01;
+                    File.WriteAllBytes(intentPath, bytes);
+                    ProtectedAcl.ProtectFile(intentPath);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(bytes);
+                }
+                ReceiptOperatorFacade tamperedFacade =
+                    ReceiptOperatorFacade.CreateForSelfTest(
+                        new ReceiptStore(journalScope.RootPath, production: false));
+                ExpectAnyReceiptReason(
+                    () => new OwnerApprovalProtectedJournalInitializationRecoveryV4(
+                        tamperedFacade,
+                        validated,
+                        restartedConsumptionStore).RecoverOrCleanup(),
+                    Reason.DpapiFailure,
+                    Reason.JournalInvalid);
+                ExpectReceiptReason(
+                    tamperedFacade.CleanupIncompleteInitialization,
+                    Reason.UnsafeStorage);
+                Require(Directory.Exists(journalScope.RootPath));
+                return;
+            }
+
+            ReceiptStore restartedStore = new(
+                journalScope.RootPath,
+                production: false)
+            {
+                IncompleteInitializationCleanupCrashPoint = cleanupCrashPoint,
+            };
+            ReceiptOperatorFacade restartedFacade =
+                ReceiptOperatorFacade.CreateForSelfTest(restartedStore);
+            OwnerApprovalInitializationRecoveryOutcomeV4 actualOutcome;
+            if (expectedRecoveryChildExitCode is not null)
+            {
+                using Process child = StartRecoveryProcessChild(
+                    approvalScope,
+                    journalScope.RootPath,
+                    Now);
+                Require(WaitForExit(child));
+                Require(child.ExitCode == expectedRecoveryChildExitCode.Value);
+                actualOutcome = child.ExitCode == 0
+                    ? OwnerApprovalInitializationRecoveryOutcomeV4.Recovered
+                    : OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned;
+            }
+            else
+            {
+                OwnerApprovalProtectedJournalInitializationRecoveryV4 recovery = new(
+                    restartedFacade,
+                    validated,
+                    restartedConsumptionStore);
+                if (cleanupCrashPoint != IncompleteInitializationCleanupCrashPoint.None)
+                {
+                    ExpectReceiptReason(
+                        () => recovery.RecoverOrCleanup(),
+                        Reason.StorageFailure);
+                    restartedFacade = ReceiptOperatorFacade.CreateForSelfTest(
+                        new ReceiptStore(journalScope.RootPath, production: false));
+                    recovery = new OwnerApprovalProtectedJournalInitializationRecoveryV4(
+                        restartedFacade,
+                        validated,
+                        restartedConsumptionStore);
+                }
+                actualOutcome = recovery.RecoverOrCleanup();
+            }
+
+            Require(actualOutcome == expectedOutcome);
+            if (expectedOutcome == OwnerApprovalInitializationRecoveryOutcomeV4.Recovered)
+            {
+                Require(restartedFacade.Verify().RunId == runId);
+            }
+            else
+            {
+                Require(!Directory.Exists(journalScope.RootPath));
+                string parent = Path.GetDirectoryName(journalScope.RootPath) ??
+                    throw new InvalidOperationException();
+                Require(Directory.GetFileSystemEntries(
+                    parent,
+                    Path.GetFileName(journalScope.RootPath) + "*").Length == 0);
+            }
+            VerifiedDetachedOwnerGrantV4 replay = Verify(
+                approvalScope,
+                envelope,
+                expected,
+                clock);
+            ExpectReason(
+                () => restartedConsumptionStore.Consume(replay).Dispose(),
+                OperatorReason.ApprovalRequired);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(envelope);
+            CryptographicOperations.ZeroMemory(privacyDigestKey);
+        }
+    }
+
+    private static void RewriteClaimSourceBinding(string claimPath)
+    {
+        byte[] original = File.ReadAllBytes(claimPath);
+        byte[]? payload = null;
+        byte[]? rewritten = null;
+        try
+        {
+            JsonObject claim = JsonNode.Parse(original)?.AsObject() ??
+                throw new InvalidOperationException();
+            claim["sourceCommit"] = new string('f', 40);
+            claim.Remove("claimSha256");
+            payload = StrictJson.Canonicalize(
+                JsonSerializer.SerializeToElement(claim));
+            claim["claimSha256"] = StrictJson.Sha256Hex(payload);
+            rewritten = StrictJson.Canonicalize(
+                JsonSerializer.SerializeToElement(claim));
+            File.WriteAllBytes(claimPath, rewritten);
+            ProtectedAcl.ProtectFile(claimPath);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(original);
+            if (payload is not null)
+            {
+                CryptographicOperations.ZeroMemory(payload);
+            }
+            if (rewritten is not null)
+            {
+                CryptographicOperations.ZeroMemory(rewritten);
+            }
         }
     }
 
@@ -865,6 +1235,18 @@ internal static class OwnerApprovalV4SelfTests
                     "RunId",
                     "TargetScopeSha256",
                     "GrantBindingSha256",
+                    "ClaimSha256",
+                    "TrustRootId",
+                    "VerificationKeyIdSha256",
+                    "TrustRevision",
+                    "TrustDocumentSha256",
+                    "SourceCommit",
+                    "SourceTree",
+                    "ObserverSourceCommit",
+                    "ObserverSourceTree",
+                    "PinSetSha256",
+                    "PreapprovalEvidenceSha256",
+                    "ProofOperationsSha256",
                 ]));
         }
         finally
@@ -926,6 +1308,21 @@ internal static class OwnerApprovalV4SelfTests
         Digest((char)(seed + 5)),
         TrialMatrix.CanonicalSha256);
 
+    private static DetachedOwnerGrantExpectationV4 CreateManifestExpectation(
+        ManifestInput manifest)
+    {
+        JsonElement firstPin = manifest.PreflightEvidence
+            .GetProperty("pinSamples")[0];
+        return new DetachedOwnerGrantExpectationV4(
+            manifest.SourceCommit,
+            manifest.SourceTree,
+            firstPin.GetProperty("observerSourceCommit").GetString()!,
+            firstPin.GetProperty("observerSourceTree").GetString()!,
+            manifest.ApprovedPinSetSha256,
+            manifest.PreflightEvidenceSha256,
+            manifest.TrialMatrixSha256);
+    }
+
     private static DetachedOwnerGrantIssuanceV4 CreateIssuance(
         string grantId,
         string runId) => new(
@@ -975,6 +1372,35 @@ internal static class OwnerApprovalV4SelfTests
         AddChildEnvironment(start, "AFTER_CLAIM_CONTINUE", sync.AfterClaimContinueName);
         AddChildEnvironment(start, "BEFORE_INIT_READY", sync.BeforeInitReadyName);
         AddChildEnvironment(start, "BEFORE_INIT_CONTINUE", sync.BeforeInitContinueName);
+        return Process.Start(start) ?? throw new InvalidOperationException();
+    }
+
+    private static Process StartRecoveryProcessChild(
+        TempApprovalScope scope,
+        string journalRoot,
+        DateTimeOffset now)
+    {
+        string executable = Environment.ProcessPath ??
+            throw new InvalidOperationException();
+        ProcessStartInfo start = new()
+        {
+            FileName = executable,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add(OwnerApprovalV4ProcessSelfTest.Command);
+        start.ArgumentList.Add(
+            OwnerApprovalV4ProcessSelfTest.RecoverInitializationMode);
+        start.Environment.Clear();
+        AddEnvironmentIfPresent(start, "SystemRoot");
+        AddEnvironmentIfPresent(start, "DOTNET_ROOT");
+        AddEnvironmentIfPresent(start, "DOTNET_ROOT_X64");
+        AddChildEnvironment(start, "ROOT", scope.RootPath);
+        AddChildEnvironment(start, "TEMP_ROOT", Path.GetTempPath());
+        AddChildEnvironment(start, "JOURNAL_ROOT", journalRoot);
+        AddChildEnvironment(start, "NOW", OwnerApprovalTime.FormatUtc(now));
         return Process.Start(start) ?? throw new InvalidOperationException();
     }
 
@@ -1036,6 +1462,34 @@ internal static class OwnerApprovalV4SelfTests
             action();
         }
         catch (OperatorException exception) when (exception.Reason == reason)
+        {
+            return;
+        }
+        throw new InvalidOperationException();
+    }
+
+    private static void ExpectReceiptReason(Action action, Reason reason)
+    {
+        try
+        {
+            action();
+        }
+        catch (ReceiptException exception) when (exception.Reason == reason)
+        {
+            return;
+        }
+        throw new InvalidOperationException();
+    }
+
+    private static void ExpectAnyReceiptReason(
+        Action action,
+        params Reason[] reasons)
+    {
+        try
+        {
+            action();
+        }
+        catch (ReceiptException exception) when (reasons.Contains(exception.Reason))
         {
             return;
         }
@@ -1175,11 +1629,13 @@ internal static class OwnerApprovalV4SelfTests
                 Path.GetTempPath(),
                 "wvac-owner-approval-v4-journal-" + Guid.NewGuid().ToString("N"));
             RootPath = Path.Combine(_top, "manual");
-            Facade = ReceiptOperatorFacade.CreateForSelfTest(
-                new ReceiptStore(RootPath, production: false));
+            Store = new ReceiptStore(RootPath, production: false);
+            Facade = ReceiptOperatorFacade.CreateForSelfTest(Store);
         }
 
         internal string RootPath { get; }
+
+        internal ReceiptStore Store { get; }
 
         internal ReceiptOperatorFacade Facade { get; }
 

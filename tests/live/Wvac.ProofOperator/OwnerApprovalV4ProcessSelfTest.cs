@@ -12,6 +12,7 @@ internal static class OwnerApprovalV4ProcessSelfTest
     internal const string ConsumeMode = "consume";
     internal const string CrashAfterCreateMode = "crash-after-create";
     internal const string LeaseRaceMode = "lease-race";
+    internal const string RecoverInitializationMode = "recover-initialization";
 
     private const string Prefix = "WVAC_OWNER_APPROVAL_V4_SELFTEST_";
 
@@ -41,6 +42,10 @@ internal static class OwnerApprovalV4ProcessSelfTest
 
     private static int RunChild(string mode)
     {
+        if (mode == RecoverInitializationMode)
+        {
+            return RunRecoveryChild();
+        }
         if (mode is not (ConsumeMode or CrashAfterCreateMode or LeaseRaceMode))
         {
             return 4;
@@ -130,6 +135,43 @@ internal static class OwnerApprovalV4ProcessSelfTest
         }
     }
 
+    private static int RunRecoveryChild()
+    {
+        string root = RequireSelfTestRoot(
+            RequireEnvironment("ROOT"),
+            RequireEnvironment("TEMP_ROOT"));
+        string journalRoot = RequireJournalRoot(
+            RequireEnvironment("JOURNAL_ROOT"),
+            RequireEnvironment("TEMP_ROOT"));
+        DateTimeOffset wall = DateTimeOffset.ParseExact(
+            RequireEnvironment("NOW"),
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+        ManifestInput fixture = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
+        ManifestV2.ValidatedPreflightV2 validated =
+            ManifestV2.ValidatedPreflightV2.Parse(StrictJson.ToElement(
+                new Dictionary<string, object?>
+                {
+                    ["schema"] = "WVAC_PROTECTED_PREFLIGHT_VALIDATION_REQUEST_V2",
+                    ["approvedPinSetSha256"] = fixture.ApprovedPinSetSha256,
+                    ["preflightEvidence"] = fixture.PreflightEvidence,
+                }));
+        ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(
+            new ReceiptStore(journalRoot, production: false));
+        OwnerApprovalInitializationRecoveryOutcomeV4 outcome =
+            new OwnerApprovalProtectedJournalInitializationRecoveryV4(
+                facade,
+                validated,
+                new OwnerGrantConsumptionStoreV1(
+                    OwnerApprovalTrustRootFileV1.CreateForSelfTest(root),
+                    new FixedOwnerApprovalClock(wall)))
+                .RecoverOrCleanup();
+        return outcome == OwnerApprovalInitializationRecoveryOutcomeV4.Recovered
+            ? 0
+            : 5;
+    }
+
     private static void SignalAndWait(string readySuffix, string continueSuffix)
     {
         using EventWaitHandle ready = EventWaitHandle.OpenExisting(
@@ -158,6 +200,28 @@ internal static class OwnerApprovalV4ProcessSelfTest
         if (!full.StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
             !Path.GetFileName(full).StartsWith(
                 "wvac-owner-approval-v4-",
+                StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException();
+        }
+        return full;
+    }
+
+    private static string RequireJournalRoot(string path, string tempRoot)
+    {
+        string full = Path.GetFullPath(path);
+        string temp = Path.GetFullPath(tempRoot).TrimEnd(
+            Path.DirectorySeparatorChar,
+            Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        string? parent = Path.GetDirectoryName(full);
+        if (!full.StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
+            parent is null ||
+            !Path.GetFileName(parent).StartsWith(
+                "wvac-owner-approval-v4-journal-",
+                StringComparison.Ordinal) ||
+            !string.Equals(
+                Path.GetFileName(full),
+                "manual",
                 StringComparison.Ordinal))
         {
             throw new InvalidOperationException();

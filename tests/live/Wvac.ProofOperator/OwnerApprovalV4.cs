@@ -1060,7 +1060,19 @@ internal sealed record DurablyConsumedOwnerGrantV4(
     string GrantId,
     string RunId,
     string TargetScopeSha256,
-    string GrantBindingSha256)
+    string GrantBindingSha256,
+    string ClaimSha256,
+    string TrustRootId,
+    string VerificationKeyIdSha256,
+    int TrustRevision,
+    string TrustDocumentSha256,
+    string SourceCommit,
+    string SourceTree,
+    string ObserverSourceCommit,
+    string ObserverSourceTree,
+    string PinSetSha256,
+    string PreapprovalEvidenceSha256,
+    string ProofOperationsSha256)
 {
     public override string ToString() => nameof(DurablyConsumedOwnerGrantV4);
 }
@@ -1107,14 +1119,7 @@ internal sealed class OwnerApprovalProtectedJournalInitializationCommitterV4 :
         }
         DetachedOwnerGrantExpectationV4 expected =
             verifiedGrant.VerifiedExpectation;
-        if (!OwnerApprovalTrustRootV1.FixedEquals(
-                manifest.SourceCommit, expected.SourceCommit) ||
-            !OwnerApprovalTrustRootV1.FixedEquals(
-                manifest.SourceTree, expected.SourceTree) ||
-            !OwnerApprovalTrustRootV1.FixedEquals(
-                manifest.ApprovedPinSetSha256, expected.PinSetSha256) ||
-            !OwnerApprovalTrustRootV1.FixedEquals(
-                manifest.TrialMatrixSha256, expected.ProofOperationsSha256) ||
+        if (!ManifestMatchesExpectation(manifest, expected) ||
             !OwnerApprovalTrustRootV1.FixedEquals(
                 manifest.TargetScopeSha256, verifiedGrant.TargetScopeSha256) ||
             privacyDigestKey.Length != 32)
@@ -1138,6 +1143,8 @@ internal sealed class OwnerApprovalProtectedJournalInitializationCommitterV4 :
         {
             byte[] key = _privacyDigestKey ??
                 throw new OperatorException(OperatorReason.ApprovalRequired);
+            DetachedOwnerGrantExpectationV4 expected =
+                _verifiedGrant.VerifiedExpectation;
             if (!OwnerApprovalTrustRootV1.FixedEquals(
                     consumedGrant.GrantId, _verifiedGrant.GrantId) ||
                 !OwnerApprovalTrustRootV1.FixedEquals(
@@ -1147,15 +1154,55 @@ internal sealed class OwnerApprovalProtectedJournalInitializationCommitterV4 :
                     _verifiedGrant.TargetScopeSha256) ||
                 !OwnerApprovalTrustRootV1.FixedEquals(
                     consumedGrant.GrantBindingSha256,
-                    _verifiedGrant.BindingSha256))
+                    _verifiedGrant.BindingSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.TrustRootId,
+                    _verifiedGrant.TrustRootId) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.VerificationKeyIdSha256,
+                    _verifiedGrant.VerificationKeyIdSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.SourceCommit, expected.SourceCommit) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.SourceTree, expected.SourceTree) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.ObserverSourceCommit,
+                    expected.ObserverSourceCommit) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.ObserverSourceTree,
+                    expected.ObserverSourceTree) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.PinSetSha256, expected.PinSetSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.PreapprovalEvidenceSha256,
+                    expected.PreapprovalEvidenceSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.ProofOperationsSha256,
+                    expected.ProofOperationsSha256))
             {
                 throw new OperatorException(OperatorReason.BindingMismatch);
             }
+            ConsumedGrantInitializationBindingV4 binding = new(
+                consumedGrant.GrantId,
+                consumedGrant.RunId,
+                consumedGrant.TargetScopeSha256,
+                consumedGrant.GrantBindingSha256,
+                consumedGrant.ClaimSha256,
+                consumedGrant.TrustRootId,
+                consumedGrant.VerificationKeyIdSha256,
+                consumedGrant.TrustRevision,
+                consumedGrant.TrustDocumentSha256,
+                consumedGrant.SourceCommit,
+                consumedGrant.SourceTree,
+                consumedGrant.ObserverSourceCommit,
+                consumedGrant.ObserverSourceTree,
+                consumedGrant.PinSetSha256,
+                consumedGrant.PreapprovalEvidenceSha256,
+                consumedGrant.ProofOperationsSha256);
             _ = _receiptAuthority.InitializeForConsumedGrantV4(
                 _validatedPreflight,
                 key,
-                consumedGrant.RunId,
-                consumedGrant.TargetScopeSha256);
+                binding);
             CommitCount = 1;
         }
         finally
@@ -1178,6 +1225,138 @@ internal sealed class OwnerApprovalProtectedJournalInitializationCommitterV4 :
             _privacyDigestKey = null;
         }
     }
+
+    private static bool ManifestMatchesExpectation(
+        ManifestInput manifest,
+        DetachedOwnerGrantExpectationV4 expected)
+    {
+        try
+        {
+            JsonElement firstPin = manifest.PreflightEvidence
+                .GetProperty("pinSamples")[0];
+            return OwnerApprovalTrustRootV1.FixedEquals(
+                    manifest.SourceCommit, expected.SourceCommit) &&
+                OwnerApprovalTrustRootV1.FixedEquals(
+                    manifest.SourceTree, expected.SourceTree) &&
+                OwnerApprovalTrustRootV1.FixedEquals(
+                    firstPin.GetProperty("observerSourceCommit").GetString()!,
+                    expected.ObserverSourceCommit) &&
+                OwnerApprovalTrustRootV1.FixedEquals(
+                    firstPin.GetProperty("observerSourceTree").GetString()!,
+                    expected.ObserverSourceTree) &&
+                OwnerApprovalTrustRootV1.FixedEquals(
+                    manifest.ApprovedPinSetSha256, expected.PinSetSha256) &&
+                OwnerApprovalTrustRootV1.FixedEquals(
+                    manifest.PreflightEvidenceSha256,
+                    expected.PreapprovalEvidenceSha256) &&
+                OwnerApprovalTrustRootV1.FixedEquals(
+                    manifest.TrialMatrixSha256,
+                    expected.ProofOperationsSha256);
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or KeyNotFoundException or
+                IndexOutOfRangeException)
+        {
+            return false;
+        }
+    }
+}
+
+internal enum OwnerApprovalInitializationRecoveryOutcomeV4
+{
+    Recovered,
+    Cleaned,
+}
+
+internal sealed class OwnerApprovalProtectedJournalInitializationRecoveryV4
+{
+    private readonly ReceiptOperatorFacade _receiptAuthority;
+    private readonly ManifestV2.ValidatedPreflightV2 _validatedPreflight;
+    private readonly OwnerGrantConsumptionStoreV1 _consumptionStore;
+
+    internal OwnerApprovalProtectedJournalInitializationRecoveryV4(
+        ReceiptOperatorFacade receiptAuthority,
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        OwnerGrantConsumptionStoreV1 consumptionStore)
+    {
+        _receiptAuthority = receiptAuthority ??
+            throw new ArgumentNullException(nameof(receiptAuthority));
+        _validatedPreflight = validatedPreflight ??
+            throw new ArgumentNullException(nameof(validatedPreflight));
+        _consumptionStore = consumptionStore ??
+            throw new ArgumentNullException(nameof(consumptionStore));
+    }
+
+    internal OwnerApprovalInitializationRecoveryOutcomeV4 RecoverOrCleanup()
+    {
+        string? stagingGrantId =
+            _receiptAuthority.DiscoverInitializationStagingGrantIdV4();
+        if (stagingGrantId is not null)
+        {
+            DurablyConsumedOwnerGrantV4 stagedClaim =
+                _consumptionStore.ReadConsumedGrantForInitialization(stagingGrantId);
+            ConsumedGrantInitializationBindingV4 stagedBinding =
+                ToInitializationBinding(stagedClaim);
+            _receiptAuthority.CleanupInitializationStagingForConsumedGrantV4(
+                _validatedPreflight,
+                stagedBinding);
+            return OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned;
+        }
+
+        string? cleanupGrantId =
+            _receiptAuthority.DiscoverIncompleteInitializationCleanupGrantIdV4();
+        if (cleanupGrantId is not null)
+        {
+            DurablyConsumedOwnerGrantV4 cleanupClaim =
+                _consumptionStore.ReadConsumedGrantForInitialization(cleanupGrantId);
+            ConsumedGrantInitializationBindingV4 cleanupBinding =
+                ToInitializationBinding(cleanupClaim);
+            _receiptAuthority.CleanupInitializationForConsumedGrantV4(
+                _validatedPreflight,
+                cleanupBinding);
+            return OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned;
+        }
+
+        ConsumedGrantInitializationBindingV4 binding =
+            _receiptAuthority.DiscoverIncompleteInitializationBindingV4();
+        _ = _consumptionStore.ReadConsumedGrantForInitialization(binding);
+        try
+        {
+            _ = _receiptAuthority.RecoverInitializationForConsumedGrantV4(
+                _validatedPreflight,
+                binding);
+            return OwnerApprovalInitializationRecoveryOutcomeV4.Recovered;
+        }
+        catch (ReceiptException exception) when (
+            exception.Reason is Reason.RunNotFound or Reason.JournalInvalid or
+                Reason.DpapiFailure or Reason.StorageFailure or
+                Reason.UnsafeStorage)
+        {
+            _receiptAuthority.CleanupInitializationForConsumedGrantV4(
+                _validatedPreflight,
+                binding);
+            return OwnerApprovalInitializationRecoveryOutcomeV4.Cleaned;
+        }
+    }
+
+    private static ConsumedGrantInitializationBindingV4 ToInitializationBinding(
+        DurablyConsumedOwnerGrantV4 consumed) => new(
+            consumed.GrantId,
+            consumed.RunId,
+            consumed.TargetScopeSha256,
+            consumed.GrantBindingSha256,
+            consumed.ClaimSha256,
+            consumed.TrustRootId,
+            consumed.VerificationKeyIdSha256,
+            consumed.TrustRevision,
+            consumed.TrustDocumentSha256,
+            consumed.SourceCommit,
+            consumed.SourceTree,
+            consumed.ObserverSourceCommit,
+            consumed.ObserverSourceTree,
+            consumed.PinSetSha256,
+            consumed.PreapprovalEvidenceSha256,
+            consumed.ProofOperationsSha256);
 }
 
 internal readonly record struct OwnerApprovalClockStamp(
@@ -1338,25 +1517,39 @@ internal sealed class OwnerGrantConsumptionStoreV1
         string claimsPath = _trustRootFile.ClaimsPath;
         string claimPath = Path.Combine(claimsPath, grant.GrantId + ".claim.json");
         bool created = false;
+        byte[]? claimPayload = null;
         byte[] canonical;
         try
         {
-            canonical = StrictJson.Canonicalize(StrictJson.ToElement(
-                new Dictionary<string, object?>
-                {
-                ["schema"] = ClaimSchema,
-                ["trustRootId"] = grant.TrustRootId,
-                ["verificationKeyIdSha256"] = grant.VerificationKeyIdSha256,
-                ["trustRevision"] = trustRoot.Revision,
-                ["trustDocumentSha256"] = trustRoot.TrustDocumentSha256,
-                ["grantId"] = grant.GrantId,
-                ["runId"] = grant.RunId,
-                ["targetScopeSha256"] = grant.TargetScopeSha256,
-                ["grantBindingSha256"] = grant.BindingSha256,
-                ["issuedAtUtc"] = OwnerApprovalTime.FormatUtc(grant.IssuedAtUtc),
-                ["expiresAtUtc"] = OwnerApprovalTime.FormatUtc(grant.ExpiresAtUtc),
-                    ["consumedAtUtc"] = OwnerApprovalTime.FormatUtc(now),
-                }));
+            claimPayload = StrictJson.Canonicalize(ClaimElement(
+                grant.TrustRootId,
+                grant.VerificationKeyIdSha256,
+                trustRoot.Revision,
+                trustRoot.TrustDocumentSha256,
+                grant.GrantId,
+                grant.RunId,
+                grant.TargetScopeSha256,
+                grant.BindingSha256,
+                grant.VerifiedExpectation,
+                grant.IssuedAtUtc,
+                grant.ExpiresAtUtc,
+                now,
+                claimSha256: null));
+            string claimSha256 = StrictJson.Sha256Hex(claimPayload);
+            canonical = StrictJson.Canonicalize(ClaimElement(
+                grant.TrustRootId,
+                grant.VerificationKeyIdSha256,
+                trustRoot.Revision,
+                trustRoot.TrustDocumentSha256,
+                grant.GrantId,
+                grant.RunId,
+                grant.TargetScopeSha256,
+                grant.BindingSha256,
+                grant.VerifiedExpectation,
+                grant.IssuedAtUtc,
+                grant.ExpiresAtUtc,
+                now,
+                claimSha256));
         }
         catch
         {
@@ -1422,7 +1615,19 @@ internal sealed class OwnerGrantConsumptionStoreV1
                 grant.GrantId,
                 grant.RunId,
                 grant.TargetScopeSha256,
-                grant.BindingSha256);
+                grant.BindingSha256,
+                StrictJson.Sha256Hex(claimPayload),
+                grant.TrustRootId,
+                grant.VerificationKeyIdSha256,
+                trustRoot.Revision,
+                trustRoot.TrustDocumentSha256,
+                grant.VerifiedExpectation.SourceCommit,
+                grant.VerifiedExpectation.SourceTree,
+                grant.VerifiedExpectation.ObserverSourceCommit,
+                grant.VerifiedExpectation.ObserverSourceTree,
+                grant.VerifiedExpectation.PinSetSha256,
+                grant.VerifiedExpectation.PreapprovalEvidenceSha256,
+                grant.VerifiedExpectation.ProofOperationsSha256);
             OwnerApprovalInitializationLeaseV4 lease = new(
                 pinnedTrustRoot,
                 grant,
@@ -1450,6 +1655,10 @@ internal sealed class OwnerGrantConsumptionStoreV1
         finally
         {
             CryptographicOperations.ZeroMemory(canonical);
+            if (claimPayload is not null)
+            {
+                CryptographicOperations.ZeroMemory(claimPayload);
+            }
             pinnedTrustRoot?.Dispose();
         }
     }
@@ -1472,48 +1681,8 @@ internal sealed class OwnerGrantConsumptionStoreV1
             {
                 return OwnerGrantAuditStatus.NotConsumed;
             }
-            PathGuard.RequireNoReparse(claimPath);
-            ProtectedAcl.VerifyFile(claimPath);
-            byte[] bytes = OwnerApprovalTrustRootFileV1.ReadBounded(
-                claimPath,
-                MaximumClaimBytes);
-            try
-            {
-                using JsonDocument document = StrictJson.Parse(bytes);
-                Dictionary<string, JsonElement> value = StrictJson.RequireObject(
-                    document.RootElement,
-                    "schema", "trustRootId", "verificationKeyIdSha256",
-                    "trustRevision", "trustDocumentSha256", "grantId", "runId", "targetScopeSha256",
-                    "grantBindingSha256", "issuedAtUtc", "expiresAtUtc",
-                    "consumedAtUtc");
-                StrictJson.RequireLiteral(value["schema"], ClaimSchema);
-                if (!OwnerApprovalTrustRootV1.FixedEquals(
-                        StrictJson.RequireRunId(value["grantId"]),
-                        grantId))
-                {
-                    return OwnerGrantAuditStatus.ConsumedOutcomeUnknown;
-                }
-                _ = StrictJson.RequireRunId(value["trustRootId"]);
-                _ = StrictJson.RequireSha256(value["verificationKeyIdSha256"]);
-                _ = StrictJson.RequireInteger(value["trustRevision"], 1, int.MaxValue);
-                _ = StrictJson.RequireSha256(value["trustDocumentSha256"]);
-                _ = StrictJson.RequireRunId(value["runId"]);
-                _ = StrictJson.RequireSha256(value["targetScopeSha256"]);
-                _ = StrictJson.RequireSha256(value["grantBindingSha256"]);
-                DateTimeOffset issued = OwnerApprovalTime.ParseUtc(
-                    value["issuedAtUtc"]);
-                DateTimeOffset expires = OwnerApprovalTime.ParseUtc(
-                    value["expiresAtUtc"]);
-                DateTimeOffset consumed = OwnerApprovalTime.ParseUtc(
-                    value["consumedAtUtc"]);
-                return issued < expires && consumed >= issued && consumed < expires
-                    ? OwnerGrantAuditStatus.ConsumedAudited
-                    : OwnerGrantAuditStatus.ConsumedOutcomeUnknown;
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(bytes);
-            }
+            _ = ReadAuditedConsumedGrant(grantId);
+            return OwnerGrantAuditStatus.ConsumedAudited;
         }
         catch
         {
@@ -1522,6 +1691,239 @@ internal sealed class OwnerGrantConsumptionStoreV1
             // absent claim that can be tried again.
             return OwnerGrantAuditStatus.ConsumedOutcomeUnknown;
         }
+    }
+
+    internal DurablyConsumedOwnerGrantV4 ReadConsumedGrantForInitialization(
+        ConsumedGrantInitializationBindingV4 binding)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        try
+        {
+            DurablyConsumedOwnerGrantV4 consumed =
+                ReadAuditedConsumedGrant(binding.GrantId);
+            if (consumed.TrustRevision != binding.TrustRevision ||
+                !OwnerApprovalTrustRootV1.FixedEquals(consumed.GrantId, binding.GrantId) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(consumed.RunId, binding.RunId) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.TargetScopeSha256, binding.TargetScopeSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.GrantBindingSha256, binding.GrantBindingSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.ClaimSha256, binding.ClaimSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.TrustRootId, binding.TrustRootId) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.VerificationKeyIdSha256,
+                    binding.VerificationKeyIdSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.TrustDocumentSha256,
+                    binding.TrustDocumentSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.SourceCommit, binding.SourceCommit) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.SourceTree, binding.SourceTree) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.ObserverSourceCommit,
+                    binding.ObserverSourceCommit) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.ObserverSourceTree,
+                    binding.ObserverSourceTree) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.PinSetSha256, binding.PinSetSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.PreapprovalEvidenceSha256,
+                    binding.PreapprovalEvidenceSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumed.ProofOperationsSha256,
+                    binding.ProofOperationsSha256))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            return consumed;
+        }
+        catch
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+
+    internal DurablyConsumedOwnerGrantV4 ReadConsumedGrantForInitialization(
+        string grantId)
+    {
+        try
+        {
+            return ReadAuditedConsumedGrant(grantId);
+        }
+        catch
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+    }
+
+    private DurablyConsumedOwnerGrantV4 ReadAuditedConsumedGrant(string grantId)
+    {
+        if (!ContractPatterns.IsRunId(grantId))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        string claimPath = Path.Combine(
+            _trustRootFile.ClaimsPath,
+            grantId + ".claim.json");
+        _trustRootFile.RequireLocalFixedStorage();
+        PathGuard.RequireNoReparseComponents(_trustRootFile.ClaimsPath);
+        ProtectedAcl.VerifyDirectory(_trustRootFile.ClaimsPath);
+        if (!ExactClaimEntryExists(claimPath))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        PathGuard.RequireNoReparse(claimPath);
+        ProtectedAcl.VerifyFile(claimPath);
+        byte[] bytes = OwnerApprovalTrustRootFileV1.ReadBounded(
+            claimPath,
+            MaximumClaimBytes);
+        byte[]? canonical = null;
+        byte[]? payload = null;
+        try
+        {
+            using JsonDocument document = StrictJson.Parse(bytes);
+            canonical = StrictJson.Canonicalize(document.RootElement);
+            if (!bytes.AsSpan().SequenceEqual(canonical))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+                document.RootElement,
+                "schema", "trustRootId", "verificationKeyIdSha256",
+                "trustRevision", "trustDocumentSha256", "grantId", "runId",
+                "targetScopeSha256", "grantBindingSha256", "issuedAtUtc",
+                "sourceCommit", "sourceTree", "observerSourceCommit",
+                "observerSourceTree", "pinSetSha256",
+                "preapprovalEvidenceSha256", "proofOperationsSha256",
+                "expiresAtUtc", "consumedAtUtc", "claimSha256");
+            StrictJson.RequireLiteral(value["schema"], ClaimSchema);
+            string parsedGrantId = StrictJson.RequireRunId(value["grantId"]);
+            string trustRootId = StrictJson.RequireRunId(value["trustRootId"]);
+            string verificationKeyIdSha256 =
+                StrictJson.RequireSha256(value["verificationKeyIdSha256"]);
+            int trustRevision = StrictJson.RequireInteger(
+                value["trustRevision"], 1, int.MaxValue);
+            string trustDocumentSha256 =
+                StrictJson.RequireSha256(value["trustDocumentSha256"]);
+            string runId = StrictJson.RequireRunId(value["runId"]);
+            string targetScopeSha256 =
+                StrictJson.RequireSha256(value["targetScopeSha256"]);
+            string grantBindingSha256 =
+                StrictJson.RequireSha256(value["grantBindingSha256"]);
+            DetachedOwnerGrantExpectationV4 expectation = new(
+                StrictJson.RequireGitObject(value["sourceCommit"]),
+                StrictJson.RequireGitObject(value["sourceTree"]),
+                StrictJson.RequireGitObject(value["observerSourceCommit"]),
+                StrictJson.RequireGitObject(value["observerSourceTree"]),
+                StrictJson.RequireSha256(value["pinSetSha256"]),
+                StrictJson.RequireSha256(value["preapprovalEvidenceSha256"]),
+                StrictJson.RequireSha256(value["proofOperationsSha256"]));
+            DateTimeOffset issued = OwnerApprovalTime.ParseUtc(value["issuedAtUtc"]);
+            DateTimeOffset expires = OwnerApprovalTime.ParseUtc(value["expiresAtUtc"]);
+            DateTimeOffset consumedAt = OwnerApprovalTime.ParseUtc(value["consumedAtUtc"]);
+            string claimSha256 = StrictJson.RequireSha256(value["claimSha256"]);
+            if (!OwnerApprovalTrustRootV1.FixedEquals(parsedGrantId, grantId) ||
+                issued >= expires || consumedAt < issued || consumedAt >= expires)
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            payload = StrictJson.Canonicalize(ClaimElement(
+                trustRootId,
+                verificationKeyIdSha256,
+                trustRevision,
+                trustDocumentSha256,
+                parsedGrantId,
+                runId,
+                targetScopeSha256,
+                grantBindingSha256,
+                expectation,
+                issued,
+                expires,
+                consumedAt,
+                claimSha256: null));
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    StrictJson.Sha256Hex(payload), claimSha256))
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            return new DurablyConsumedOwnerGrantV4(
+                parsedGrantId,
+                runId,
+                targetScopeSha256,
+                grantBindingSha256,
+                claimSha256,
+                trustRootId,
+                verificationKeyIdSha256,
+                trustRevision,
+                trustDocumentSha256,
+                expectation.SourceCommit,
+                expectation.SourceTree,
+                expectation.ObserverSourceCommit,
+                expectation.ObserverSourceTree,
+                expectation.PinSetSha256,
+                expectation.PreapprovalEvidenceSha256,
+                expectation.ProofOperationsSha256);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            if (canonical is not null)
+            {
+                CryptographicOperations.ZeroMemory(canonical);
+            }
+            if (payload is not null)
+            {
+                CryptographicOperations.ZeroMemory(payload);
+            }
+        }
+    }
+
+    private static JsonElement ClaimElement(
+        string trustRootId,
+        string verificationKeyIdSha256,
+        int trustRevision,
+        string trustDocumentSha256,
+        string grantId,
+        string runId,
+        string targetScopeSha256,
+        string grantBindingSha256,
+        DetachedOwnerGrantExpectationV4 expectation,
+        DateTimeOffset issuedAtUtc,
+        DateTimeOffset expiresAtUtc,
+        DateTimeOffset consumedAtUtc,
+        string? claimSha256)
+    {
+        Dictionary<string, object?> value = new(StringComparer.Ordinal)
+        {
+            ["schema"] = ClaimSchema,
+            ["trustRootId"] = trustRootId,
+            ["verificationKeyIdSha256"] = verificationKeyIdSha256,
+            ["trustRevision"] = trustRevision,
+            ["trustDocumentSha256"] = trustDocumentSha256,
+            ["grantId"] = grantId,
+            ["runId"] = runId,
+            ["targetScopeSha256"] = targetScopeSha256,
+            ["grantBindingSha256"] = grantBindingSha256,
+            ["sourceCommit"] = expectation.SourceCommit,
+            ["sourceTree"] = expectation.SourceTree,
+            ["observerSourceCommit"] = expectation.ObserverSourceCommit,
+            ["observerSourceTree"] = expectation.ObserverSourceTree,
+            ["pinSetSha256"] = expectation.PinSetSha256,
+            ["preapprovalEvidenceSha256"] = expectation.PreapprovalEvidenceSha256,
+            ["proofOperationsSha256"] = expectation.ProofOperationsSha256,
+            ["issuedAtUtc"] = OwnerApprovalTime.FormatUtc(issuedAtUtc),
+            ["expiresAtUtc"] = OwnerApprovalTime.FormatUtc(expiresAtUtc),
+            ["consumedAtUtc"] = OwnerApprovalTime.FormatUtc(consumedAtUtc),
+        };
+        if (claimSha256 is not null)
+        {
+            value["claimSha256"] = claimSha256;
+        }
+        return StrictJson.ToElement(value);
     }
 
     private bool ExactClaimEntryExists(string claimPath)

@@ -52,6 +52,27 @@ internal sealed record RecoverySnapshot(
     public override string ToString() => nameof(RecoverySnapshot);
 }
 
+internal sealed record ConsumedGrantInitializationBindingV4(
+    string GrantId,
+    string RunId,
+    string TargetScopeSha256,
+    string GrantBindingSha256,
+    string ClaimSha256,
+    string TrustRootId,
+    string VerificationKeyIdSha256,
+    int TrustRevision,
+    string TrustDocumentSha256,
+    string SourceCommit,
+    string SourceTree,
+    string ObserverSourceCommit,
+    string ObserverSourceTree,
+    string PinSetSha256,
+    string PreapprovalEvidenceSha256,
+    string ProofOperationsSha256)
+{
+    public override string ToString() => nameof(ConsumedGrantInitializationBindingV4);
+}
+
 internal sealed record InstallWindowStartEvidenceV2(
     string ObserverRunSetId,
     JsonElement ReadyPublic,
@@ -919,20 +940,158 @@ internal sealed class ReceiptOperatorFacade
     internal RecoverySnapshot InitializeForConsumedGrantV4(
         ManifestV2.ValidatedPreflightV2 validatedPreflight,
         ReadOnlySpan<byte> privacyDigestKey,
-        string exactRunId,
-        string expectedTargetScopeSha256)
+        ConsumedGrantInitializationBindingV4 binding)
     {
         ArgumentNullException.ThrowIfNull(validatedPreflight);
-        ManifestInput manifest = validatedPreflight.Materialize(exactRunId);
-        if (!ContractPatterns.IsSha256(expectedTargetScopeSha256) ||
-            !CryptographicOperations.FixedTimeEquals(
-                Convert.FromHexString(manifest.TargetScopeSha256),
-                Convert.FromHexString(expectedTargetScopeSha256)))
+        ArgumentNullException.ThrowIfNull(binding);
+        ManifestInput manifest = validatedPreflight.Materialize(binding.RunId);
+        RequireManifestBindingV4(manifest, binding);
+        _ = _store.InitializeWithDigestKeyForConsumedGrantV4(
+            manifest,
+            privacyDigestKey,
+            binding);
+        return _store.ReadRecoverySnapshot();
+    }
+
+    internal ConsumedGrantInitializationBindingV4
+        DiscoverIncompleteInitializationBindingV4() =>
+            _store.DiscoverIncompleteInitializationBindingV4();
+
+    internal string? DiscoverInitializationStagingGrantIdV4() =>
+        _store.DiscoverInitializationStagingGrantIdV4();
+
+    internal string? DiscoverIncompleteInitializationCleanupGrantIdV4() =>
+        _store.DiscoverIncompleteInitializationCleanupGrantIdV4();
+
+    internal void CleanupInitializationStagingForConsumedGrantV4(
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ConsumedGrantInitializationBindingV4 binding)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        ArgumentNullException.ThrowIfNull(binding);
+        ManifestInput manifest = validatedPreflight.Materialize(binding.RunId);
+        RequireManifestBindingV4(manifest, binding);
+        _store.CleanupInitializationStagingV4(manifest, binding);
+    }
+
+    internal RecoverySnapshot RecoverInitializationForConsumedGrantV4(
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ConsumedGrantInitializationBindingV4 binding)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        ArgumentNullException.ThrowIfNull(binding);
+        ManifestInput manifest = validatedPreflight.Materialize(binding.RunId);
+        RequireManifestBindingV4(manifest, binding);
+        _ = _store.RecoverIncompleteInitializationV4(manifest, binding);
+        return _store.ReadRecoverySnapshot();
+    }
+
+    internal void CleanupInitializationForConsumedGrantV4(
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ConsumedGrantInitializationBindingV4 binding)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        ArgumentNullException.ThrowIfNull(binding);
+        ManifestInput manifest = validatedPreflight.Materialize(binding.RunId);
+        RequireManifestBindingV4(manifest, binding);
+        _store.CleanupIncompleteInitializationV4(manifest, binding);
+    }
+
+    private static void RequireManifestBindingV4(
+        ManifestInput manifest,
+        ConsumedGrantInitializationBindingV4 binding)
+    {
+        try
+        {
+            JsonElement pinSamples = manifest.PreflightEvidence.GetProperty("pinSamples");
+            JsonElement firstPin = pinSamples[0];
+            string observerCommit =
+                firstPin.GetProperty("observerSourceCommit").GetString() ?? string.Empty;
+            string observerTree =
+                firstPin.GetProperty("observerSourceTree").GetString() ?? string.Empty;
+            if (!FixedHexEquals(manifest.RunId, binding.RunId, uuid: true) ||
+                !FixedHexEquals(manifest.SourceCommit, binding.SourceCommit) ||
+                !FixedHexEquals(manifest.SourceTree, binding.SourceTree) ||
+                !FixedHexEquals(observerCommit, binding.ObserverSourceCommit) ||
+                !FixedHexEquals(observerTree, binding.ObserverSourceTree) ||
+                !FixedHexEquals(
+                    manifest.ApprovedPinSetSha256, binding.PinSetSha256) ||
+                !FixedHexEquals(
+                    manifest.PreflightEvidenceSha256,
+                    binding.PreapprovalEvidenceSha256) ||
+                !FixedHexEquals(
+                    manifest.TrialMatrixSha256,
+                    binding.ProofOperationsSha256) ||
+                !FixedHexEquals(
+                    manifest.TargetScopeSha256,
+                    binding.TargetScopeSha256))
+            {
+                throw new ReceiptException(Reason.InvalidRequest);
+            }
+        }
+        catch (ReceiptException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or KeyNotFoundException or
+                IndexOutOfRangeException or FormatException)
         {
             throw new ReceiptException(Reason.InvalidRequest);
         }
-        _ = _store.InitializeWithDigestKey(manifest, privacyDigestKey);
-        return _store.ReadRecoverySnapshot();
+    }
+
+    private static bool FixedHexEquals(
+        string left,
+        string right,
+        bool uuid = false)
+    {
+        if (uuid)
+        {
+            if (!ContractPatterns.IsUuidV4(left) ||
+                !ContractPatterns.IsUuidV4(right))
+            {
+                return false;
+            }
+            byte[] leftUuid = System.Text.Encoding.ASCII.GetBytes(left);
+            byte[] rightUuid = System.Text.Encoding.ASCII.GetBytes(right);
+            try
+            {
+                return CryptographicOperations.FixedTimeEquals(leftUuid, rightUuid);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(leftUuid);
+                CryptographicOperations.ZeroMemory(rightUuid);
+            }
+        }
+
+        if (!((left.Length == 40 && ContractPatterns.IsGitObject(left)) ||
+              (left.Length == 64 && ContractPatterns.IsSha256(left))) ||
+            left.Length != right.Length)
+        {
+            return false;
+        }
+        byte[] leftBytes = Convert.FromHexString(left);
+        byte[] rightBytes;
+        try
+        {
+            rightBytes = Convert.FromHexString(right);
+        }
+        catch (FormatException)
+        {
+            CryptographicOperations.ZeroMemory(leftBytes);
+            return false;
+        }
+        try
+        {
+            return CryptographicOperations.FixedTimeEquals(leftBytes, rightBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(leftBytes);
+            CryptographicOperations.ZeroMemory(rightBytes);
+        }
     }
 
     internal RecoverySnapshot RecoverInitializationV2(

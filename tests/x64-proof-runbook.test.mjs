@@ -35,7 +35,7 @@ test("runbook has a fixed approval-before-mutation read-only evidence command", 
   assert.match(runbook, /does not start UAC|does not launch UAC/iu);
 });
 
-test("runbook fixes the dormant V4 trust, durable claim, and journal-only adapter boundary", () => {
+test("runbook fixes dormant V4 trust, durable recovery, and journal-only boundaries", () => {
   assert.match(runbook, /V4 detached Owner-signed grant verifier/iu);
   assert.match(runbook, /source commit.*source tree.*observer source commit.*observer source tree/isu);
   assert.match(runbook, /pin-set digest.*preapproval evidence digest.*fixed proof-operation digest/isu);
@@ -55,13 +55,23 @@ test("runbook fixes the dormant V4 trust, durable claim, and journal-only adapte
   assert.match(runbook, /deny-write\/deny-delete.*one-use initialization callback/isu);
   assert.match(runbook, /BlockedByActiveLease/iu);
   assert.match(runbook, /protected journal initialization call.*no external OS mutation/isu);
-  assert.match(runbook, /source-only adapter.*signed exact RunId.*target-scope digest/isu);
+  assert.match(runbook, /source-only adapter.*exact consumed-grant binding.*in-memory privacy key/isu);
   assert.match(runbook, /does not convert V4 into `ApprovalGrantV2`/iu);
   assert.match(runbook, /trust-file presence does not select or replace that authority/iu);
-  assert.match(runbook, /not reachable from production preflight/iu);
-  assert.match(runbook, /claim is already irreversibly burned.*initialization then crashes or fails/isu);
-  assert.match(runbook, /incomplete-initialization recovery accepts only the V2 selftest authority/isu);
-  assert.match(runbook, /V4 path must remain unreachable.*V4 incomplete-initialization recovery\/cleanup contract/isu);
+  assert.match(runbook, /remain unreachable from production preflight/iu);
+  assert.match(runbook, /complete claim includes its canonical self-digest/iu);
+  assert.match(runbook, /V4-specific protected initialization intent.*post-claim incomplete-initialization/isu);
+  assert.match(runbook, /self-hashed consumed claim retains.*source\/observer commit\/tree.*proof binding/isu);
+  assert.match(runbook, /grant-ID-named sibling staging directory.*DPAPI-protected self-hashed intent/isu);
+  assert.match(runbook, /staging directory.*same-volume final root.*no-replace write-through rename/isu);
+  assert.match(runbook, /bounded grant ID.*authenticates the self-hashed claim.*exact RunId\/binding/isu);
+  assert.match(runbook, /authenticate the intent.*durable claim.*fresh materialized manifest/isu);
+  assert.match(runbook, /complete.*protected-journal initialization.*torn manifest.*record-zero temp/isu);
+  assert.match(runbook, /final record zero is never cleanup-authorized/iu);
+  assert.match(runbook, /grant-ID-named tombstone.*intent until last.*never deletes the consumed claim/isu);
+  assert.match(runbook, /V2 recovery\/cleanup entrypoint rejects the V4 layout/iu);
+  assert.match(runbook, /Tampered intent.*rehashed different-binding claim.*fails closed without cleanup/isu);
+  assert.match(runbook, /Separate-process recovery and cleanup.*staging.*record-temp.*pure-tested/isu);
   assert.match(runbook, /production approval authority remains unavailable/iu);
   assert.match(runbook, /injected ECDSA signer.*no production signing command.*no private-key creation/isu);
 });
