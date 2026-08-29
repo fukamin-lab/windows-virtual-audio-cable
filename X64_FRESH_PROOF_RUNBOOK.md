@@ -2,7 +2,7 @@
 
 ## Status and authority
 
-This document is a manual, one-run restoration plan. It is not an installer and does not itself authorize any action. Production preflight creates the protected run root and therefore is part of the approved run, not an autonomous read-only check. No production preflight, RunId, key, certificate, boot-policy change, device operation or audio trial may begin until the exact committed source and fresh pin set have been reviewed and the Owner has explicitly approved that source-changed one-run scope.
+This document is a manual, one-run restoration plan. It is not an installer and does not itself authorize any action. The fixed preapproval-readiness command below is the only autonomous read-only Operator check; production preflight creates the protected run root and therefore is part of the approved run. No production preflight, RunId, certificate, boot-policy change, device operation or audio trial may begin until the exact committed source and fresh pin set have been reviewed and the Owner has explicitly approved that source-changed one-run scope.
 
 As of 2026-08-22 the machine prerequisite is complete, while the source-changed proof target remains `BLOCKED` pending source closure, clean private-canonical push, fresh pins and a new explicit approval:
 
@@ -62,6 +62,16 @@ The collector performs a live `ls-remote` read-back plus a GitHub metadata read-
 The raw capture stays in memory and only the verified pin set is emitted; neither contains an absolute path, RunId, selector or authority, and neither is written to Git or the production receipt root. Independently review the fixed closure policy and the stable verified output, then retain only both privacy-safe repository commit IDs and `pinSetSha256` in the private handoff/approval evidence. A Windows update, runtime change or source change invalidates the pin-set digest and requires a new read-only capture and review; it does not authorize a substitute tool. The preliminary reboot is already complete: in a fresh process, re-run the same collector with `-ExpectedPinSetSha256 <approved-pin-set-sha256>` immediately before Phase 1 and after each later approved reboot. Any mismatch returns nonzero and stops before RunId or run-asset creation.
 
 Git, GitHub CLI and Node resolve only from their fixed Program Files locations; PnPUtil, BCDedit and Windows PowerShell resolve only from `[Environment]::SystemDirectory`. After verification, the collector repeats both complete repository captures and requires the branch, HEAD, tree, tracking/live remote, cleanliness and private-canonical metadata to be byte-equivalent to the opening capture before it emits anything.
+
+## Fixed approval-before-mutation read-only evidence command
+
+Before requesting Owner approval, pass only schema `WVAC_PROOF_OPERATOR_PREAPPROVAL_READINESS_REQUEST_V1` and the reviewed `expectedPinSetSha256` through stdin to the hash-pinned `Wvac.ProofOperator preapproval-readiness --request-stdin`. The Operator uses its fixed pin-bound process catalog; it does not accept a command, path, argv, environment selector, approval claim or raw evidence from the caller, and it does not launch UAC.
+
+The command requires exactly two elevated readiness child samples, byte-stable and semantically valid with every required Secure Boot, BitLocker, configured BCD, runtime Code Integrity, HVCI/KMCI, pending-reboot and target-residue read-back known and safe. With the same fresh 32-byte in-memory key it then requires exactly two `snapshot-digest` child samples. It requires exactly two selector-free `probe` child samples with the fixed target-absent result. The production receipt root must be read successfully as absent before and after those samples. The transient snapshot key is zeroized before the process returns and is never emitted or retained.
+
+This preapproval command does not run `ordinary-audio-smoke`; that operation still requires a stable explicit ordinary-device selector and authenticated device-access approval. It performs no audio start or frame processing and no default-audio change. It does not create or accept an approval grant, RunId or production receipt. Its privacy-safe output contains only the exact WVAC source commit/tree, observer source commit/tree, pin-set digest, fixed proof-operation digest and a domain-separated preapproval evidence digest; `forwardAllowed=false` and `systemMutated=false` remain invariant.
+
+The source also contains a detached Owner-signed grant verifier with a strict V3 envelope. A candidate grant binds source commit, source tree, observer source commit, observer source tree, pin-set digest, preapproval evidence digest, fixed proof-operation digest, issued-at, expires-at, one-run grant identifier, fixed scope and `maxRuns=1`. It rejects signature, field, key, binding, lifetime, expiry and tamper failures. There is no issuer or private-key creation path. The production Owner verification key is not pinned, cross-process replay protection is `NOT_IMPLEMENTED`, and the production approval authority remains unavailable. Therefore the verifier is a dormant fail-closed seam only: it cannot authorize production preflight until a later reviewed source change adds the Owner-controlled trust root and durable single-use store.
 
 ## Closed approval scope
 
@@ -359,6 +369,19 @@ Rollback runs after success or failure. It never broadens selectors. Target-asse
 Before any overall proof result, require an exact receipt index with orders 1-18, the fixed stage/mode/case/seconds matrix, 18 unique verify receipt hashes, 18 unique observer receipt hashes, every exit/final result PASS, and one identical reviewed run/source/package/tool/default-baseline binding. A missing, duplicate, reordered, shortened, retried or cross-run receipt makes the audio proof `NOT_PROVEN` even when restoration succeeds.
 
 `evaluateFinalRestoration` may report `PASS` only for internally consistent supplied values. The operator must separately prove that the values came from the two independent final processes and the same reviewed run; a phase label or caller assertion is not historical evidence. Restoration PASS and audio-trial PASS are independent requirements and neither may substitute for the other.
+
+## Operator unavailable manual recovery
+
+Use this section only when the production Operator cannot be started or cannot safely replay its protected journal. It is not an alternative to normal typed rollback.
+
+1. Confirm the exact Operator process and Job are stopped using the run-owned process identity and containment evidence. Never kill by process name. If process ownership or termination cannot be confirmed, touch no target or security state; retain evidence and begin an incident handoff.
+2. Read and authenticate the protected journal without editing it. If the journal is missing or invalid, do not trust any captured baseline or selector from it. If any device, package or certificate selector is unknown or ambiguous, touch none of those target assets. Never guess cleanup, scan a name family or broaden a selector.
+3. Preserve the protected run root, journal, selectors and privacy-safe evidence. Record the first uncertainty for incident handoff. Target cleanup uncertainty must not delay a security restoration that is authorized by an authenticated exact baseline; unauthenticated or ambiguous baselines authorize no mutation.
+4. Only from the authenticated exact TESTSIGNING baseline, make the already-approved fixed TESTSIGNING restoration request once. Then perform the approved reboot and physical Secure Boot On restoration. After reboot, obtain two fresh elevated samples proving the exact TESTSIGNING/runtime, `nointegritychecks`, Secure Boot, HVCI/KMCI, volume and pending-reboot state before considering BitLocker.
+5. For BitLocker, bind the same volume in two fresh elevated samples. If BitLocker Protection is already On, do not run `Resume-BitLocker`; verify the same volume and Protection On in two fresh elevated samples. If it is Off, Resume is permitted only when the authenticated run contract and prior exact-scope Owner approval authorize that fixed operation. Unknown or drifting volume/security state means touch nothing and STOP.
+6. Perform a privacy-safe default-audio final confirmation only through the original fixed snapshot mechanism. If the original privacy key is unavailable, default-audio baseline equality is `NOT_PROVEN`; do not invent a new key and call it equal. Retain the protected evidence and complete the incident handoff.
+
+This manual path cannot produce overall PASS while any journal, selector, process, target residue, security restoration or default-audio equality remains unknown. Its purpose is to restore safely where exact evidence permits and otherwise leave the uncertain asset untouched.
 
 ## Abort boundaries
 

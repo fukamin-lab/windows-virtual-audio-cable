@@ -33,13 +33,16 @@ internal static class Program
 
             (PinBoundProcessBindingController controller, FixedProcessRunner runner) =
                 ProductionProcessBindings.CreateBootstrap();
+            var sessionFactory = new ProductionPreflightPinBoundProcessSessionFactory(
+                controller,
+                runner);
             proofOperator = new ProofOperatorService(
                 ReceiptOperatorFacade.CreateProduction(),
-                new ProductionPreflightEvidenceCollector(
-                    new ProductionPreflightPinBoundProcessSessionFactory(controller, runner)),
+                new ProductionPreflightEvidenceCollector(sessionFactory),
                 workflowDriver,
                 processSafetyReader,
-                UnavailableApprovalAuthority.Instance);
+                UnavailableApprovalAuthority.Instance,
+                new ProductionPreapprovalEvidenceCollector(sessionFactory));
             runSelftests = () => SelfTests.Run(workflowDriver, processSafetyReader);
         }
         catch
@@ -76,6 +79,11 @@ internal static class Program
 internal sealed class BootstrapFailureProofOperator : IProofOperator
 {
     public FailureSafetyState ReadFailureSafetyState() => FailureSafetyState.Unknown;
+
+    public ValueTask<OperatorPublicResult> PreapprovalReadinessAsync(
+        PreapprovalReadinessRequest request,
+        CancellationToken cancellationToken) =>
+        FailAsync("preapproval-readiness", cancellationToken);
 
     public ValueTask<OperatorPublicResult> PreflightAsync(
         PreflightRequest request,

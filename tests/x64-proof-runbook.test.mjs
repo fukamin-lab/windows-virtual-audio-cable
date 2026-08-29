@@ -24,6 +24,42 @@ test("x64 runbook is non-authorizing and binds the changed source to a new appro
   assert.match(runbook, /ambiguous or partial response authorizes no production preflight or mutation/iu);
 });
 
+test("runbook has a fixed approval-before-mutation read-only evidence command", () => {
+  assert.match(runbook, /preapproval-readiness --request-stdin/u);
+  assert.match(runbook, /exactly two elevated readiness child samples/iu);
+  assert.match(runbook, /same fresh 32-byte in-memory key.*exactly two `snapshot-digest` child samples/isu);
+  assert.match(runbook, /exactly two selector-free `probe` child samples/iu);
+  assert.match(runbook, /production receipt root.*absent before and after/isu);
+  assert.match(runbook, /does not run `ordinary-audio-smoke`/iu);
+  assert.match(runbook, /does not create or accept an approval grant, RunId or production receipt/iu);
+  assert.match(runbook, /does not start UAC|does not launch UAC/iu);
+});
+
+test("runbook keeps detached grant verification fail closed without a trust root", () => {
+  assert.match(runbook, /detached Owner-signed grant verifier/iu);
+  assert.match(runbook, /source commit.*source tree.*observer source commit.*observer source tree/isu);
+  assert.match(runbook, /pin-set digest.*preapproval evidence digest.*fixed proof-operation digest/isu);
+  assert.match(runbook, /issued-at.*expires-at.*one-run grant identifier/isu);
+  assert.match(runbook, /production Owner verification key.*not pinned/isu);
+  assert.match(runbook, /cross-process replay protection.*`NOT_IMPLEMENTED`/isu);
+  assert.match(runbook, /production approval authority remains unavailable/iu);
+  assert.match(runbook, /no issuer or private-key creation path/iu);
+});
+
+test("runbook defines fail-closed manual recovery when the Operator is unavailable", () => {
+  assert.match(runbook, /Operator unavailable manual recovery/iu);
+  assert.match(runbook, /confirm the exact Operator process and Job are stopped/iu);
+  assert.match(runbook, /process ownership or termination cannot be confirmed.*touch no target or security state/isu);
+  assert.match(runbook, /journal.*invalid.*do not trust.*captured baseline/isu);
+  assert.match(runbook, /unknown.*device.*package.*certificate selector.*touch none/isu);
+  assert.match(runbook, /TESTSIGNING restoration request.*reboot.*Secure Boot On.*two fresh elevated samples.*BitLocker/isu);
+  assert.match(runbook, /BitLocker Protection is already On.*do not run `Resume-BitLocker`/isu);
+  assert.match(runbook, /same volume.*two fresh elevated samples/iu);
+  assert.match(runbook, /original privacy key.*unavailable.*default-audio baseline equality.*`NOT_PROVEN`/isu);
+  assert.match(runbook, /retain the protected evidence.*incident handoff/isu);
+  assert.match(runbook, /guess.*cleanup|cleanup.*guess/iu);
+});
+
 test("runbook derives an exact path-free verified pin set before approval and rechecks it", () => {
   assert.match(
     runbook,

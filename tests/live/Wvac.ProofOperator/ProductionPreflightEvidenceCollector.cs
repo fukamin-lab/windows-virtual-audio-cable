@@ -818,7 +818,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static JsonElement ParsePinSample(byte[] bytes, string expectedPinSetSha256)
+    internal static JsonElement ParsePinSample(byte[] bytes, string expectedPinSetSha256)
     {
         JsonElement pin = ParseSingleJsonLine(bytes, OperatorReason.PinGateFailed);
         try
@@ -868,7 +868,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static void ValidateReadiness(JsonElement element)
+    internal static void ValidateReadiness(JsonElement element)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(element, ReadinessNames);
         StrictJson.RequireLiteral(value["code"], "WVAC_READINESS_V1");
@@ -975,7 +975,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static void ValidateDiagnosticProbePublic(JsonElement element)
+    internal static void ValidateDiagnosticProbePublic(JsonElement element)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             element, "status", "defaults_unchanged", "details");
@@ -1150,7 +1150,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static void ValidateRootAbsentPublic(JsonElement element)
+    internal static void ValidateRootAbsentPublic(JsonElement element)
     {
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             element,
@@ -1190,7 +1190,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static void RequireCanonicalEqual(
+    internal static void RequireCanonicalEqual(
         JsonElement first,
         JsonElement second,
         OperatorReason reason)
@@ -1201,7 +1201,7 @@ internal sealed class ProductionPreflightEvidenceCollector : IPreflightEvidenceC
         }
     }
 
-    private static bool CanonicalEqual(JsonElement first, JsonElement second)
+    internal static bool CanonicalEqual(JsonElement first, JsonElement second)
     {
         byte[] left = StrictJson.Canonicalize(first);
         byte[] right = StrictJson.Canonicalize(second);

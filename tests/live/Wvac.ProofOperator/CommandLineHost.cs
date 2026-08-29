@@ -30,7 +30,25 @@ internal static class CommandLineHost
             }
 
             OperatorPublicResult result;
-            if (args.SequenceEqual(["preflight", "--request-stdin"], StringComparer.Ordinal))
+            if (args.SequenceEqual(
+                    ["preapproval-readiness", "--request-stdin"],
+                    StringComparer.Ordinal))
+            {
+                byte[] bytes = StrictJson.ReadBounded(
+                    input,
+                    OperatorContract.RunRequestMaximumBytes);
+                try
+                {
+                    result = await proofOperator.PreapprovalReadinessAsync(
+                        PreapprovalReadinessRequest.Parse(bytes),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(bytes);
+                }
+            }
+            else if (args.SequenceEqual(["preflight", "--request-stdin"], StringComparer.Ordinal))
             {
                 byte[] bytes = StrictJson.ReadBounded(
                     input,
@@ -156,6 +174,7 @@ internal static class CommandLineHost
         return args[0] switch
         {
             "selftest" => "selftest",
+            "preapproval-readiness" => "preapproval-readiness",
             "preflight" => "preflight",
             "advance" => "advance",
             "status" => "status",

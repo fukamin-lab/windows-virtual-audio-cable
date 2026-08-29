@@ -52,6 +52,7 @@ internal static class SelfTests
             ProductionPreflightAdapterPureTests();
             ProcessLifetimeTests();
             ProductionPreflightCollectorPureTests();
+            DetachedOwnerGrantVerifierPureTests();
             Require(ProductionProofWorkflowDriverSelfTests.Run());
             ReceiptAuthorityTests();
             return true;
@@ -6248,6 +6249,9 @@ internal static class SelfTests
     {
         string expectedPin = Digest('a');
         Require(OperatorContract.PublicCode == "WVAC_PROOF_OPERATOR_V2");
+        Require(PreapprovalReadinessRequest.Parse(ExactRequestBytes(
+            OperatorContract.PreapprovalRequestSchema,
+            expectedPin)).ExpectedPinSetSha256 == expectedPin);
         Require(PreflightRequest.Parse(ExactRequestBytes(
             OperatorContract.PreflightRequestSchema,
             expectedPin)).ExpectedPinSetSha256 == expectedPin);
@@ -6275,6 +6279,11 @@ internal static class SelfTests
         ];
         foreach ((string name, object? value) in forbiddenCallerClaims)
         {
+            ExpectExtraRejected(
+                OperatorContract.PreapprovalRequestSchema,
+                name,
+                value,
+                PreapprovalReadinessRequest.Parse);
             ExpectExtraRejected(
                 OperatorContract.PreflightRequestSchema,
                 name,
@@ -6334,6 +6343,39 @@ internal static class SelfTests
         Require(publicDocument.RootElement.GetProperty("systemMutated").ValueKind == JsonValueKind.False);
         Require(publicDocument.RootElement.GetProperty("restorationRequired").GetBoolean());
         Require(publicDocument.RootElement.GetProperty("reason").GetString() == "internal_failure");
+
+        byte[] validPreapproval = ExactRequestBytes(
+            OperatorContract.PreapprovalRequestSchema,
+            expectedPin);
+        using MemoryStream preapprovalInput = new(validPreapproval, writable: false);
+        using MemoryStream preapprovalOutput = new();
+        PreapprovalEvidence preapprovalEvidence = new(
+            Digest('1')[..40], Digest('2')[..40], Digest('3')[..40], Digest('4')[..40],
+            expectedPin, TrialMatrix.CanonicalSha256, Digest('6'));
+        int preapprovalExit = CommandLineHost.RunAsync(
+            ["preapproval-readiness", "--request-stdin"],
+            preapprovalInput,
+            preapprovalOutput,
+            new FixedPreapprovalProofOperator(preapprovalEvidence),
+            static () => false,
+            requireWindows: false,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(preapprovalExit == 0);
+        using JsonDocument preapprovalDocument = JsonDocument.Parse(
+            preapprovalOutput.ToArray());
+        JsonElement preapprovalRoot = preapprovalDocument.RootElement;
+        Require(preapprovalRoot.GetProperty("operation").GetString() ==
+            "preapproval-readiness");
+        Require(preapprovalRoot.GetProperty("ok").GetBoolean());
+        Require(preapprovalRoot.GetProperty("gatePassed").GetBoolean());
+        Require(!preapprovalRoot.GetProperty("forwardAllowed").GetBoolean());
+        Require(!preapprovalRoot.GetProperty("systemMutated").GetBoolean());
+        Require(!preapprovalRoot.GetProperty("restorationRequired").GetBoolean());
+        JsonElement publicEvidence = preapprovalRoot.GetProperty("evidence");
+        Require(publicEvidence.GetProperty("preapprovalEvidenceSha256").GetString() ==
+            Digest('6'));
+        Require(!preapprovalRoot.TryGetProperty("runId", out _));
+        Require(!preapprovalRoot.TryGetProperty("approval", out _));
 
         using MemoryStream unsupportedOutput = new();
         int unsupportedExit = CommandLineHost.RunAsync(
@@ -8769,12 +8811,183 @@ internal static class SelfTests
 
     private static void ProductionPreflightCollectorPureTests()
     {
+        ProductionPreapprovalCollectorUsesOnlyFixedReadOnlyPrerequisites();
         ProductionPreflightCollectorBuildsExactSemanticEvidence();
         ProductionPreflightCollectorStopsAtEveryFirstFailure();
         ProductionPreflightCollectorRejectsGenericSourceEvidence();
         ProductionPreflightCollectorRejectsUntrustedProcessEnvelopes();
         ProductionPreflightCollectorRejectsPinDriftBeforeKeyCreation();
         ProductionPreflightCollectorZeroizesOnCancellation();
+    }
+
+    private static void ProductionPreapprovalCollectorUsesOnlyFixedReadOnlyPrerequisites()
+    {
+        CollectorFixture fixture = new();
+        byte[] key = Enumerable.Range(97, 32).Select(static value => (byte)value).ToArray();
+        FakePreflightSession session = fixture.CreateSession(key);
+        ProductionPreapprovalEvidenceCollector collector = new(
+            new FakePreflightSessionFactory(session),
+            () => key);
+
+        PreapprovalEvidenceCollectionResult result = collector.CollectAsync(
+            fixture.ExpectedPinSetSha256,
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        Require(result.Succeeded);
+        Require(result.Reason == OperatorReason.Ok);
+        Require(result.Evidence is not null);
+        PreapprovalEvidence evidence = result.Evidence!;
+        Require(evidence.PinSetSha256 == fixture.ExpectedPinSetSha256);
+        Require(evidence.SourceCommit.Length == 40);
+        Require(evidence.SourceTree.Length == 40);
+        Require(evidence.ObserverSourceCommit.Length == 40);
+        Require(evidence.ObserverSourceTree.Length == 40);
+        Require(evidence.PreapprovalEvidenceSha256.Length == 64);
+        Require(session.Calls.SequenceEqual(
+        [
+            PreflightProcessStep.RootAbsentStart,
+            PreflightProcessStep.ReadinessFirst,
+            PreflightProcessStep.ReadinessSecond,
+            PreflightProcessStep.BaselineSnapshotFirst,
+            PreflightProcessStep.BaselineSnapshotSecond,
+            PreflightProcessStep.DiagnosticProbeFirst,
+            PreflightProcessStep.DiagnosticProbeSecond,
+            PreflightProcessStep.RootAbsentEnd,
+        ]));
+        Require(!session.Calls.Contains(PreflightProcessStep.OrdinaryAudioSmoke));
+        Require(!session.Calls.Contains(PreflightProcessStep.OrdinarySnapshotBefore));
+        Require(!session.Calls.Contains(PreflightProcessStep.OrdinarySnapshotAfter));
+        Require(session.KeyChecks
+            .Where(static check => check.Step is
+                PreflightProcessStep.BaselineSnapshotFirst or
+                PreflightProcessStep.BaselineSnapshotSecond)
+            .All(static check => check.KeyLength == 32 && check.MatchedExpectedKey));
+        Require(session.KeyChecks
+            .Where(static check => check.Step is not
+                PreflightProcessStep.BaselineSnapshotFirst and not
+                PreflightProcessStep.BaselineSnapshotSecond)
+            .All(static check => check.KeyLength == 0));
+        Require(session.Disposed);
+        Require(key.All(static value => value == 0));
+        Require(fixture.FirstPinReference.All(static value => value == 0));
+        Require(fixture.SecondPinReference.All(static value => value == 0));
+    }
+
+    private static void DetachedOwnerGrantVerifierPureTests()
+    {
+        DateTimeOffset now = new(2026, 8, 29, 0, 0, 0, TimeSpan.Zero);
+        DetachedOwnerGrantExpectation expected = new(
+            Digest('1')[..40],
+            Digest('2')[..40],
+            Digest('3')[..40],
+            Digest('4')[..40],
+            Digest('5'),
+            Digest('6'),
+            TrialMatrix.CanonicalSha256);
+        using ECDsa ownerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] publicKey = ownerKey.ExportSubjectPublicKeyInfo();
+        try
+        {
+            DetachedOwnerGrantVerifierV3 verifier = new(publicKey);
+            JsonElement grant = StrictJson.ToElement(new Dictionary<string, object?>
+            {
+                ["schema"] = DetachedOwnerGrantVerifierV3.GrantSchema,
+                ["scope"] = DetachedOwnerGrantVerifierV3.Scope,
+                ["grantId"] = TestRunId,
+                ["issuedAtUtc"] = "2026-08-28T23:58:00Z",
+                ["expiresAtUtc"] = "2026-08-29T00:28:00Z",
+                ["maxRuns"] = 1,
+                ["sourceCommit"] = expected.SourceCommit,
+                ["sourceTree"] = expected.SourceTree,
+                ["observerSourceCommit"] = expected.ObserverSourceCommit,
+                ["observerSourceTree"] = expected.ObserverSourceTree,
+                ["pinSetSha256"] = expected.PinSetSha256,
+                ["preapprovalEvidenceSha256"] = expected.PreapprovalEvidenceSha256,
+                ["proofOperationsSha256"] = expected.ProofOperationsSha256,
+            });
+            byte[] canonical = StrictJson.Canonicalize(grant);
+            byte[] signature = ownerKey.SignData(
+                canonical,
+                HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            try
+            {
+                byte[] envelope = StrictJson.Canonicalize(StrictJson.ToElement(
+                    new Dictionary<string, object?>
+                    {
+                        ["schema"] = DetachedOwnerGrantVerifierV3.EnvelopeSchema,
+                        ["grant"] = grant,
+                        ["signatureAlgorithm"] =
+                            DetachedOwnerGrantVerifierV3.SignatureAlgorithm,
+                        ["verificationKeyIdSha256"] = StrictJson.Sha256Hex(publicKey),
+                        ["signatureBase64"] = Convert.ToBase64String(signature),
+                    }));
+                try
+                {
+                    VerifiedDetachedOwnerGrant verified = verifier.Verify(
+                        envelope,
+                        expected,
+                        now);
+                    Require(verified.GrantId == TestRunId);
+                    Require(verified.BindingSha256.Length == 64);
+                    Require(verified.TryConsume());
+                    Require(!verified.TryConsume());
+                    ExpectReason(
+                        () => verifier.Verify(
+                            envelope,
+                            expected with { SourceTree = Digest('9')[..40] },
+                            now),
+                        OperatorReason.ApprovalRequired);
+                    ExpectReason(
+                        () => verifier.Verify(
+                            envelope,
+                            expected,
+                            new DateTimeOffset(
+                                2026, 8, 29, 0, 28, 0, TimeSpan.Zero)),
+                        OperatorReason.ApprovalRequired);
+                    ExpectReason(
+                        () => verifier.Verify(
+                            envelope,
+                            expected,
+                            now.AddHours(1)),
+                        OperatorReason.ApprovalRequired);
+
+                    byte[] tampered = envelope.ToArray();
+                    int index = Array.IndexOf(tampered, (byte)'5');
+                    Require(index >= 0);
+                    tampered[index] = (byte)'a';
+                    try
+                    {
+                        ExpectReason(
+                            () => verifier.Verify(tampered, expected, now),
+                            OperatorReason.ApprovalRequired);
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(tampered);
+                    }
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(envelope);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(canonical);
+                CryptographicOperations.ZeroMemory(signature);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(publicKey);
+        }
+
+        // The detached verifier has no production issuer or production trust
+        // root, and the production authority remains exactly fail-closed.
+        Require(ReferenceEquals(
+            UnavailableApprovalAuthority.Instance,
+            UnavailableApprovalAuthority.Instance));
     }
 
     private static void ProductionPreflightCollectorBuildsExactSemanticEvidence()
@@ -9776,6 +9989,10 @@ internal static class SelfTests
             MutationMayHaveOccurred: false,
             ProcessMayBeAlive: false);
 
+        public ValueTask<OperatorPublicResult> PreapprovalReadinessAsync(
+            PreapprovalReadinessRequest request,
+            CancellationToken cancellationToken) => throw new InvalidOperationException(secret);
+
         public ValueTask<OperatorPublicResult> PreflightAsync(
             PreflightRequest request,
             CancellationToken cancellationToken) => throw new InvalidOperationException(secret);
@@ -9787,6 +10004,46 @@ internal static class SelfTests
         public ValueTask<OperatorPublicResult> StatusAsync(
             StatusRequest request,
             CancellationToken cancellationToken) => throw new InvalidOperationException(secret);
+    }
+
+    private sealed class FixedPreapprovalProofOperator(
+        PreapprovalEvidence evidence) : IProofOperator
+    {
+        public FailureSafetyState ReadFailureSafetyState() => new(
+            ReadSucceeded: true,
+            ActiveRun: false,
+            MutationMayHaveOccurred: false,
+            ProcessMayBeAlive: false);
+
+        public ValueTask<OperatorPublicResult> PreapprovalReadinessAsync(
+            PreapprovalReadinessRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(new OperatorPublicResult(
+                OperatorContract.PublicCode,
+                "preapproval-readiness",
+                Ok: true,
+                GatePassed: true,
+                ForwardAllowed: false,
+                RestorationRequired: false,
+                State: "preapproval_ready",
+                Reason: "ok",
+                SystemMutated: false,
+                evidence));
+        }
+
+        public ValueTask<OperatorPublicResult> PreflightAsync(
+            PreflightRequest request,
+            CancellationToken cancellationToken) => throw new InvalidOperationException();
+
+        public ValueTask<OperatorPublicResult> AdvanceAsync(
+            AdvanceRequest request,
+            CancellationToken cancellationToken) => throw new InvalidOperationException();
+
+        public ValueTask<OperatorPublicResult> StatusAsync(
+            StatusRequest request,
+            CancellationToken cancellationToken) => throw new InvalidOperationException();
     }
 
     private sealed class DisallowedEnvironmentResolver : IFixedProcessLocationResolver

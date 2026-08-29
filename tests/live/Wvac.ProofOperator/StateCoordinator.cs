@@ -7,6 +7,10 @@ internal interface IProofOperator
 {
     FailureSafetyState ReadFailureSafetyState();
 
+    ValueTask<OperatorPublicResult> PreapprovalReadinessAsync(
+        PreapprovalReadinessRequest request,
+        CancellationToken cancellationToken);
+
     ValueTask<OperatorPublicResult> PreflightAsync(
         PreflightRequest request,
         CancellationToken cancellationToken);
@@ -48,13 +52,15 @@ internal sealed class ProofOperatorService : IProofOperator
     private readonly IProofWorkflowDriver _workflowDriver;
     private readonly IEphemeralProcessSafetyReader _processSafety;
     private readonly IApprovalAuthority _approvalAuthority;
+    private readonly IPreapprovalEvidenceCollector _preapprovalCollector;
 
     internal ProofOperatorService(
         ReceiptOperatorFacade receiptAuthority,
         IPreflightEvidenceCollector preflightCollector,
         IProofWorkflowDriver workflowDriver,
         IEphemeralProcessSafetyReader processSafety,
-        IApprovalAuthority? approvalAuthority = null)
+        IApprovalAuthority? approvalAuthority = null,
+        IPreapprovalEvidenceCollector? preapprovalCollector = null)
     {
         _receiptAuthority = receiptAuthority ?? throw new ArgumentNullException(nameof(receiptAuthority));
         _preflightCollector = preflightCollector ??
@@ -62,6 +68,38 @@ internal sealed class ProofOperatorService : IProofOperator
         _workflowDriver = workflowDriver ?? throw new ArgumentNullException(nameof(workflowDriver));
         _processSafety = processSafety ?? throw new ArgumentNullException(nameof(processSafety));
         _approvalAuthority = approvalAuthority ?? UnavailableApprovalAuthority.Instance;
+        _preapprovalCollector = preapprovalCollector ??
+            UnavailablePreapprovalEvidenceCollector.Instance;
+    }
+
+    public async ValueTask<OperatorPublicResult> PreapprovalReadinessAsync(
+        PreapprovalReadinessRequest request,
+        CancellationToken cancellationToken)
+    {
+        PreapprovalEvidenceCollectionResult collection =
+            await _preapprovalCollector.CollectAsync(
+                request.ExpectedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        if (!collection.Succeeded || collection.Evidence is null)
+        {
+            return Failure(
+                "preapproval-readiness",
+                gatePassed: false,
+                state: "evidence_unavailable",
+                collection.Reason);
+        }
+
+        return new OperatorPublicResult(
+            OperatorContract.PublicCode,
+            "preapproval-readiness",
+            Ok: true,
+            GatePassed: true,
+            ForwardAllowed: false,
+            RestorationRequired: false,
+            State: "preapproval_ready",
+            Reason: ReasonName(OperatorReason.Ok),
+            SystemMutated: false,
+            collection.Evidence);
     }
 
     public FailureSafetyState ReadFailureSafetyState()

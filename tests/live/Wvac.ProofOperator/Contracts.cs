@@ -58,6 +58,8 @@ internal static class OperatorContract
 {
     internal const string PublicCode = "WVAC_PROOF_OPERATOR_V2";
     internal const string PreflightRequestSchema = "WVAC_PROOF_OPERATOR_PREFLIGHT_REQUEST_V2";
+    internal const string PreapprovalRequestSchema =
+        "WVAC_PROOF_OPERATOR_PREAPPROVAL_READINESS_REQUEST_V1";
     internal const string AdvanceRequestSchema = "WVAC_PROOF_OPERATOR_ADVANCE_REQUEST_V2";
     internal const string StatusRequestSchema = "WVAC_PROOF_OPERATOR_STATUS_REQUEST_V2";
     internal const int RunRequestMaximumBytes = 1024;
@@ -85,20 +87,46 @@ internal sealed record OperatorPublicResult(
     bool RestorationRequired,
     string State,
     string Reason,
-    bool SystemMutated)
+    bool SystemMutated,
+    PreapprovalEvidence? PreapprovalEvidence = null)
 {
-    internal JsonElement ToJson() => StrictJson.ToElement(new Dictionary<string, object?>
+    internal JsonElement ToJson()
     {
-        ["code"] = Code,
-        ["operation"] = Operation,
-        ["ok"] = Ok,
-        ["gatePassed"] = GatePassed,
-        ["forwardAllowed"] = ForwardAllowed,
-        ["restorationRequired"] = RestorationRequired,
-        ["state"] = State,
-        ["reason"] = Reason,
-        ["systemMutated"] = SystemMutated,
-    });
+        Dictionary<string, object?> value = new()
+        {
+            ["code"] = Code,
+            ["operation"] = Operation,
+            ["ok"] = Ok,
+            ["gatePassed"] = GatePassed,
+            ["forwardAllowed"] = ForwardAllowed,
+            ["restorationRequired"] = RestorationRequired,
+            ["state"] = State,
+            ["reason"] = Reason,
+            ["systemMutated"] = SystemMutated,
+        };
+        if (PreapprovalEvidence is not null)
+        {
+            value["evidence"] = new Dictionary<string, object?>
+            {
+                ["schema"] = "WVAC_PREAPPROVAL_PUBLIC_EVIDENCE_V1",
+                ["sourceCommit"] = PreapprovalEvidence.SourceCommit,
+                ["sourceTree"] = PreapprovalEvidence.SourceTree,
+                ["observerSourceCommit"] = PreapprovalEvidence.ObserverSourceCommit,
+                ["observerSourceTree"] = PreapprovalEvidence.ObserverSourceTree,
+                ["pinSetSha256"] = PreapprovalEvidence.PinSetSha256,
+                ["proofOperationsSha256"] = PreapprovalEvidence.ProofOperationsSha256,
+                ["preapprovalEvidenceSha256"] =
+                    PreapprovalEvidence.PreapprovalEvidenceSha256,
+            };
+        }
+        return StrictJson.ToElement(value);
+    }
+}
+
+internal sealed record PreapprovalReadinessRequest(string ExpectedPinSetSha256)
+{
+    internal static PreapprovalReadinessRequest Parse(byte[] bytes) => new(
+        PublicRequestParser.Parse(bytes, OperatorContract.PreapprovalRequestSchema));
 }
 
 internal sealed record PreflightRequest(string ExpectedPinSetSha256)
