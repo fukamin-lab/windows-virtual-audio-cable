@@ -916,6 +916,25 @@ internal sealed class ReceiptOperatorFacade
         return _store.ReadRecoverySnapshot();
     }
 
+    internal RecoverySnapshot InitializeForConsumedGrantV4(
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ReadOnlySpan<byte> privacyDigestKey,
+        string exactRunId,
+        string expectedTargetScopeSha256)
+    {
+        ArgumentNullException.ThrowIfNull(validatedPreflight);
+        ManifestInput manifest = validatedPreflight.Materialize(exactRunId);
+        if (!ContractPatterns.IsSha256(expectedTargetScopeSha256) ||
+            !CryptographicOperations.FixedTimeEquals(
+                Convert.FromHexString(manifest.TargetScopeSha256),
+                Convert.FromHexString(expectedTargetScopeSha256)))
+        {
+            throw new ReceiptException(Reason.InvalidRequest);
+        }
+        _ = _store.InitializeWithDigestKey(manifest, privacyDigestKey);
+        return _store.ReadRecoverySnapshot();
+    }
+
     internal RecoverySnapshot RecoverInitializationV2(
         ManifestV2.ValidatedPreflightV2 validatedPreflight,
         ApprovalGrantV2 approval)

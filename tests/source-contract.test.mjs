@@ -22,6 +22,19 @@ test("kernel transport owns two distinct CableRing members", async () => {
   assert.match(header, /core::CableRingCore m_core/);
 });
 
+test("production approval authority is unconditionally unavailable", async () => {
+  const program = await readFile(
+    new URL("./live/Wvac.ProofOperator/Program.cs", import.meta.url),
+    "utf8",
+  );
+  const factory = program.match(
+    /internal static IApprovalAuthority CreateProductionApprovalAuthority\(\)\s*=>\s*([^;]+);/u,
+  );
+  assert.ok(factory, "production approval factory must remain explicit");
+  assert.equal(factory[1].trim(), "UnavailableApprovalAuthority.Instance");
+  assert.doesNotMatch(factory[0], /trust|file|load|OwnerApprovalV4/iu);
+});
+
 async function listFiles(directoryUrl) {
   const entries = await readdir(directoryUrl, { withFileTypes: true });
   const files = [];

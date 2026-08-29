@@ -35,7 +35,7 @@ test("runbook has a fixed approval-before-mutation read-only evidence command", 
   assert.match(runbook, /does not start UAC|does not launch UAC/iu);
 });
 
-test("runbook fixes the dormant V4 trust and durable single-use boundary", () => {
+test("runbook fixes the dormant V4 trust, durable claim, and journal-only adapter boundary", () => {
   assert.match(runbook, /V4 detached Owner-signed grant verifier/iu);
   assert.match(runbook, /source commit.*source tree.*observer source commit.*observer source tree/isu);
   assert.match(runbook, /pin-set digest.*preapproval evidence digest.*fixed proof-operation digest/isu);
@@ -54,7 +54,14 @@ test("runbook fixes the dormant V4 trust and durable single-use boundary", () =>
   assert.match(runbook, /fresh wall UTC.*monotonic/isu);
   assert.match(runbook, /deny-write\/deny-delete.*one-use initialization callback/isu);
   assert.match(runbook, /BlockedByActiveLease/iu);
-  assert.match(runbook, /protected journal initialization commit.*no external OS mutation/isu);
+  assert.match(runbook, /protected journal initialization call.*no external OS mutation/isu);
+  assert.match(runbook, /source-only adapter.*signed exact RunId.*target-scope digest/isu);
+  assert.match(runbook, /does not convert V4 into `ApprovalGrantV2`/iu);
+  assert.match(runbook, /trust-file presence does not select or replace that authority/iu);
+  assert.match(runbook, /not reachable from production preflight/iu);
+  assert.match(runbook, /claim is already irreversibly burned.*initialization then crashes or fails/isu);
+  assert.match(runbook, /incomplete-initialization recovery accepts only the V2 selftest authority/isu);
+  assert.match(runbook, /V4 path must remain unreachable.*V4 incomplete-initialization recovery\/cleanup contract/isu);
   assert.match(runbook, /production approval authority remains unavailable/iu);
   assert.match(runbook, /injected ECDSA signer.*no production signing command.*no private-key creation/isu);
 });

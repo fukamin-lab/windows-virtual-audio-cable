@@ -47,7 +47,7 @@ internal static class Program
                 new ProductionPreflightEvidenceCollector(sessionFactory),
                 workflowDriver,
                 processSafetyReader,
-                UnavailableApprovalAuthority.Instance,
+                CreateProductionApprovalAuthority(),
                 new ProductionPreapprovalEvidenceCollector(sessionFactory));
             runSelftests = () => SelfTests.Run(workflowDriver, processSafetyReader);
         }
@@ -66,6 +66,9 @@ internal static class Program
             requireWindows: true,
             CancellationToken.None).ConfigureAwait(false);
     }
+
+    internal static IApprovalAuthority CreateProductionApprovalAuthority() =>
+        UnavailableApprovalAuthority.Instance;
 
     private static (
         IProofWorkflowDriver WorkflowDriver,

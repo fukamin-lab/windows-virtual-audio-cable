@@ -16,11 +16,189 @@ internal static class OwnerApprovalV4SelfTests
         DurableSingleUseProcessRaceCrashAndRestartTests();
         CrashBurnExpiryAndRevocationTests();
         InitializationAuthorizationBoundaryTests();
+        ProtectedJournalInitializationAdapterTests();
         PinnedTrustRevocationInterleavingTests();
         AuditAbsenceTests();
         Require(ReferenceEquals(
             UnavailableApprovalAuthority.Instance,
             UnavailableApprovalAuthority.Instance));
+    }
+
+    private static void ProtectedJournalInitializationAdapterTests()
+    {
+        using ECDsa ownerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] publicKey = ownerKey.ExportSubjectPublicKeyInfo();
+        using TempApprovalScope approvalScope = new(publicKey);
+        using TempJournalScope journalScope = new();
+        byte[] privacyDigestKey = Enumerable.Range(1, 32)
+            .Select(static value => (byte)value)
+            .ToArray();
+        try
+        {
+            const string grantId = "e1111111-1111-4111-8111-111111111111";
+            const string runId = "e2222222-2222-4222-8222-222222222222";
+            ManifestInput fixture = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
+            ManifestV2.ValidatedPreflightV2 validated =
+                ManifestV2.ValidatedPreflightV2.Parse(StrictJson.ToElement(
+                    new Dictionary<string, object?>
+                    {
+                        ["schema"] = "WVAC_PROTECTED_PREFLIGHT_VALIDATION_REQUEST_V2",
+                        ["approvedPinSetSha256"] = fixture.ApprovedPinSetSha256,
+                        ["preflightEvidence"] = fixture.PreflightEvidence,
+                    }));
+            ManifestInput expectedManifest = validated.Materialize(runId);
+            DetachedOwnerGrantExpectationV4 expected = new(
+                expectedManifest.SourceCommit,
+                expectedManifest.SourceTree,
+                Digest('6')[..40],
+                Digest('7')[..40],
+                expectedManifest.ApprovedPinSetSha256,
+                Digest('8'),
+                expectedManifest.TrialMatrixSha256);
+            DetachedOwnerGrantIssuanceV4 issuance = new(
+                grantId,
+                runId,
+                Now.AddMinutes(-1),
+                Now.AddMinutes(29));
+            byte[] envelope = Issue(approvalScope, ownerKey, expected, issuance);
+            try
+            {
+                FixedOwnerApprovalClock clock = new(Now);
+                VerifiedDetachedOwnerGrantV4 verified = Verify(
+                    approvalScope,
+                    envelope,
+                    expected,
+                    clock);
+                using OwnerApprovalProtectedJournalInitializationCommitterV4 committer =
+                    new(
+                        journalScope.Facade,
+                        validated,
+                        privacyDigestKey,
+                        verified);
+                using OwnerApprovalInitializationLeaseV4 lease =
+                    new OwnerGrantConsumptionStoreV1(
+                        approvalScope.TrustRootFile,
+                        clock).Consume(verified);
+
+                Require(!Directory.Exists(journalScope.RootPath));
+                Require(new OwnerGrantConsumptionStoreV1(
+                    approvalScope.TrustRootFile,
+                    clock).ReadAuditStatus(grantId) ==
+                        OwnerGrantAuditStatus.ConsumedAudited);
+                lease.Redeem(committer);
+
+                RecoverySnapshot initialized = journalScope.Facade.Verify();
+                StoredManifest stored = journalScope.Facade.ReadManifest();
+                Require(initialized.RunId == runId);
+                Require(stored.RunId == runId);
+                Require(stored.TargetScopeSha256 ==
+                    ManifestV2.ComputeTargetScope(runId));
+                Require(stored.SourceCommit == expected.SourceCommit);
+                Require(stored.SourceTree == expected.SourceTree);
+                Require(stored.ApprovedPinSetSha256 == expected.PinSetSha256);
+                Require(stored.TrialMatrixSha256 == expected.ProofOperationsSha256);
+                Require(committer.CommitCount == 1);
+                Require(privacyDigestKey.Any(static value => value != 0));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(envelope);
+            }
+
+            DetachedOwnerGrantExpectationV4 mismatchedExpected = expected with
+            {
+                SourceCommit = Digest('9')[..40],
+            };
+            DetachedOwnerGrantIssuanceV4 mismatchedIssuance = new(
+                "e3333333-3333-4333-8333-333333333333",
+                "e4444444-4444-4444-8444-444444444444",
+                Now.AddMinutes(-1),
+                Now.AddMinutes(29));
+            byte[] mismatchedEnvelope = Issue(
+                approvalScope,
+                ownerKey,
+                mismatchedExpected,
+                mismatchedIssuance);
+            try
+            {
+                VerifiedDetachedOwnerGrantV4 mismatched = Verify(
+                    approvalScope,
+                    mismatchedEnvelope,
+                    mismatchedExpected,
+                    new FixedOwnerApprovalClock(Now));
+                ExpectReason(
+                    () => new OwnerApprovalProtectedJournalInitializationCommitterV4(
+                        journalScope.Facade,
+                        validated,
+                        privacyDigestKey,
+                        mismatched).Dispose(),
+                    OperatorReason.BindingMismatch);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(mismatchedEnvelope);
+            }
+
+            Require(ReferenceEquals(
+                Program.CreateProductionApprovalAuthority(),
+                UnavailableApprovalAuthority.Instance));
+
+            Type committerType =
+                typeof(OwnerApprovalProtectedJournalInitializationCommitterV4);
+            System.Reflection.ConstructorInfo constructor =
+                committerType.GetConstructors(
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).Single();
+            Require(constructor.GetParameters().Select(parameter => parameter.ParameterType)
+                .SequenceEqual([
+                    typeof(ReceiptOperatorFacade),
+                    typeof(ManifestV2.ValidatedPreflightV2),
+                    typeof(ReadOnlySpan<byte>),
+                    typeof(VerifiedDetachedOwnerGrantV4),
+                ]));
+            Require(committerType.GetFields(
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic)
+                .All(field => field.FieldType == typeof(ReceiptOperatorFacade) ||
+                    field.FieldType == typeof(ManifestV2.ValidatedPreflightV2) ||
+                    field.FieldType == typeof(VerifiedDetachedOwnerGrantV4) ||
+                    field.FieldType == typeof(byte[]) ||
+                    field.FieldType == typeof(int)));
+            Require(committerType.GetMethods(
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.DeclaredOnly)
+                .Where(method => !method.IsSpecialName)
+                .Select(method => method.Name)
+                .Order(StringComparer.Ordinal)
+                .SequenceEqual([
+                    nameof(IOwnerApprovalInitializationCommitterV4
+                        .CommitProtectedJournalInitialization),
+                    nameof(IDisposable.Dispose),
+                ], StringComparer.Ordinal));
+
+            System.Reflection.MethodInfo facadeMethod =
+                typeof(ReceiptOperatorFacade).GetMethod(
+                    "InitializeForConsumedGrantV4",
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic) ??
+                throw new InvalidOperationException();
+            Require(facadeMethod.GetParameters().Select(parameter => parameter.ParameterType)
+                .SequenceEqual([
+                    typeof(ManifestV2.ValidatedPreflightV2),
+                    typeof(ReadOnlySpan<byte>),
+                    typeof(string),
+                    typeof(string),
+                ]));
+            Require(!facadeMethod.GetParameters().Any(parameter =>
+                parameter.ParameterType == typeof(ApprovalGrantV2)));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privacyDigestKey);
+            CryptographicOperations.ZeroMemory(publicKey);
+        }
     }
 
     private static void StrictIssuerVerifierAndTrustRootTests()
@@ -984,6 +1162,45 @@ internal static class OwnerApprovalV4SelfTests
             ArgumentNullException.ThrowIfNull(consumedGrant);
             CallCount++;
             LastGrantId = consumedGrant.GrantId;
+        }
+    }
+
+    private sealed class TempJournalScope : IDisposable
+    {
+        private readonly string _top;
+
+        internal TempJournalScope()
+        {
+            _top = Path.Combine(
+                Path.GetTempPath(),
+                "wvac-owner-approval-v4-journal-" + Guid.NewGuid().ToString("N"));
+            RootPath = Path.Combine(_top, "manual");
+            Facade = ReceiptOperatorFacade.CreateForSelfTest(
+                new ReceiptStore(RootPath, production: false));
+        }
+
+        internal string RootPath { get; }
+
+        internal ReceiptOperatorFacade Facade { get; }
+
+        public void Dispose()
+        {
+            if (!Directory.Exists(_top))
+            {
+                return;
+            }
+            string tempPrefix = Path.GetFullPath(Path.GetTempPath()).TrimEnd(
+                Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string full = Path.GetFullPath(_top);
+            if (!full.StartsWith(tempPrefix, StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetFileName(full).StartsWith(
+                    "wvac-owner-approval-v4-journal-",
+                    StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException();
+            }
+            Directory.Delete(full, recursive: true);
         }
     }
 

@@ -35,7 +35,8 @@ internal sealed class VerifiedDetachedOwnerGrantV4
         string bindingSha256,
         DateTimeOffset issuedAtUtc,
         DateTimeOffset expiresAtUtc,
-        OwnerApprovalClockStamp verificationStamp)
+        OwnerApprovalClockStamp verificationStamp,
+        DetachedOwnerGrantExpectationV4 verifiedExpectation)
     {
         TrustRootId = trustRootId;
         VerificationKeyIdSha256 = verificationKeyIdSha256;
@@ -46,6 +47,7 @@ internal sealed class VerifiedDetachedOwnerGrantV4
         IssuedAtUtc = issuedAtUtc;
         ExpiresAtUtc = expiresAtUtc;
         VerificationStamp = verificationStamp;
+        VerifiedExpectation = verifiedExpectation;
     }
 
     internal string TrustRootId { get; }
@@ -66,6 +68,8 @@ internal sealed class VerifiedDetachedOwnerGrantV4
 
     internal OwnerApprovalClockStamp VerificationStamp { get; }
 
+    internal DetachedOwnerGrantExpectationV4 VerifiedExpectation { get; }
+
     internal bool TryBeginConsume() =>
         Interlocked.CompareExchange(ref _consumeStarted, 1, 0) == 0;
 
@@ -78,7 +82,8 @@ internal sealed class VerifiedDetachedOwnerGrantV4
         string bindingSha256,
         DateTimeOffset issuedAtUtc,
         DateTimeOffset expiresAtUtc,
-        OwnerApprovalClockStamp verificationStamp) => new(
+        OwnerApprovalClockStamp verificationStamp,
+        DetachedOwnerGrantExpectationV4 verifiedExpectation) => new(
             trustRootId,
             verificationKeyIdSha256,
             grantId,
@@ -87,7 +92,8 @@ internal sealed class VerifiedDetachedOwnerGrantV4
             bindingSha256,
             issuedAtUtc,
             expiresAtUtc,
-            verificationStamp);
+            verificationStamp,
+            verifiedExpectation);
 }
 
 internal sealed class OwnerApprovalTrustRootV1
@@ -813,18 +819,29 @@ internal sealed class DetachedOwnerGrantVerifierV4
             OwnerApprovalTime.RequireGrantWindow(issuedAt, expiresAt, nowUtc);
             _trustRoot.RequireGrantAllowed(grantId, issuedAt, nowUtc);
 
-            RequireGitObjectEqual(grant["sourceCommit"], expected.SourceCommit);
-            RequireGitObjectEqual(grant["sourceTree"], expected.SourceTree);
-            RequireGitObjectEqual(
+            string sourceCommit = RequireGitObjectEqual(
+                grant["sourceCommit"], expected.SourceCommit);
+            string sourceTree = RequireGitObjectEqual(
+                grant["sourceTree"], expected.SourceTree);
+            string observerSourceCommit = RequireGitObjectEqual(
                 grant["observerSourceCommit"], expected.ObserverSourceCommit);
-            RequireGitObjectEqual(
+            string observerSourceTree = RequireGitObjectEqual(
                 grant["observerSourceTree"], expected.ObserverSourceTree);
-            RequireSha256Equal(grant["pinSetSha256"], expected.PinSetSha256);
-            RequireSha256Equal(
+            string pinSetSha256 = RequireSha256Equal(
+                grant["pinSetSha256"], expected.PinSetSha256);
+            string preapprovalEvidenceSha256 = RequireSha256Equal(
                 grant["preapprovalEvidenceSha256"],
                 expected.PreapprovalEvidenceSha256);
-            RequireSha256Equal(
+            string proofOperationsSha256 = RequireSha256Equal(
                 grant["proofOperationsSha256"], expected.ProofOperationsSha256);
+            DetachedOwnerGrantExpectationV4 verifiedExpectation = new(
+                sourceCommit,
+                sourceTree,
+                observerSourceCommit,
+                observerSourceTree,
+                pinSetSha256,
+                preapprovalEvidenceSha256,
+                proofOperationsSha256);
 
             byte[] signature;
             try
@@ -858,7 +875,8 @@ internal sealed class DetachedOwnerGrantVerifierV4
                     StrictJson.Sha256Hex(canonical),
                     issuedAt,
                     expiresAt,
-                    verificationStamp);
+                    verificationStamp,
+                    verifiedExpectation);
             }
             finally
             {
@@ -892,7 +910,7 @@ internal sealed class DetachedOwnerGrantVerifierV4
         return grant;
     }
 
-    private static void RequireGitObjectEqual(JsonElement element, string expected)
+    private static string RequireGitObjectEqual(JsonElement element, string expected)
     {
         string actual = StrictJson.RequireGitObject(element);
         if (!ContractPatterns.IsGitObject(expected) ||
@@ -900,9 +918,10 @@ internal sealed class DetachedOwnerGrantVerifierV4
         {
             throw new OperatorException(OperatorReason.BindingMismatch);
         }
+        return actual;
     }
 
-    private static void RequireSha256Equal(JsonElement element, string expected)
+    private static string RequireSha256Equal(JsonElement element, string expected)
     {
         string actual = StrictJson.RequireSha256(element);
         if (!ContractPatterns.IsSha256(expected) ||
@@ -910,6 +929,7 @@ internal sealed class DetachedOwnerGrantVerifierV4
         {
             throw new OperatorException(OperatorReason.BindingMismatch);
         }
+        return actual;
     }
 }
 
@@ -1051,6 +1071,113 @@ internal interface IOwnerApprovalInitializationCommitterV4
     // protected journal initialization. It exposes no OS-mutation selector.
     void CommitProtectedJournalInitialization(
         DurablyConsumedOwnerGrantV4 consumedGrant);
+}
+
+internal sealed class OwnerApprovalProtectedJournalInitializationCommitterV4 :
+    IOwnerApprovalInitializationCommitterV4,
+    IDisposable
+{
+    private readonly ReceiptOperatorFacade _receiptAuthority;
+    private readonly ManifestV2.ValidatedPreflightV2 _validatedPreflight;
+    private readonly VerifiedDetachedOwnerGrantV4 _verifiedGrant;
+    private byte[]? _privacyDigestKey;
+    private int _state;
+
+    internal OwnerApprovalProtectedJournalInitializationCommitterV4(
+        ReceiptOperatorFacade receiptAuthority,
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ReadOnlySpan<byte> privacyDigestKey,
+        VerifiedDetachedOwnerGrantV4 verifiedGrant)
+    {
+        _receiptAuthority = receiptAuthority ??
+            throw new ArgumentNullException(nameof(receiptAuthority));
+        _validatedPreflight = validatedPreflight ??
+            throw new ArgumentNullException(nameof(validatedPreflight));
+        _verifiedGrant = verifiedGrant ??
+            throw new ArgumentNullException(nameof(verifiedGrant));
+
+        ManifestInput manifest;
+        try
+        {
+            manifest = validatedPreflight.Materialize(verifiedGrant.RunId);
+        }
+        catch (ReceiptException)
+        {
+            throw new OperatorException(OperatorReason.BindingMismatch);
+        }
+        DetachedOwnerGrantExpectationV4 expected =
+            verifiedGrant.VerifiedExpectation;
+        if (!OwnerApprovalTrustRootV1.FixedEquals(
+                manifest.SourceCommit, expected.SourceCommit) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                manifest.SourceTree, expected.SourceTree) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                manifest.ApprovedPinSetSha256, expected.PinSetSha256) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                manifest.TrialMatrixSha256, expected.ProofOperationsSha256) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                manifest.TargetScopeSha256, verifiedGrant.TargetScopeSha256) ||
+            privacyDigestKey.Length != 32)
+        {
+            throw new OperatorException(OperatorReason.BindingMismatch);
+        }
+        _privacyDigestKey = privacyDigestKey.ToArray();
+    }
+
+    internal int CommitCount { get; private set; }
+
+    public void CommitProtectedJournalInitialization(
+        DurablyConsumedOwnerGrantV4 consumedGrant)
+    {
+        ArgumentNullException.ThrowIfNull(consumedGrant);
+        if (Interlocked.CompareExchange(ref _state, 1, 0) != 0)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        try
+        {
+            byte[] key = _privacyDigestKey ??
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            if (!OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.GrantId, _verifiedGrant.GrantId) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.RunId, _verifiedGrant.RunId) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.TargetScopeSha256,
+                    _verifiedGrant.TargetScopeSha256) ||
+                !OwnerApprovalTrustRootV1.FixedEquals(
+                    consumedGrant.GrantBindingSha256,
+                    _verifiedGrant.BindingSha256))
+            {
+                throw new OperatorException(OperatorReason.BindingMismatch);
+            }
+            _ = _receiptAuthority.InitializeForConsumedGrantV4(
+                _validatedPreflight,
+                key,
+                consumedGrant.RunId,
+                consumedGrant.TargetScopeSha256);
+            CommitCount = 1;
+        }
+        finally
+        {
+            if (_privacyDigestKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(_privacyDigestKey);
+                _privacyDigestKey = null;
+            }
+            Interlocked.Exchange(ref _state, 2);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.CompareExchange(ref _state, 2, 0) == 0 &&
+            _privacyDigestKey is not null)
+        {
+            CryptographicOperations.ZeroMemory(_privacyDigestKey);
+            _privacyDigestKey = null;
+        }
+    }
 }
 
 internal readonly record struct OwnerApprovalClockStamp(
