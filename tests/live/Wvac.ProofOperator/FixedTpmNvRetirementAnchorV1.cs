@@ -111,7 +111,7 @@ internal sealed class FixedTpmNvTransportV1 : IFixedTpmNvTransportV1
         _channel.ReadProbePublic,
         _channel.ReadProbeCounter);
 
-    private static FixedTpmNvResultV1 ReadCounter(
+    internal static FixedTpmNvResultV1 ReadCounter(
         uint expectedIndex,
         Func<TbsFixedCommandResultV1> readPublic,
         Func<TbsFixedCommandResultV1> readCounter)
@@ -676,11 +676,11 @@ internal sealed class WindowsTbsFixedTpmNvCommandChannelV1 :
     public TbsFixedCommandResultV1 ReadProbeCounter() =>
         SubmitReadOnly(FixedTpmNvCodecV1.ReadProbe());
     public TbsFixedCommandResultV1 DefineProbeCounter() =>
-        SubmitOwnerMutation(FixedTpmNvCodecV1.DefineProbe);
+        new(TpmV1.TBS_E_ACCESS_DENIED, [], SubmitAttempted: false);
     public TbsFixedCommandResultV1 IncrementProbeCounter() =>
-        SubmitOwnerMutation(FixedTpmNvCodecV1.IncrementProbe);
+        new(TpmV1.TBS_E_ACCESS_DENIED, [], SubmitAttempted: false);
     public TbsFixedCommandResultV1 UndefineProbeCounter() =>
-        SubmitOwnerMutation(FixedTpmNvCodecV1.UndefineProbe);
+        new(TpmV1.TBS_E_ACCESS_DENIED, [], SubmitAttempted: false);
 
     private static TbsFixedCommandResultV1 SubmitReadOnly(byte[] command)
     {
@@ -696,6 +696,11 @@ internal sealed class WindowsTbsFixedTpmNvCommandChannelV1 :
 
     private static TbsFixedCommandResultV1 SubmitOwnerMutation(
         Func<ReadOnlySpan<byte>, byte[]> commandFactory)
+        => SubmitOwnerMutation(commandFactory, beforeSubmit: null);
+
+    internal static TbsFixedCommandResultV1 SubmitOwnerMutation(
+        Func<ReadOnlySpan<byte>, byte[]> commandFactory,
+        Func<bool>? beforeSubmit)
     {
         if (!OperatingSystem.IsWindows() || !IsAdministrator())
         {
@@ -716,6 +721,10 @@ internal sealed class WindowsTbsFixedTpmNvCommandChannelV1 :
                 return new(ownerResult, [], SubmitAttempted: false);
             }
             command = commandFactory(ownerAuthorization);
+            if (beforeSubmit is not null && !beforeSubmit())
+            {
+                return new(TpmV1.TBS_E_ACCESS_DENIED, [], SubmitAttempted: false);
+            }
             return Submit(context, command);
         }
         finally

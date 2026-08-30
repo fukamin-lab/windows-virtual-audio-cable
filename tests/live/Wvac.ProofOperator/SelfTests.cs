@@ -18,6 +18,7 @@ internal static class SelfTests
         try
         {
             FixedTpmNvRetirementAnchorV1SelfTests.Run();
+            DisposableTpmNvProbeV1SelfTests.Run();
             OwnerTrustAdministrationV1SelfTests.Run();
             ProductionWiringGuardTests(
                 productionWorkflowDriver,

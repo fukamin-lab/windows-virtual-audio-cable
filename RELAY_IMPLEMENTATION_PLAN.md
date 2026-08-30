@@ -1,6 +1,6 @@
 # WVAC Owner Trust → Production Proof リレー実装計画
 
-- Status: `R2_COMPLETE / SOURCE_ONLY / NEXT_RELAY_R3`
+- Status: `R3_COMPLETE / SOURCE_ONLY / NEXT_OWNER_DECISION_R4`
 - Rebased at: `2026-08-30`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Default branch: `main`
@@ -295,6 +295,15 @@ production index、key、trustを一切使わず、後でOwnerがexact比較で�
 - exact command、対象、変わる状態、変わらない状態、risk、cleanup、残留時のincident手順、代替「Unavailable維持」
 
 候補をclean private-mainへpushした後、Owner判断用taskを1つ作って停止する。承認前にR4を実行しない。
+
+#### R3 completion evidence (2026-08-31)
+
+- exact disposable index `0x018ECDB7`だけを扱うread-only inspect／prepareと、公開CLIへ接続しないinternal execute／cleanup compositionを追加した。Programのproduction authorityとproduction index `0x01B3D20F`はUnavailable／未接続のままである。
+- dry-runはfresh absence、source commit／tree、state digest、plan digestへbindし、define 1、increment 2、undefine 1を上限とする。1回目のincrementはopaque baseline初期化、2回目だけをexact baseline+1検査に使う。
+- protected run-owned append-only ledger、ledger外のnever-delete operation-claim、global exclusive lease、operation-specific one-use capability、各mutation前のdurable started record、first-failure stop、process crash後のread-back-only reconciliation、undefine no-retry、exact absenceまたはResidualIncidentを固定した。
+- synthetic selftestは成功＋不在、define／initialize／advance crash、forward failure、undefine ambiguity、foreign index、authorization denial、stale plan、old rollback-candidate rejection、submit直前のcapability lossを含む。実TPM commandは送信していない。
+- Owner判断packetは`docs/WVAC_TPM_NV_DISPOSABLE_PROBE_DECISION_V1.md`。indexをundefineしてもlargest counter historyは戻らず、完全なrollbackではないことを明示した。
+- 実TPM／Owner auth／production index／key／trust／grant／claim／driver／device／security／audioは`NOT_EXECUTED`、live permission／cleanup／acceptanceは`NOT_PROVEN`。Ownerのexact別承認前にR4を開始しない。
 
 ### R4 — 条件付きdisposable NV probe
 
