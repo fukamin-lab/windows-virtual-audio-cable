@@ -168,6 +168,10 @@ successful reconciliation後の別のfresh authenticated stateが`ReadTestSignin
 
 これらのgateの検証はfake process／temp journal／temp sourceだけです。実private security readback、package copy／署名、certificate／private key／store、driver／device／security／audio／registry／service mutationは`NOT_EXECUTED`、driver load、4 Active endpoint、shared／exclusive音声、5分／30分、Owner承認は`NOT_PROVEN`のままです。
 
+### TPM-backed Owner trust provisioning candidate
+
+`OWNER_TRUST_PROVISIONING_V1.md`は、fixed CurrentUser `Microsoft Platform Crypto Provider`のnon-exportable P-256 key policy、read-only inspect／prepare／dry-run、injected initial provision／signer／key-loss destroy-and-reprovision、TPM monotonic retirement anchorを固定します。readinessはTPM 2.0とPlatform KSP P-256 supportをnullableなprivacy-safe fieldで返します。source-only crash matrixは通しますが、production TPM NV anchor／mutation port／CLIは未実装であり、existing V4 authorityのadmissionにもまだ接続していません。実key／trust／grant／claim／RunId／production rootとOS／audio mutationは`NOT_EXECUTED`、live authorityは`NOT_PROVEN`です。exact boundary、risk、rollback、Owner選択肢は[OWNER_TRUST_PROVISIONING_V1.md](OWNER_TRUST_PROVISIONING_V1.md)を参照してください。
+
 ## License
 
 このProjectはMS-PLです。SysVADを取り込む場合のexact provenanceは[third_party/sysvad-provenance.json](third_party/sysvad-provenance.json)と[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)で管理します。

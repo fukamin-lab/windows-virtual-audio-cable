@@ -17,6 +17,7 @@ internal static class SelfTests
     {
         try
         {
+            OwnerTrustAdministrationV1SelfTests.Run();
             ProductionWiringGuardTests(
                 productionWorkflowDriver,
                 productionProcessSafetyReader);

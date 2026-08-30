@@ -186,6 +186,127 @@ if ($null -ne $os) {
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 $isAdministrator = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
+$tpm20 = Get-NullableCheck {
+  $devices = @(Get-CimInstance `
+    -Namespace 'root\CIMV2\Security\MicrosoftTpm' `
+    -ClassName Win32_Tpm `
+    -Property SpecVersion `
+    -ErrorAction Stop)
+  if ($devices.Count -gt 1) {
+    throw 'Win32_Tpm returned an ambiguous device set'
+  }
+  if ($devices.Count -eq 0) {
+    return $false
+  }
+
+  $specVersionProperty = $devices[0].PSObject.Properties['SpecVersion']
+  if (
+    $null -eq $specVersionProperty -or
+    $null -eq $specVersionProperty.Value -or
+    [string]::IsNullOrWhiteSpace([string]$specVersionProperty.Value)
+  ) {
+    throw 'Win32_Tpm did not return SpecVersion'
+  }
+  return [bool]([string]$specVersionProperty.Value -match '(?i)(?:^|,)\s*2\.0(?:\s*,|\s*$)')
+}
+$tpm20ReadSucceeded = $null -ne $tpm20
+$tpm20Present = if ($tpm20ReadSucceeded) { [bool]$tpm20 } else { $null }
+
+$platformCryptoProvider = Get-NullableCheck {
+  if ($null -eq ('WvacPlatformCryptoProviderReadback' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public sealed class WvacPlatformCryptoProviderResult
+{
+    public bool ProviderPresent { get; set; }
+    public bool P256Supported { get; set; }
+}
+
+public static class WvacPlatformCryptoProviderReadback
+{
+    private const int Success = 0;
+    private const int BadProvider = unchecked((int)0x80090013);
+    private const int NotSupported = unchecked((int)0x80090029);
+
+    [DllImport("ncrypt.dll", CharSet = CharSet.Unicode)]
+    private static extern int NCryptOpenStorageProvider(
+        out IntPtr provider,
+        string providerName,
+        int flags);
+
+    [DllImport("ncrypt.dll", CharSet = CharSet.Unicode)]
+    private static extern int NCryptIsAlgSupported(
+        IntPtr provider,
+        string algorithm,
+        int flags);
+
+    [DllImport("ncrypt.dll")]
+    private static extern int NCryptFreeObject(IntPtr handle);
+
+    public static WvacPlatformCryptoProviderResult Query()
+    {
+        IntPtr provider;
+        int openStatus = NCryptOpenStorageProvider(
+            out provider,
+            "Microsoft Platform Crypto Provider",
+            0);
+        if (openStatus == BadProvider)
+        {
+            return new WvacPlatformCryptoProviderResult
+            {
+                ProviderPresent = false,
+                P256Supported = false
+            };
+        }
+        if (openStatus != Success || provider == IntPtr.Zero)
+        {
+            throw new InvalidOperationException();
+        }
+
+        try
+        {
+            int algorithmStatus = NCryptIsAlgSupported(
+                provider,
+                "ECDSA_P256",
+                0);
+            if (algorithmStatus != Success && algorithmStatus != NotSupported)
+            {
+                throw new InvalidOperationException();
+            }
+            return new WvacPlatformCryptoProviderResult
+            {
+                ProviderPresent = true,
+                P256Supported = algorithmStatus == Success
+            };
+        }
+        finally
+        {
+            if (NCryptFreeObject(provider) != Success)
+            {
+                throw new InvalidOperationException();
+            }
+        }
+    }
+}
+'@
+  }
+
+  return [WvacPlatformCryptoProviderReadback]::Query()
+}
+$platformCryptoProviderReadSucceeded = [bool]($null -ne $platformCryptoProvider)
+$platformCryptoProviderPresent = if ($platformCryptoProviderReadSucceeded) {
+  [bool]$platformCryptoProvider.ProviderPresent
+} else {
+  $null
+}
+$platformCryptoProviderP256Supported = if ($platformCryptoProviderReadSucceeded) {
+  [bool]$platformCryptoProvider.P256Supported
+} else {
+  $null
+}
+
 $secureBoot = Get-NullableCheck { [bool](Confirm-SecureBootUEFI -ErrorAction Stop) }
 $secureBootReadSucceeded = $null -ne $secureBoot
 
@@ -690,6 +811,11 @@ $readiness = [ordered]@{
   legacyTestCertificateStoreEntryCount = $legacyTestCertificateStoreEntryCount
   legacyTestCertificateUniquePublicCount = $legacyTestCertificateUniquePublicCount
   legacyTestCertificatePrivateKeyCount = $legacyTestCertificatePrivateKeyCount
+  tpm20ReadSucceeded = $tpm20ReadSucceeded
+  tpm20Present = $tpm20Present
+  platformCryptoProviderReadSucceeded = $platformCryptoProviderReadSucceeded
+  platformCryptoProviderPresent = $platformCryptoProviderPresent
+  platformCryptoProviderP256Supported = $platformCryptoProviderP256Supported
   secureBootReadSucceeded = $secureBootReadSucceeded
   secureBoot = $secureBoot
   hvciReadSucceeded = $hvciReadSucceeded

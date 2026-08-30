@@ -191,6 +191,13 @@ test("readiness uses exact bounded security and residue readbacks", () => {
   assert.match(source, /bitLockerVolumeIdentityReadSucceeded/);
   assert.match(source, /bitLockerVolumeIdentitySha256/);
   assert.doesNotMatch(source, /DeviceID\s*=\s*\$deviceId/);
+  assert.match(source, /root\\CIMV2\\Security\\MicrosoftTpm/);
+  assert.match(source, /Win32_Tpm/);
+  assert.match(source, /SpecVersion/);
+  assert.match(source, /Microsoft Platform Crypto Provider/);
+  assert.match(source, /NCryptOpenStorageProvider/);
+  assert.match(source, /NCryptIsAlgSupported/);
+  assert.match(source, /ECDSA_P256/);
 });
 
 test(
@@ -254,6 +261,11 @@ test(
       "legacyTestCertificateStoreEntryCount",
       "legacyTestCertificateUniquePublicCount",
       "legacyTestCertificatePrivateKeyCount",
+      "tpm20ReadSucceeded",
+      "tpm20Present",
+      "platformCryptoProviderReadSucceeded",
+      "platformCryptoProviderPresent",
+      "platformCryptoProviderP256Supported",
       "secureBootReadSucceeded",
       "secureBoot",
       "hvciReadSucceeded",
@@ -327,6 +339,13 @@ test(
     }
     if (!report.bitLockerRecoveryPasswordProtectorReadSucceeded) {
       assert.equal(report.bitLockerRecoveryPasswordProtectorCount, null);
+    }
+    if (!report.tpm20ReadSucceeded) {
+      assert.equal(report.tpm20Present, null);
+    }
+    if (!report.platformCryptoProviderReadSucceeded) {
+      assert.equal(report.platformCryptoProviderPresent, null);
+      assert.equal(report.platformCryptoProviderP256Supported, null);
     }
     if (report.bcdReadSucceeded) {
       for (const prefix of ["bcdTestSigning", "bcdNoIntegrityChecks"]) {

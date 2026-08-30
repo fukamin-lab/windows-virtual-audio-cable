@@ -325,6 +325,8 @@ first-failは同じ親task内で最小実装へ進み、意図的な赤test、�
 
 ### Checkpoint 4 — Owner判断材料のread-only準備
 
+2026-08-30 current delta: `OWNER_TRUST_PROVISIONING_V1.md`のsource candidateは、read-only TPM 2.0／Platform KSP P-256 capability、fixed key policy、production inspect／prepare／dry-run、injected provision／sign／key-loss reprovisionとcrash matrixまでを追加した。restore rollbackを防ぐproduction TPM NV anchor、mutation port、V4 authority admission bindingは未実装である。したがってCheckpoint 4の停止境界を維持し、file-only fallbackや実trust作成へ進まない。
+
 #### Outcome
 
 実trust provisioningを行う前に、Ownerが日常の言葉で比較できるexact選択肢とriskを提示して停止する。
