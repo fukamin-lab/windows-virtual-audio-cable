@@ -1017,9 +1017,6 @@ internal sealed class ReceiptOperatorFacade
                 !FixedHexEquals(
                     manifest.ApprovedPinSetSha256, binding.PinSetSha256) ||
                 !FixedHexEquals(
-                    manifest.PreflightEvidenceSha256,
-                    binding.PreapprovalEvidenceSha256) ||
-                !FixedHexEquals(
                     manifest.TrialMatrixSha256,
                     binding.ProofOperationsSha256) ||
                 !FixedHexEquals(

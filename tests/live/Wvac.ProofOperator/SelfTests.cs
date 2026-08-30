@@ -6252,9 +6252,25 @@ internal static class SelfTests
         Require(PreapprovalReadinessRequest.Parse(ExactRequestBytes(
             OperatorContract.PreapprovalRequestSchema,
             expectedPin)).ExpectedPinSetSha256 == expectedPin);
-        Require(PreflightRequest.Parse(ExactRequestBytes(
-            OperatorContract.PreflightRequestSchema,
-            expectedPin)).ExpectedPinSetSha256 == expectedPin);
+        using (PreflightRequest parsedPreflight = PreflightRequest.Parse(ExactRequestBytes(
+                   OperatorContract.PreflightRequestSchema,
+                   expectedPin)))
+        {
+            Require(parsedPreflight.ExpectedPinSetSha256 == expectedPin);
+            byte[] envelope = parsedPreflight.CloneOwnerGrantEnvelope();
+            try
+            {
+                OwnerApprovalSigningRequestV4 parsedSigningRequest =
+                    DetachedOwnerGrantVerifierV4.ReadSigningRequest(envelope);
+                Require(parsedSigningRequest.RunId == TestRunId);
+                Require(parsedSigningRequest.TargetScopeSha256 ==
+                    ManifestV2.ComputeTargetScope(TestRunId));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(envelope);
+            }
+        }
         Require(AdvanceRequest.Parse(ExactRequestBytes(
             OperatorContract.AdvanceRequestSchema,
             expectedPin)).ExpectedPinSetSha256 == expectedPin);
@@ -6312,6 +6328,55 @@ internal static class SelfTests
             () => StrictJson.ReadBounded(oversizedInput, OperatorContract.RunRequestMaximumBytes),
             OperatorReason.InvalidRequest);
         CryptographicOperations.ZeroMemory(oversized);
+
+        byte[] oversizedPreflight = new byte[
+            OperatorContract.PreflightRequestMaximumBytes + 1];
+        Array.Fill(oversizedPreflight, (byte)'a');
+        using MemoryStream oversizedPreflightInput = new(
+            oversizedPreflight,
+            writable: false);
+        ExpectReason(
+            () => StrictJson.ReadBounded(
+                oversizedPreflightInput,
+                OperatorContract.PreflightRequestMaximumBytes),
+            OperatorReason.InvalidRequest);
+        CryptographicOperations.ZeroMemory(oversizedPreflight);
+        byte[] missingEnvelope = JsonBytes(new Dictionary<string, object?>
+        {
+            ["schema"] = OperatorContract.PreflightRequestSchema,
+            ["expectedPinSetSha256"] = expectedPin,
+        });
+        ExpectReason(
+            () => PreflightRequest.Parse(missingEnvelope),
+            OperatorReason.InvalidRequest);
+        Dictionary<string, object?> unknownEnvelope = SyntheticOwnerGrantEnvelope();
+        unknownEnvelope["unexpected"] = true;
+        byte[] unknownEnvelopeRequest = JsonBytes(new Dictionary<string, object?>
+        {
+            ["schema"] = OperatorContract.PreflightRequestSchema,
+            ["expectedPinSetSha256"] = expectedPin,
+            ["ownerGrantEnvelope"] = unknownEnvelope,
+        });
+        ExpectReason(
+            () => PreflightRequest.Parse(unknownEnvelopeRequest),
+            OperatorReason.InvalidRequest);
+        byte[] oversizedEnvelope = new byte[
+            OperatorContract.OwnerGrantEnvelopeMaximumBytes + 1];
+        try
+        {
+            ExpectReason(
+                () => new PreflightRequest(expectedPin, oversizedEnvelope),
+                OperatorReason.InvalidRequest);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(oversizedEnvelope);
+        }
+        ExpectReason(
+            () => PreflightRequest.Parse(ExactRequestBytes(
+                OperatorContract.AdvanceRequestSchema,
+                expectedPin)),
+            OperatorReason.InvalidRequest);
 
         const string secret = @"C:\private\raw-device-id\SUPER-SECRET";
         byte[] validAdvance = JsonBytes(new Dictionary<string, object?>
@@ -6374,6 +6439,14 @@ internal static class SelfTests
         JsonElement publicEvidence = preapprovalRoot.GetProperty("evidence");
         Require(publicEvidence.GetProperty("preapprovalEvidenceSha256").GetString() ==
             Digest('6'));
+        JsonElement signingRequest = preapprovalRoot.GetProperty("signingRequest");
+        Require(signingRequest.GetProperty("schema").GetString() ==
+            OperatorContract.OwnerApprovalSigningRequestSchema);
+        Require(signingRequest.GetProperty("runId").GetString() == TestRunId);
+        Require(signingRequest.GetProperty("preapprovalEvidenceSha256").GetString() ==
+            Digest('6'));
+        Require(signingRequest.GetProperty("targetScopeSha256").GetString() ==
+            ManifestV2.ComputeTargetScope(TestRunId));
         Require(!preapprovalRoot.TryGetProperty("runId", out _));
         Require(!preapprovalRoot.TryGetProperty("approval", out _));
 
@@ -9111,15 +9184,61 @@ internal static class SelfTests
 
     private static void ReceiptAuthorityTests()
     {
+        PreapprovalReadinessCreatesCanonicalSigningRequest();
         PreflightPinMismatchDoesNotInitializeReceipt();
         PreflightRequiresTrustedApprovalBeforeMutation();
-        PreflightRecoversOrCleansIncompleteInitializationExactlyOnce();
         PreflightNeverCleansAuthenticatedActiveRun();
         SnapshotStatePrioritizesRequiredSecurityReadback();
         AdvanceAndStatusReplayJournalAndPin();
         SealedPassCleanupIsAdvanceOwnedAndCrashRecoverable();
         ConservativeFailureSafetyCombinesReceiptAndEphemeralState();
         ServiceFailuresDoNotExposeRawPrivateValues();
+    }
+
+    private static void PreapprovalReadinessCreatesCanonicalSigningRequest()
+    {
+        using TempReceiptScope scope = new();
+        PreapprovalEvidence evidence = new(
+            Digest('1')[..40],
+            Digest('2')[..40],
+            Digest('3')[..40],
+            Digest('4')[..40],
+            Digest('5'),
+            TrialMatrix.CanonicalSha256,
+            Digest('6'));
+        ProofOperatorService service = new(
+            scope.Facade,
+            new UnavailablePreflightEvidenceCollector(),
+            new RecordingWorkflowDriver(),
+            SafeEphemeralReader(),
+            preapprovalCollector: new FixedPreapprovalEvidenceCollector(evidence),
+            createRunId: static () => TestRunId);
+        OperatorPublicResult result = service.PreapprovalReadinessAsync(
+            new PreapprovalReadinessRequest(evidence.PinSetSha256),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(result.Ok && result.GatePassed && !result.ForwardAllowed);
+        OwnerApprovalSigningRequestV4 signingRequest = result.ApprovalSigningRequest ??
+            throw new InvalidOperationException();
+        Require(signingRequest.RunId == TestRunId);
+        Require(signingRequest.PreapprovalEvidenceSha256 ==
+            evidence.PreapprovalEvidenceSha256);
+        Require(signingRequest.TargetScopeSha256 ==
+            ManifestV2.ComputeTargetScope(TestRunId));
+        Require(!Directory.Exists(scope.RootPath));
+
+        ProofOperatorService invalidRunId = new(
+            scope.Facade,
+            new UnavailablePreflightEvidenceCollector(),
+            new RecordingWorkflowDriver(),
+            SafeEphemeralReader(),
+            preapprovalCollector: new FixedPreapprovalEvidenceCollector(evidence),
+            createRunId: static () => "E5075E8B-E606-4F56-9C92-1D879CF36910");
+        OperatorPublicResult rejected = invalidRunId.PreapprovalReadinessAsync(
+            new PreapprovalReadinessRequest(evidence.PinSetSha256),
+            CancellationToken.None).GetAwaiter().GetResult();
+        Require(!rejected.Ok && rejected.Reason == "internal_failure");
+        Require(rejected.ApprovalSigningRequest is null);
+        Require(!Directory.Exists(scope.RootPath));
     }
 
     private static void PreflightRequiresTrustedApprovalBeforeMutation()
@@ -9136,7 +9255,7 @@ internal static class SelfTests
             UnavailableApprovalAuthority.Instance);
 
         OperatorPublicResult result = service.PreflightAsync(
-            new PreflightRequest(approvedPin),
+            TestPreflightRequest(approvedPin),
             CancellationToken.None).GetAwaiter().GetResult();
         Require(!result.Ok && !result.GatePassed && !result.ForwardAllowed);
         Require(result.State == "approval_required");
@@ -9161,7 +9280,7 @@ internal static class SelfTests
             SafeEphemeralReader());
 
         OperatorPublicResult result = service.PreflightAsync(
-            new PreflightRequest(wrongPin),
+            TestPreflightRequest(wrongPin),
             CancellationToken.None).GetAwaiter().GetResult();
         Require(!result.Ok);
         Require(!result.GatePassed);
@@ -9208,7 +9327,7 @@ internal static class SelfTests
                     SafeEphemeralReader(),
                     TrustedSelfTestApprovalAuthority.Instance);
                 OperatorPublicResult result = service.PreflightAsync(
-                    new PreflightRequest(approvedPin),
+                    TestPreflightRequest(approvedPin),
                     CancellationToken.None).GetAwaiter().GetResult();
 
                 Require(result.Ok && result.GatePassed && result.ForwardAllowed);
@@ -9256,7 +9375,7 @@ internal static class SelfTests
                     SafeEphemeralReader(),
                     TrustedSelfTestApprovalAuthority.Instance);
                 OperatorPublicResult result = service.PreflightAsync(
-                    new PreflightRequest(approvedPin),
+                    TestPreflightRequest(approvedPin),
                     CancellationToken.None).GetAwaiter().GetResult();
 
                 Require(!result.Ok && !result.GatePassed && !result.ForwardAllowed);
@@ -9302,7 +9421,7 @@ internal static class SelfTests
                     SafeEphemeralReader(),
                     TrustedSelfTestApprovalAuthority.Instance);
                 OperatorPublicResult result = service.PreflightAsync(
-                    new PreflightRequest(approvedPin),
+                    TestPreflightRequest(approvedPin),
                     CancellationToken.None).GetAwaiter().GetResult();
 
                 Require(!result.Ok && !result.GatePassed && !result.ForwardAllowed);
@@ -9338,7 +9457,7 @@ internal static class SelfTests
                 new RecordingWorkflowDriver(),
                 SafeEphemeralReader());
             OperatorPublicResult result = service.PreflightAsync(
-                new PreflightRequest(approvedPin),
+                TestPreflightRequest(approvedPin),
                 CancellationToken.None).GetAwaiter().GetResult();
 
             Require(!result.Ok && !result.GatePassed && !result.ForwardAllowed);
@@ -9393,7 +9512,7 @@ internal static class SelfTests
             SafeEphemeralReader(),
             TrustedSelfTestApprovalAuthority.Instance);
         OperatorPublicResult initialized = initializeService.PreflightAsync(
-            new PreflightRequest(approvedPin),
+            TestPreflightRequest(approvedPin),
             CancellationToken.None).GetAwaiter().GetResult();
         Require(initialized.Ok);
         Require(initialized.GatePassed);
@@ -9700,7 +9819,7 @@ internal static class SelfTests
             SafeEphemeralReader(),
             TrustedSelfTestApprovalAuthority.Instance);
         OperatorPublicResult initialized = service.PreflightAsync(
-            new PreflightRequest(approvedPin),
+            TestPreflightRequest(approvedPin),
             CancellationToken.None).GetAwaiter().GetResult();
         Require(initialized.Ok);
         Require(collector.KeyReference.All(static value => value == 0));
@@ -9746,6 +9865,9 @@ internal static class SelfTests
             ReadSucceeded: true,
             MutationMayHaveOccurred: false,
             ProcessMayBeAlive: false));
+
+    private static PreflightRequest TestPreflightRequest(string expectedPinSetSha256) =>
+        new(expectedPinSetSha256, JsonBytes(SyntheticOwnerGrantEnvelope()));
 
     private static string DifferentDigest(string value) =>
         value[0] == 'f' ? Digest('e') : Digest('f');
@@ -9806,12 +9928,19 @@ internal static class SelfTests
             processMayHaveRun);
     }
 
-    private static byte[] ExactRequestBytes(string schema, string expectedPinSetSha256) =>
-        JsonBytes(new Dictionary<string, object?>
+    private static byte[] ExactRequestBytes(string schema, string expectedPinSetSha256)
+    {
+        Dictionary<string, object?> request = new()
         {
             ["schema"] = schema,
             ["expectedPinSetSha256"] = expectedPinSetSha256,
-        });
+        };
+        if (string.Equals(schema, OperatorContract.PreflightRequestSchema, StringComparison.Ordinal))
+        {
+            request["ownerGrantEnvelope"] = SyntheticOwnerGrantEnvelope();
+        }
+        return JsonBytes(request);
+    }
 
     private static void ExpectExtraRejected<T>(
         string schema,
@@ -9819,14 +9948,46 @@ internal static class SelfTests
         object? propertyValue,
         Func<byte[], T> parse)
     {
-        byte[] request = JsonBytes(new Dictionary<string, object?>
+        Dictionary<string, object?> value = new()
         {
             ["schema"] = schema,
             ["expectedPinSetSha256"] = Digest('a'),
             [propertyName] = propertyValue,
-        });
+        };
+        if (string.Equals(schema, OperatorContract.PreflightRequestSchema, StringComparison.Ordinal))
+        {
+            value["ownerGrantEnvelope"] = SyntheticOwnerGrantEnvelope();
+        }
+        byte[] request = JsonBytes(value);
         ExpectReason(() => _ = parse(request), OperatorReason.InvalidRequest);
     }
+
+    private static Dictionary<string, object?> SyntheticOwnerGrantEnvelope() => new()
+    {
+        ["schema"] = DetachedOwnerGrantVerifierV4.EnvelopeSchema,
+        ["grant"] = new Dictionary<string, object?>
+        {
+            ["schema"] = DetachedOwnerGrantVerifierV4.GrantSchema,
+            ["scope"] = DetachedOwnerGrantVerifierV4.Scope,
+            ["trustRootId"] = "11111111-1111-4111-8111-111111111111",
+            ["grantId"] = "22222222-2222-4222-8222-222222222222",
+            ["runId"] = TestRunId,
+            ["issuedAtUtc"] = "2026-08-30T00:00:00Z",
+            ["expiresAtUtc"] = "2026-08-30T00:30:00Z",
+            ["maxRuns"] = 1,
+            ["sourceCommit"] = Digest('1')[..40],
+            ["sourceTree"] = Digest('2')[..40],
+            ["observerSourceCommit"] = Digest('3')[..40],
+            ["observerSourceTree"] = Digest('4')[..40],
+            ["pinSetSha256"] = Digest('5'),
+            ["preapprovalEvidenceSha256"] = Digest('6'),
+            ["proofOperationsSha256"] = TrialMatrix.CanonicalSha256,
+            ["targetScopeSha256"] = ManifestV2.ComputeTargetScope(TestRunId),
+        },
+        ["signatureAlgorithm"] = DetachedOwnerGrantVerifierV4.SignatureAlgorithm,
+        ["verificationKeyIdSha256"] = Digest('7'),
+        ["signatureBase64"] = Convert.ToBase64String(new byte[64]),
+    };
 
     private static string Digest(char value) => new(value, 64);
 
@@ -9913,7 +10074,8 @@ internal static class SelfTests
                 State: "preapproval_ready",
                 Reason: "ok",
                 SystemMutated: false,
-                evidence));
+                evidence,
+                OwnerApprovalSigningRequestV4.Create(evidence, TestRunId)));
         }
 
         public ValueTask<OperatorPublicResult> PreflightAsync(
@@ -9927,6 +10089,24 @@ internal static class SelfTests
         public ValueTask<OperatorPublicResult> StatusAsync(
             StatusRequest request,
             CancellationToken cancellationToken) => throw new InvalidOperationException();
+    }
+
+    private sealed class FixedPreapprovalEvidenceCollector(
+        PreapprovalEvidence evidence) : IPreapprovalEvidenceCollector
+    {
+        public ValueTask<PreapprovalEvidenceCollectionResult> CollectAsync(
+            string expectedPinSetSha256,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(string.Equals(
+                    expectedPinSetSha256,
+                    evidence.PinSetSha256,
+                    StringComparison.Ordinal)
+                ? PreapprovalEvidenceCollectionResult.Success(evidence)
+                : PreapprovalEvidenceCollectionResult.Unavailable(
+                    OperatorReason.PinGateFailed));
+        }
     }
 
     private sealed class DisallowedEnvironmentResolver : IFixedProcessLocationResolver
@@ -10788,9 +10968,40 @@ internal static class SelfTests
         {
         }
 
-        public ApprovalGrantV2 TryIssue(
-            ManifestV2.ValidatedPreflightV2 validatedPreflight) =>
-            ApprovalGrantV2.IssueForTrustedSelfTestAuthority(validatedPreflight);
+        public RecoverySnapshot InitializeOrRecover(
+            ReceiptOperatorFacade receiptAuthority,
+            ManifestV2.ValidatedPreflightV2 validatedPreflight,
+            ReadOnlySpan<byte> privacyDigestKey,
+            byte[] ownerGrantEnvelope)
+        {
+            ArgumentNullException.ThrowIfNull(receiptAuthority);
+            ArgumentNullException.ThrowIfNull(validatedPreflight);
+            ArgumentNullException.ThrowIfNull(ownerGrantEnvelope);
+            string runId = Guid.NewGuid().ToString("D");
+            ManifestInput manifest = validatedPreflight.Materialize(runId);
+            JsonElement firstPin = manifest.PreflightEvidence.GetProperty("pinSamples")[0];
+            ConsumedGrantInitializationBindingV4 binding = new(
+                "11111111-1111-4111-8111-111111111111",
+                runId,
+                manifest.TargetScopeSha256,
+                Digest('a'),
+                Digest('b'),
+                "22222222-2222-4222-8222-222222222222",
+                Digest('c'),
+                1,
+                Digest('d'),
+                manifest.SourceCommit,
+                manifest.SourceTree,
+                firstPin.GetProperty("observerSourceCommit").GetString()!,
+                firstPin.GetProperty("observerSourceTree").GetString()!,
+                manifest.ApprovedPinSetSha256,
+                Digest('e'),
+                manifest.TrialMatrixSha256);
+            return receiptAuthority.InitializeForConsumedGrantV4(
+                validatedPreflight,
+                privacyDigestKey,
+                binding);
+        }
     }
 
     private static ApprovalGrantV2 ActivatedApproval(

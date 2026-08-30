@@ -22,7 +22,7 @@ test("kernel transport owns two distinct CableRing members", async () => {
   assert.match(header, /core::CableRingCore m_core/);
 });
 
-test("production approval authority is unconditionally unavailable", async () => {
+test("production preflight is wired only to strict V4 owner authority", async () => {
   const program = await readFile(
     new URL("./live/Wvac.ProofOperator/Program.cs", import.meta.url),
     "utf8",
@@ -30,9 +30,48 @@ test("production approval authority is unconditionally unavailable", async () =>
   const factory = program.match(
     /internal static IApprovalAuthority CreateProductionApprovalAuthority\(\)\s*=>\s*([^;]+);/u,
   );
-  assert.ok(factory, "production approval factory must remain explicit");
-  assert.equal(factory[1].trim(), "UnavailableApprovalAuthority.Instance");
-  assert.doesNotMatch(factory[0], /trust|file|load|OwnerApprovalV4/iu);
+  assert.ok(factory, "production approval factory must be explicit");
+  assert.equal(
+    factory[1].trim(),
+    "ProductionOwnerApprovalAuthorityV4.CreateProduction()",
+  );
+
+  const contracts = await readFile(
+    new URL("./live/Wvac.ProofOperator/Contracts.cs", import.meta.url),
+    "utf8",
+  );
+  assert.match(contracts, /WVAC_PROOF_OPERATOR_PREFLIGHT_REQUEST_V4/u);
+  assert.match(contracts, /WVAC_OWNER_APPROVAL_SIGNING_REQUEST_V4/u);
+  assert.match(contracts, /ownerGrantEnvelope/u);
+
+  const coordinator = await readFile(
+    new URL("./live/Wvac.ProofOperator/StateCoordinator.cs", import.meta.url),
+    "utf8",
+  );
+  const preflightStart = coordinator.indexOf(
+    "public async ValueTask<OperatorPublicResult> PreflightAsync(",
+  );
+  const preflightEnd = coordinator.indexOf(
+    "public async ValueTask<OperatorPublicResult> AdvanceAsync(",
+    preflightStart,
+  );
+  assert.ok(preflightStart >= 0 && preflightEnd > preflightStart);
+  const preflight = coordinator.slice(preflightStart, preflightEnd);
+  assert.match(preflight, /InitializeOrRecover/u);
+  assert.doesNotMatch(preflight, /ApprovalGrantV2|InitializeV2|RecoverInitializationV2/u);
+
+  const ownerApproval = await readFile(
+    new URL("./live/Wvac.ProofOperator/OwnerApprovalV4.cs", import.meta.url),
+    "utf8",
+  );
+  assert.match(ownerApproval, /class ProductionOwnerApprovalAuthorityV4/u);
+  assert.match(ownerApproval, /PrepareForAuthorizedRecovery\(verified\)/u);
+  assert.match(ownerApproval, /consumptionStore\.Resume\(verified, consumed\)/u);
+  assert.match(ownerApproval, /recoveryLease\.Redeem\(recovery\)/u);
+  assert.doesNotMatch(
+    ownerApproval,
+    /manifest\.PreflightEvidenceSha256,\s*expected\.PreapprovalEvidenceSha256/u,
+  );
 });
 
 async function listFiles(directoryUrl) {

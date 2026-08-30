@@ -381,6 +381,10 @@ internal sealed class ReceiptStore
         string[] tombstones = FindInitializationSiblingEntriesV4(
             IncompleteInitializationTombstoneSuffixV4 + "-");
         bool rootPresent = Directory.Exists(_root);
+        if (!rootPresent && tombstones.Length == 0 && !File.Exists(_root))
+        {
+            throw new ReceiptException(Reason.RunNotFound);
+        }
         if (File.Exists(_root) || tombstones.Length > 1 ||
             (rootPresent && tombstones.Length != 0) ||
             (!rootPresent && tombstones.Length != 1) ||

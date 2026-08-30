@@ -24,18 +24,20 @@ test("x64 runbook is non-authorizing and binds the changed source to a new appro
   assert.match(runbook, /ambiguous or partial response authorizes no production preflight or mutation/iu);
 });
 
-test("runbook has a fixed approval-before-mutation read-only evidence command", () => {
+test("runbook has a fixed approval-before-mutation signing-request command", () => {
   assert.match(runbook, /preapproval-readiness --request-stdin/u);
   assert.match(runbook, /exactly two elevated readiness child samples/iu);
   assert.match(runbook, /same fresh 32-byte in-memory key.*exactly two `snapshot-digest` child samples/isu);
   assert.match(runbook, /exactly two selector-free `probe` child samples/iu);
   assert.match(runbook, /production receipt root.*absent before and after/isu);
   assert.match(runbook, /does not run `ordinary-audio-smoke`/iu);
-  assert.match(runbook, /does not create or accept an approval grant, RunId or production receipt/iu);
+  assert.match(runbook, /does not accept an approval grant or create a production receipt/iu);
+  assert.match(runbook, /creates a fresh lowercase UUIDv4.*canonical Owner-signing request/isu);
+  assert.match(runbook, /caller cannot supply the RunId or target scope/iu);
   assert.match(runbook, /does not start UAC|does not launch UAC/iu);
 });
 
-test("runbook fixes dormant V4 trust, durable recovery, and journal-only boundaries", () => {
+test("runbook fixes V4 trust, durable recovery, and production journal-only wiring", () => {
   assert.match(runbook, /V4 detached Owner-signed grant verifier/iu);
   assert.match(runbook, /source commit.*source tree.*observer source commit.*observer source tree/isu);
   assert.match(runbook, /pin-set digest.*preapproval evidence digest.*fixed proof-operation digest/isu);
@@ -57,8 +59,8 @@ test("runbook fixes dormant V4 trust, durable recovery, and journal-only boundar
   assert.match(runbook, /protected journal initialization call.*no external OS mutation/isu);
   assert.match(runbook, /source-only adapter.*exact consumed-grant binding.*in-memory privacy key/isu);
   assert.match(runbook, /does not convert V4 into `ApprovalGrantV2`/iu);
-  assert.match(runbook, /trust-file presence does not select or replace that authority/iu);
-  assert.match(runbook, /remain unreachable from production preflight/iu);
+  assert.match(runbook, /trust-file presence is not a selector or auto-enable mechanism/iu);
+  assert.match(runbook, /Production preflight accepts only the bounded strict V4 envelope/iu);
   assert.match(runbook, /complete claim includes its canonical self-digest/iu);
   assert.match(runbook, /V4-specific protected initialization intent.*post-claim incomplete-initialization/isu);
   assert.match(runbook, /self-hashed consumed claim retains.*source\/observer commit\/tree.*proof binding/isu);
@@ -72,7 +74,9 @@ test("runbook fixes dormant V4 trust, durable recovery, and journal-only boundar
   assert.match(runbook, /V2 recovery\/cleanup entrypoint rejects the V4 layout/iu);
   assert.match(runbook, /Tampered intent.*rehashed different-binding claim.*fails closed without cleanup/isu);
   assert.match(runbook, /Separate-process recovery and cleanup.*staging.*record-temp.*pure-tested/isu);
-  assert.match(runbook, /production approval authority remains unavailable/iu);
+  assert.match(runbook, /`Program` now always constructs the fixed `ProductionOwnerApprovalAuthorityV4`/u);
+  assert.match(runbook, /no V2 grant conversion, V2 initialize\/cleanup fallback, workflow advance or OS mutation/iu);
+  assert.match(runbook, /preapproval evidence digest and the fresh full-manifest digest.*not required to be equal/isu);
   assert.match(runbook, /injected ECDSA signer.*no production signing command.*no private-key creation/isu);
 });
 
@@ -386,7 +390,7 @@ test("security restoration is attempt-first, fixed-argv, physical, and fresh-rea
   assert.match(runbook, /exactly two new private `testsigning-on` samples/iu);
   assert.match(runbook, /preserve active mutations, required security readbacks and pending rollback attempts/iu);
   assert.match(runbook, /advancing only from `TestSigningOnReadback` to `InstallWindowStart`/u);
-  assert.match(runbook, /later source slices connect `RunInstallWindow` and `RunOneTrial`/u);
+  assert.match(runbook, /preflight does not advance into the later `RunInstallWindow` or `RunOneTrial` source slices/iu);
 });
 
 test("production trial source gate is one canonical authenticated invocation", () => {
@@ -395,7 +399,8 @@ test("production trial source gate is one canonical authenticated invocation", (
   assert.match(runbook, /one pin-bound session, Job and binding.*observer READY.*fixed selector-bound verify.*observer final/isu);
   assert.match(runbook, /terminal boundary in one authenticated invocation/iu);
   assert.match(runbook, /interrupted TrialStep 1 or 2 is never corrected or retried/iu);
-  assert.match(runbook, /production approval issuer remains unavailable/iu);
+  assert.match(runbook, /production signing command and public-trust provisioning remain unavailable/iu);
+  assert.match(runbook, /fixed V4 verifier\/wiring exists.*not been exercised with real trust or a real grant/isu);
 });
 
 test("every proof executable is resolved from a fixed path and never launched by bare name", () => {

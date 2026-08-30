@@ -52,11 +52,12 @@ internal static class CommandLineHost
             {
                 byte[] bytes = StrictJson.ReadBounded(
                     input,
-                    OperatorContract.RunRequestMaximumBytes);
+                    OperatorContract.PreflightRequestMaximumBytes);
                 try
                 {
+                    using PreflightRequest request = PreflightRequest.Parse(bytes);
                     result = await proofOperator.PreflightAsync(
-                        PreflightRequest.Parse(bytes),
+                        request,
                         cancellationToken).ConfigureAwait(false);
                 }
                 finally

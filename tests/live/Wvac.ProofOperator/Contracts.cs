@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -57,12 +58,16 @@ internal static partial class ContractPatterns
 internal static class OperatorContract
 {
     internal const string PublicCode = "WVAC_PROOF_OPERATOR_V2";
-    internal const string PreflightRequestSchema = "WVAC_PROOF_OPERATOR_PREFLIGHT_REQUEST_V2";
+    internal const string PreflightRequestSchema = "WVAC_PROOF_OPERATOR_PREFLIGHT_REQUEST_V4";
     internal const string PreapprovalRequestSchema =
         "WVAC_PROOF_OPERATOR_PREAPPROVAL_READINESS_REQUEST_V1";
+    internal const string OwnerApprovalSigningRequestSchema =
+        "WVAC_OWNER_APPROVAL_SIGNING_REQUEST_V4";
     internal const string AdvanceRequestSchema = "WVAC_PROOF_OPERATOR_ADVANCE_REQUEST_V2";
     internal const string StatusRequestSchema = "WVAC_PROOF_OPERATOR_STATUS_REQUEST_V2";
     internal const int RunRequestMaximumBytes = 1024;
+    internal const int OwnerGrantEnvelopeMaximumBytes = 4 * 1024;
+    internal const int PreflightRequestMaximumBytes = 6 * 1024;
 
     internal static readonly string[] PublicResultProperties =
     [
@@ -88,7 +93,8 @@ internal sealed record OperatorPublicResult(
     string State,
     string Reason,
     bool SystemMutated,
-    PreapprovalEvidence? PreapprovalEvidence = null)
+    PreapprovalEvidence? PreapprovalEvidence = null,
+    OwnerApprovalSigningRequestV4? ApprovalSigningRequest = null)
 {
     internal JsonElement ToJson()
     {
@@ -116,8 +122,12 @@ internal sealed record OperatorPublicResult(
                 ["pinSetSha256"] = PreapprovalEvidence.PinSetSha256,
                 ["proofOperationsSha256"] = PreapprovalEvidence.ProofOperationsSha256,
                 ["preapprovalEvidenceSha256"] =
-                    PreapprovalEvidence.PreapprovalEvidenceSha256,
+                PreapprovalEvidence.PreapprovalEvidenceSha256,
             };
+        }
+        if (ApprovalSigningRequest is not null)
+        {
+            value["signingRequest"] = ApprovalSigningRequest.ToJson();
         }
         return StrictJson.ToElement(value);
     }
@@ -129,10 +139,67 @@ internal sealed record PreapprovalReadinessRequest(string ExpectedPinSetSha256)
         PublicRequestParser.Parse(bytes, OperatorContract.PreapprovalRequestSchema));
 }
 
-internal sealed record PreflightRequest(string ExpectedPinSetSha256)
+internal sealed class PreflightRequest : IDisposable
 {
-    internal static PreflightRequest Parse(byte[] bytes) => new(
-        PublicRequestParser.Parse(bytes, OperatorContract.PreflightRequestSchema));
+    private byte[]? _ownerGrantEnvelope;
+
+    internal PreflightRequest(string expectedPinSetSha256, byte[] ownerGrantEnvelope)
+    {
+        if (!ContractPatterns.IsSha256(expectedPinSetSha256) ||
+            ownerGrantEnvelope is null ||
+            ownerGrantEnvelope.Length is <= 0 or > OperatorContract.OwnerGrantEnvelopeMaximumBytes)
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+        _ = DetachedOwnerGrantVerifierV4.ReadSigningRequest(ownerGrantEnvelope);
+        ExpectedPinSetSha256 = expectedPinSetSha256;
+        _ownerGrantEnvelope = ownerGrantEnvelope.ToArray();
+    }
+
+    internal string ExpectedPinSetSha256 { get; }
+
+    internal byte[] CloneOwnerGrantEnvelope()
+    {
+        byte[] envelope = _ownerGrantEnvelope ??
+            throw new ObjectDisposedException(nameof(PreflightRequest));
+        return envelope.ToArray();
+    }
+
+    internal static PreflightRequest Parse(byte[] bytes)
+    {
+        using JsonDocument document = StrictJson.Parse(bytes);
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            document.RootElement,
+            "schema",
+            "expectedPinSetSha256",
+            "ownerGrantEnvelope");
+        StrictJson.RequireLiteral(
+            value["schema"],
+            OperatorContract.PreflightRequestSchema);
+        string expectedPin = StrictJson.RequireSha256(value["expectedPinSetSha256"]);
+        if (value["ownerGrantEnvelope"].ValueKind != JsonValueKind.Object)
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+        byte[] envelope = StrictJson.Canonicalize(value["ownerGrantEnvelope"]);
+        try
+        {
+            return new PreflightRequest(expectedPin, envelope);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(envelope);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_ownerGrantEnvelope is not null)
+        {
+            CryptographicOperations.ZeroMemory(_ownerGrantEnvelope);
+            _ownerGrantEnvelope = null;
+        }
+    }
 }
 
 internal sealed record AdvanceRequest(string ExpectedPinSetSha256)

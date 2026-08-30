@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Wvac.ProtectedReceipts;
 
@@ -26,7 +27,11 @@ internal interface IProofOperator
 
 internal interface IApprovalAuthority
 {
-    ApprovalGrantV2? TryIssue(ManifestV2.ValidatedPreflightV2 validatedPreflight);
+    RecoverySnapshot InitializeOrRecover(
+        ReceiptOperatorFacade receiptAuthority,
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ReadOnlySpan<byte> privacyDigestKey,
+        byte[] ownerGrantEnvelope);
 }
 
 internal sealed class UnavailableApprovalAuthority : IApprovalAuthority
@@ -37,11 +42,16 @@ internal sealed class UnavailableApprovalAuthority : IApprovalAuthority
     {
     }
 
-    public ApprovalGrantV2? TryIssue(
-        ManifestV2.ValidatedPreflightV2 validatedPreflight)
+    public RecoverySnapshot InitializeOrRecover(
+        ReceiptOperatorFacade receiptAuthority,
+        ManifestV2.ValidatedPreflightV2 validatedPreflight,
+        ReadOnlySpan<byte> privacyDigestKey,
+        byte[] ownerGrantEnvelope)
     {
+        ArgumentNullException.ThrowIfNull(receiptAuthority);
         ArgumentNullException.ThrowIfNull(validatedPreflight);
-        return null;
+        ArgumentNullException.ThrowIfNull(ownerGrantEnvelope);
+        throw new OperatorException(OperatorReason.ApprovalRequired);
     }
 }
 
@@ -53,6 +63,7 @@ internal sealed class ProofOperatorService : IProofOperator
     private readonly IEphemeralProcessSafetyReader _processSafety;
     private readonly IApprovalAuthority _approvalAuthority;
     private readonly IPreapprovalEvidenceCollector _preapprovalCollector;
+    private readonly Func<string> _createRunId;
 
     internal ProofOperatorService(
         ReceiptOperatorFacade receiptAuthority,
@@ -60,7 +71,8 @@ internal sealed class ProofOperatorService : IProofOperator
         IProofWorkflowDriver workflowDriver,
         IEphemeralProcessSafetyReader processSafety,
         IApprovalAuthority? approvalAuthority = null,
-        IPreapprovalEvidenceCollector? preapprovalCollector = null)
+        IPreapprovalEvidenceCollector? preapprovalCollector = null,
+        Func<string>? createRunId = null)
     {
         _receiptAuthority = receiptAuthority ?? throw new ArgumentNullException(nameof(receiptAuthority));
         _preflightCollector = preflightCollector ??
@@ -70,6 +82,7 @@ internal sealed class ProofOperatorService : IProofOperator
         _approvalAuthority = approvalAuthority ?? UnavailableApprovalAuthority.Instance;
         _preapprovalCollector = preapprovalCollector ??
             UnavailablePreapprovalEvidenceCollector.Instance;
+        _createRunId = createRunId ?? (static () => Guid.NewGuid().ToString("D"));
     }
 
     public async ValueTask<OperatorPublicResult> PreapprovalReadinessAsync(
@@ -89,6 +102,22 @@ internal sealed class ProofOperatorService : IProofOperator
                 collection.Reason);
         }
 
+        OwnerApprovalSigningRequestV4 signingRequest;
+        try
+        {
+            signingRequest = OwnerApprovalSigningRequestV4.Create(
+                collection.Evidence,
+                _createRunId());
+        }
+        catch
+        {
+            return Failure(
+                "preapproval-readiness",
+                gatePassed: false,
+                state: "evidence_unavailable",
+                OperatorReason.InternalFailure);
+        }
+
         return new OperatorPublicResult(
             OperatorContract.PublicCode,
             "preapproval-readiness",
@@ -99,7 +128,8 @@ internal sealed class ProofOperatorService : IProofOperator
             State: "preapproval_ready",
             Reason: ReasonName(OperatorReason.Ok),
             SystemMutated: false,
-            collection.Evidence);
+            collection.Evidence,
+            signingRequest);
     }
 
     public FailureSafetyState ReadFailureSafetyState()
@@ -209,111 +239,30 @@ internal sealed class ProofOperatorService : IProofOperator
                     OperatorReason.PinGateFailed);
             }
 
-            ApprovalGrantV2? approval;
+            RecoverySnapshot initialized;
+            byte[] ownerGrantEnvelope = request.CloneOwnerGrantEnvelope();
             try
             {
-                approval = _approvalAuthority.TryIssue(validated);
+                initialized = _approvalAuthority.InitializeOrRecover(
+                    _receiptAuthority,
+                    validated,
+                    collection.PrivacyDigestKey,
+                    ownerGrantEnvelope);
             }
-            catch
-            {
-                approval = null;
-            }
-            if (approval is null || !approval.TryActivate(validated))
+            catch (OperatorException exception)
             {
                 return Failure(
                     "preflight",
                     gatePassed: false,
-                    state: "approval_required",
-                    OperatorReason.ApprovalRequired);
-            }
-
-            RecoverySnapshot initialized;
-            try
-            {
-                try
-                {
-                    initialized = _receiptAuthority.RecoverInitializationV2(validated, approval);
-                }
-                catch (Exception recoveryException) when (
-                    recoveryException is DirectoryNotFoundException ||
-                    recoveryException is ReceiptException
+                    state: exception.Reason switch
                     {
-                        Reason: Wvac.ProtectedReceipts.Reason.RunNotFound,
-                    })
-                {
-                    try
-                    {
-                        _receiptAuthority.CleanupIncompleteInitialization();
-                        return Failure(
-                            "preflight",
-                            gatePassed: false,
-                            state: "state_unavailable",
-                            OperatorReason.StateUnavailable);
-                    }
-                    catch (ReceiptException cleanupException) when (
-                        cleanupException.Reason ==
-                            Wvac.ProtectedReceipts.Reason.RunNotFound)
-                    {
-                        initialized = _receiptAuthority.InitializeV2(
-                            validated,
-                            collection.PrivacyDigestKey,
-                            approval);
-                    }
-                    catch (ReceiptException cleanupException)
-                    {
-                        return Failure(
-                            "preflight",
-                            gatePassed: false,
-                            state: "state_unavailable",
-                            MapReceiptFailure(
-                                cleanupException,
-                                OperatorReason.StateUnavailable));
-                    }
-                }
-                catch (ReceiptException)
-                {
-                    try
-                    {
-                        _receiptAuthority.CleanupIncompleteInitialization();
-                    }
-                    catch (ReceiptException cleanupException)
-                    {
-                        return Failure(
-                            "preflight",
-                            gatePassed: false,
-                            state: "state_unavailable",
-                            MapReceiptFailure(
-                                cleanupException,
-                                OperatorReason.StateUnavailable));
-                    }
-
-                    return Failure(
-                        "preflight",
-                        gatePassed: false,
-                        state: "state_unavailable",
-                        OperatorReason.StateUnavailable);
-                }
-                catch
-                {
-                    try
-                    {
-                        _receiptAuthority.CleanupIncompleteInitialization();
-                    }
-                    catch
-                    {
-                        return Failure(
-                            "preflight",
-                            gatePassed: false,
-                            state: "state_unavailable",
-                            OperatorReason.InternalFailure);
-                    }
-
-                    return Failure(
-                        "preflight",
-                        gatePassed: false,
-                        state: "state_unavailable",
-                        OperatorReason.InternalFailure);
-                }
+                        OperatorReason.ApprovalRequired or
+                            OperatorReason.BindingMismatch or
+                            OperatorReason.InvalidRequest => "approval_required",
+                        OperatorReason.EvidenceGateFailed => "evidence_rejected",
+                        _ => "state_unavailable",
+                    },
+                    exception.Reason);
             }
             catch (ReceiptException exception)
             {
@@ -322,6 +271,18 @@ internal sealed class ProofOperatorService : IProofOperator
                     gatePassed: false,
                     state: "state_unavailable",
                     MapReceiptFailure(exception, OperatorReason.StateUnavailable));
+            }
+            catch
+            {
+                return Failure(
+                    "preflight",
+                    gatePassed: false,
+                    state: "state_unavailable",
+                    OperatorReason.InternalFailure);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(ownerGrantEnvelope);
             }
 
             if (!PinMatches(initialized.ApprovedPinSetSha256, request.ExpectedPinSetSha256))
