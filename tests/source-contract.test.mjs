@@ -31,9 +31,9 @@ test("production preflight is wired only to strict V4 owner authority", async ()
     /internal static IApprovalAuthority CreateProductionApprovalAuthority\(\)\s*=>\s*([^;]+);/u,
   );
   assert.ok(factory, "production approval factory must be explicit");
-  assert.equal(
-    factory[1].trim(),
-    "ProductionOwnerApprovalAuthorityV4.CreateProduction()",
+  assert.match(
+    factory[1],
+    /ProductionOwnerApprovalAuthorityV4\.CreateProduction\(\s*UnavailableOwnerTrustAdmissionSourceV1\.Instance\s*\)/u,
   );
 
   const contracts = await readFile(
@@ -65,12 +65,19 @@ test("production preflight is wired only to strict V4 owner authority", async ()
     "utf8",
   );
   assert.match(ownerApproval, /class ProductionOwnerApprovalAuthorityV4/u);
+  assert.match(ownerApproval, /IOwnerTrustAdmissionSourceV1/u);
+  assert.match(ownerApproval, /AcquireSharedAdmissionLeaseAndRead/u);
+  assert.match(ownerApproval, /OwnerTrustAdmissionV1\.RequireAdmitted/u);
   assert.match(ownerApproval, /PrepareForAuthorizedRecovery\(verified\)/u);
   assert.match(ownerApproval, /consumptionStore\.Resume\(verified, consumed\)/u);
   assert.match(ownerApproval, /recoveryLease\.Redeem\(recovery\)/u);
   assert.doesNotMatch(
     ownerApproval,
     /manifest\.PreflightEvidenceSha256,\s*expected\.PreapprovalEvidenceSha256/u,
+  );
+  assert.doesNotMatch(
+    ownerApproval,
+    /ApprovalGrantV2|InitializeV2|RecoverInitializationV2|fileOnlyFallback|admissionAllowed/u,
   );
 });
 

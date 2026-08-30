@@ -68,7 +68,8 @@ internal static class Program
     }
 
     internal static IApprovalAuthority CreateProductionApprovalAuthority() =>
-        ProductionOwnerApprovalAuthorityV4.CreateProduction();
+        ProductionOwnerApprovalAuthorityV4.CreateProduction(
+            UnavailableOwnerTrustAdmissionSourceV1.Instance);
 
     private static (
         IProofWorkflowDriver WorkflowDriver,

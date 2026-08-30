@@ -21,6 +21,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
         InitialProvisioning();
         DestroyAndReprovisionAfterKeyLoss();
         ActiveLeaseConsumedClaimAndProductionRunBlockers();
+        SharedAdmissionLeaseBlocksExclusiveMutation();
         ProductionPrepareInspectAndDryRunAreReadOnly();
         CrashRecoveryAtEveryMutationBoundary();
         RestoredOldTrustAndLedgerCannotReactivate();
@@ -191,6 +192,30 @@ internal static class OwnerTrustAdministrationV1SelfTests
         }
     }
 
+    private static void SharedAdmissionLeaseBlocksExclusiveMutation()
+    {
+        using FakeOwnerTrustMutationPort port =
+            FakeOwnerTrustMutationPort.CreateExisting(keyPresent: true);
+        OwnerTrustExecutionRequestV1 request = CreateRequest(
+            OwnerTrustOperationV1.DestroyAndReprovision,
+            port,
+            ReprovisionTransitionId,
+            ReprovisionTrustRootId);
+        long epochBefore = port.Inspect().RetirementEpoch;
+        using (IOwnerTrustAdmissionLeaseV1 admissionLease =
+            port.AcquireSharedAdmissionLeaseAndRead())
+        {
+            Require(OwnerTrustAdmissionV1.IsAdmitted(admissionLease.Snapshot));
+            ExpectApprovalRequired(() =>
+                OwnerTrustProvisioningCoordinatorV1.Execute(request, port));
+            Require(port.MutationCount == 0);
+            Require(port.Inspect().RetirementEpoch == epochBefore);
+            Require(port.Inspect().PendingRequestSha256 is null);
+            Require(port.Inspect().Stage == OwnerTrustTransitionStageV1.Complete);
+        }
+        Require(port.Inspect().RetirementEpoch == epochBefore);
+    }
+
     private static void ProductionPrepareInspectAndDryRunAreReadOnly()
     {
         OwnerTrustEnvironmentSnapshotV1 snapshot =
@@ -288,6 +313,12 @@ internal static class OwnerTrustAdministrationV1SelfTests
             OwnerTrustProvisioningCoordinatorV1.Execute(
                 foreignRootRequest,
                 foreignRoot));
+        int foreignRootMutationCount = foreignRoot.MutationCount;
+        ExpectApprovalRequired(() =>
+            OwnerTrustProvisioningCoordinatorV1.Execute(
+                foreignRootRequest,
+                foreignRoot));
+        Require(foreignRoot.MutationCount == foreignRootMutationCount);
     }
 
     private static void RetiredOrCurrentRootIdRejectedBeforeMutation()
@@ -544,6 +575,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
             OwnerTrustEnvironmentSnapshotV1 environment,
             long retirementEpoch,
             long lastCompletedEpoch,
+            string? lastCompletedRequestSha256,
             OwnerTrustTransitionStageV1 stage,
             OwnerTrustDurableTrustV1? trust,
             OwnerTrustDurableKeyV1? key)
@@ -551,6 +583,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
             _environment = environment;
             _retirementEpoch = retirementEpoch;
             _lastCompletedEpoch = lastCompletedEpoch;
+            _lastCompletedRequestSha256 = lastCompletedRequestSha256;
             _stage = stage;
             _trust = trust;
             _key = key;
@@ -581,6 +614,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
             ReadyEnvironment(trustPresent: false, keyPresent: false),
             retirementEpoch: 0,
             lastCompletedEpoch: 0,
+            lastCompletedRequestSha256: null,
             OwnerTrustTransitionStageV1.None,
             trust: null,
             key: null);
@@ -589,6 +623,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
             ReadyEnvironment(trustPresent: false, keyPresent: false),
             retirementEpoch: 1,
             lastCompletedEpoch: 0,
+            lastCompletedRequestSha256: null,
             OwnerTrustTransitionStageV1.None,
             trust: null,
             key: null);
@@ -600,6 +635,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
 
         internal static FakeOwnerTrustMutationPort CreateExisting(bool keyPresent)
         {
+            string completedRequestSha256 = new('c', 64);
             using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             byte[] publicKey = key.ExportSubjectPublicKeyInfo();
             byte[] trustBytes = OwnerTrustDocumentFactoryV1.CreateActive(
@@ -615,6 +651,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
                     parsed.TrustRootId,
                     parsed.VerificationKeyIdSha256,
                     parsed.TrustDocumentSha256,
+                    completedRequestSha256,
                     RetirementEpoch: 1,
                     Active: true);
                 OwnerTrustDurableKeyV1? durableKey = keyPresent
@@ -624,6 +661,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
                     ReadyEnvironment(trustPresent: true, keyPresent),
                     retirementEpoch: 1,
                     lastCompletedEpoch: 1,
+                    lastCompletedRequestSha256: completedRequestSha256,
                     OwnerTrustTransitionStageV1.Complete,
                     trust,
                     durableKey);
@@ -681,6 +719,17 @@ internal static class OwnerTrustAdministrationV1SelfTests
                 _retirementEpoch = checked(_retirementEpoch + 1);
             }
             return new FakeMutationLease(this);
+        }
+
+        public IOwnerTrustAdmissionLeaseV1 AcquireSharedAdmissionLeaseAndRead()
+        {
+            ThrowIfDisposed();
+            if (_leaseHeld)
+            {
+                throw new OperatorException(OperatorReason.StateUnavailable);
+            }
+            _leaseHeld = true;
+            return new FakeAdmissionLease(this, Inspect());
         }
 
         public void RecordPreparedTransition(
@@ -829,6 +878,7 @@ internal static class OwnerTrustAdministrationV1SelfTests
                 parsed.TrustRootId,
                 parsed.VerificationKeyIdSha256,
                 parsed.TrustDocumentSha256,
+                request.RequestSha256(),
                 retirementEpoch,
                 Active: true);
             _environment = _environment with
@@ -973,6 +1023,31 @@ internal static class OwnerTrustAdministrationV1SelfTests
             {
                 _owner = owner;
             }
+
+            public void Dispose()
+            {
+                FakeOwnerTrustMutationPort? owner =
+                    Interlocked.Exchange(ref _owner, null);
+                if (owner is not null)
+                {
+                    owner._leaseHeld = false;
+                }
+            }
+        }
+
+        private sealed class FakeAdmissionLease : IOwnerTrustAdmissionLeaseV1
+        {
+            private FakeOwnerTrustMutationPort? _owner;
+
+            internal FakeAdmissionLease(
+                FakeOwnerTrustMutationPort owner,
+                OwnerTrustMutationSnapshotV1 snapshot)
+            {
+                _owner = owner;
+                Snapshot = snapshot;
+            }
+
+            public OwnerTrustMutationSnapshotV1 Snapshot { get; }
 
             public void Dispose()
             {

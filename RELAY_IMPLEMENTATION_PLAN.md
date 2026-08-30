@@ -1,6 +1,6 @@
 # WVAC Owner Trust → Production Proof リレー実装計画
 
-- Status: `PLAN_REBUILT / IMPLEMENTATION_NOT_STARTED / NEXT_RELAY_R0`
+- Status: `R1_COMPLETE / SOURCE_ONLY / NEXT_RELAY_R2`
 - Rebased at: `2026-08-30`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Default branch: `main`
@@ -137,7 +137,7 @@ Microsoft Platform Crypto ProviderはTPM-backed key storageの入口であり、
 - GitHub Actions workflow 0、対象SHA run 0。CIは`NOT_CONFIGURED`でありPASSではない
 - detached／named worktreeが複数残る。削除対象とはみなさず、実装開始時にactive writerを再確認する
 
-本書はtracked fileである。計画task終了時には本書だけの未commit差分が残る。次の実装指示を受けた親はRelay R0でこの差分をcurrent sourceへ再照合し、計画だけを正本化してからproduct sourceへ進む。
+本書はtracked fileである。R0でcurrent private `main`へ正本化済みであり、R1は本書の境界に従ってsource-onlyで完了した。次の親はRelay R2だけを開始する。
 
 ### 3.2 実装済みsource
 
@@ -183,8 +183,8 @@ Microsoft Platform Crypto ProviderはTPM-backed key storageの入口であり、
 
 | Relay | Outcome | Authority | Handoff |
 |---|---|---|---|
-| R0 | 本書をcurrent private `main`へ正本化 | 後の実装開始指示 | clean push後にR1 task |
-| R1 | anchor未接続のV4 authorityを先にfail-closed化 | source-only | clean push後にR2 task |
+| R0 `COMPLETE` | 本書をcurrent private `main`へ正本化 | 後の実装開始指示 | clean push後にR1 task |
+| R1 `COMPLETE` | anchor未接続のV4 authorityを先にfail-closed化 | source-only | clean push後にR2 task |
 | R2 | fixed TPM NV transport／anchor contractをsource-onlyで完成 | source-only | clean push後にR3 task |
 | R3 | disposable probe toolとOwner判断packetを完成、実行しない | source-only | clean push後にOwner判断task |
 | R4 | exact disposable NV probeを1回実行し完全cleanup | 別Owner承認 | safe cleanup後にR5 task |

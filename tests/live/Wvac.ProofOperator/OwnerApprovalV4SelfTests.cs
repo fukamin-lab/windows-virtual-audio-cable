@@ -16,6 +16,7 @@ internal static class OwnerApprovalV4SelfTests
     {
         StrictIssuerVerifierAndTrustRootTests();
         ProductionAuthorityWiringTests();
+        ProductionAdmissionFailureTests();
         DurableSingleUseProcessRaceCrashAndRestartTests();
         CrashBurnExpiryAndRevocationTests();
         InitializationAuthorizationBoundaryTests();
@@ -95,10 +96,31 @@ internal static class OwnerApprovalV4SelfTests
                     DetachedOwnerGrantVerifierV4.ReadSigningRequest(envelope);
                 Require(ingress.Matches(signingRequest));
                 using TempJournalScope journalScope = new();
+                TestOwnerTrustAdmissionSourceV1 admissionSource =
+                    CreateAdmittedSource(
+                        approvalScope.TrustRootFile,
+                        publicKey);
                 IApprovalAuthority authority =
                     ProductionOwnerApprovalAuthorityV4.CreateForSelfTest(
                         approvalScope.TrustRootFile,
-                        new FixedOwnerApprovalClock(Now));
+                        admissionSource,
+                        new FixedOwnerApprovalClock(Now),
+                        afterAdmissionForSelfTest: () =>
+                        {
+                            Require(admissionSource.SharedLeaseHeld);
+                            Require(!admissionSource.TryStartExclusiveMutation());
+                        },
+                        beforeClaimForSelfTest: () =>
+                        {
+                            Require(admissionSource.SharedLeaseHeld);
+                            Require(!admissionSource.TryStartExclusiveMutation());
+                        },
+                        configureLeaseForSelfTest: lease =>
+                            lease.BeforeInitializationForSelfTest = () =>
+                            {
+                                Require(admissionSource.SharedLeaseHeld);
+                                Require(!admissionSource.TryStartExclusiveMutation());
+                            });
                 RecordingNoMutationWorkflowDriver workflow = new();
                 FixedRawPreflightCollector collector = new(
                     validationRequest,
@@ -121,6 +143,9 @@ internal static class OwnerApprovalV4SelfTests
                 Require(collector.CallCount == 1);
                 Require(collector.KeyReference.All(static value => value == 0));
                 Require(journalScope.Facade.Verify().RunId == runId);
+                Require(!admissionSource.SharedLeaseHeld);
+                Require(admissionSource.ExclusiveMutationAttempts == 3);
+                Require(admissionSource.MutationsStarted == 0);
                 Require(new OwnerGrantConsumptionStoreV1(
                     approvalScope.TrustRootFile,
                     new FixedOwnerApprovalClock(Now)).ReadAuditStatus(grantId) ==
@@ -192,6 +217,9 @@ internal static class OwnerApprovalV4SelfTests
                 IApprovalAuthority authority =
                     ProductionOwnerApprovalAuthorityV4.CreateForSelfTest(
                         recoveryApprovalScope.TrustRootFile,
+                        CreateAdmittedSource(
+                            recoveryApprovalScope.TrustRootFile,
+                            recoveryPublicKey),
                         initialClock);
                 recoveryJournalScope.Store.AssetCrashPoint =
                     AtomicAssetCrashPoint.AfterAtomicRename;
@@ -236,6 +264,9 @@ internal static class OwnerApprovalV4SelfTests
                 IApprovalAuthority expiryRaceAuthority =
                     ProductionOwnerApprovalAuthorityV4.CreateForSelfTest(
                         recoveryApprovalScope.TrustRootFile,
+                        CreateAdmittedSource(
+                            recoveryApprovalScope.TrustRootFile,
+                            recoveryPublicKey),
                         expiryRaceClock,
                         afterVerifyBeforeAuthorizationForSelfTest: () =>
                             expiryRaceClock.Set(Now.AddMinutes(29), 2_000));
@@ -260,16 +291,26 @@ internal static class OwnerApprovalV4SelfTests
                 try
                 {
                     OwnerApprovalTrustRootUpdateStatus? updateStatus = null;
+                    TestOwnerTrustAdmissionSourceV1 recoveryAdmissionSource =
+                        CreateAdmittedSource(
+                            recoveryApprovalScope.TrustRootFile,
+                            recoveryPublicKey);
                     IApprovalAuthority recoveryAuthority =
                         ProductionOwnerApprovalAuthorityV4.CreateForSelfTest(
                             recoveryApprovalScope.TrustRootFile,
+                            recoveryAdmissionSource,
                             new FixedOwnerApprovalClock(Now),
                             configureLeaseForSelfTest: lease =>
                                 lease.BeforeInitializationForSelfTest = () =>
+                                {
+                                    Require(recoveryAdmissionSource.SharedLeaseHeld);
+                                    Require(!recoveryAdmissionSource
+                                        .TryStartExclusiveMutation());
                                     updateStatus = OwnerApprovalTrustRootUpdaterV1.TryUpdate(
                                         recoveryApprovalScope.TrustRootFile,
                                         revokedTrust,
-                                        currentTrustDigest));
+                                        currentTrustDigest);
+                                });
                     RecoverySnapshot recovered = recoveryAuthority.InitializeOrRecover(
                         ReceiptOperatorFacade.CreateForSelfTest(new ReceiptStore(
                             recoveryJournalScope.RootPath,
@@ -282,6 +323,9 @@ internal static class OwnerApprovalV4SelfTests
                         OwnerApprovalTrustRootUpdateStatus.BlockedByActiveLease);
                     Require(recoveryApprovalScope.TrustRootFile.Load()
                         .TrustDocumentSha256 == currentTrustDigest);
+                    Require(!recoveryAdmissionSource.SharedLeaseHeld);
+                    Require(recoveryAdmissionSource.ExclusiveMutationAttempts == 1);
+                    Require(recoveryAdmissionSource.MutationsStarted == 0);
                 }
                 finally
                 {
@@ -297,6 +341,160 @@ internal static class OwnerApprovalV4SelfTests
         {
             CryptographicOperations.ZeroMemory(recoveryPrivacyKey);
             CryptographicOperations.ZeroMemory(recoveryPublicKey);
+        }
+    }
+
+    private static void ProductionAdmissionFailureTests()
+    {
+        using ECDsa ownerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] publicKey = ownerKey.ExportSubjectPublicKeyInfo();
+        using TempApprovalScope approvalScope = new(publicKey);
+        byte[] privacyDigestKey = Enumerable.Repeat((byte)0x42, 32).ToArray();
+        try
+        {
+            const string runId = "d1111111-1111-4111-8111-111111111111";
+            const string grantId = "d2222222-2222-4222-8222-222222222222";
+            ManifestInput fixture = Wvac.ProtectedReceipts.SelfTests.TestManifestInput();
+            ManifestV2.ValidatedPreflightV2 validated =
+                ManifestV2.ValidatedPreflightV2.Parse(StrictJson.ToElement(
+                    new Dictionary<string, object?>
+                    {
+                        ["schema"] =
+                            "WVAC_PROTECTED_PREFLIGHT_VALIDATION_REQUEST_V2",
+                        ["approvedPinSetSha256"] = fixture.ApprovedPinSetSha256,
+                        ["preflightEvidence"] = fixture.PreflightEvidence,
+                    }));
+            DetachedOwnerGrantExpectationV4 expected =
+                CreateManifestExpectation(validated.Materialize(runId)) with
+                {
+                    PreapprovalEvidenceSha256 = Digest('e'),
+                };
+            byte[] envelope = Issue(
+                approvalScope,
+                ownerKey,
+                expected,
+                new DetachedOwnerGrantIssuanceV4(
+                    grantId,
+                    runId,
+                    Now.AddMinutes(-1),
+                    Now.AddMinutes(29)));
+            try
+            {
+                TestOwnerTrustAdmissionSourceV1 validSource =
+                    CreateAdmittedSource(approvalScope.TrustRootFile, publicKey);
+                OwnerTrustMutationSnapshotV1 valid = validSource.Snapshot;
+                OwnerTrustEnvironmentSnapshotV1 environment = valid.Environment;
+                var cases = new List<(
+                    IOwnerTrustAdmissionSourceV1 Source,
+                    OperatorReason Reason)>
+                {
+                    (UnavailableOwnerTrustAdmissionSourceV1.Instance,
+                        OperatorReason.StateUnavailable),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        Environment = environment with
+                        {
+                            RetirementAnchorReadSucceeded = false,
+                        },
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        Environment = environment with
+                        {
+                            TrustRootPresent = false,
+                            TrustRootValid = false,
+                            KeyPresent = false,
+                            KeyMatchesTrust = false,
+                        },
+                        Trust = null,
+                        Key = null,
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        PendingRequestSha256 = Digest('8'),
+                        Stage = OwnerTrustTransitionStageV1.Prepared,
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        LastCompletedEpoch = 0,
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        LastCompletedEpoch = 2,
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        RetiredTrustRootIds = [valid.Trust!.TrustRootId],
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        Trust = valid.Trust! with
+                        {
+                            TrustDocumentSha256 = Digest('f'),
+                        },
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        Key = valid.Key! with
+                        {
+                            VerificationKeyIdSha256 = Digest('f'),
+                        },
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        RetirementEpoch = 2,
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        LastCompletedRequestSha256 = Digest('9'),
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        RetirementEpoch = 2,
+                        PendingRequestSha256 = Digest('8'),
+                        Stage = OwnerTrustTransitionStageV1.Prepared,
+                    }), OperatorReason.ApprovalRequired),
+                    (new TestOwnerTrustAdmissionSourceV1(valid with
+                    {
+                        RetirementEpoch = 2,
+                        PendingRequestSha256 = Digest('8'),
+                        Stage = OwnerTrustTransitionStageV1.Retiring,
+                    }), OperatorReason.ApprovalRequired),
+                };
+
+                string claimPath = Path.Combine(
+                    approvalScope.RootPath,
+                    OwnerApprovalTrustRootFileV1.ClaimsDirectoryName,
+                    grantId + ".claim.json");
+                foreach ((IOwnerTrustAdmissionSourceV1 source,
+                    OperatorReason reason) in cases)
+                {
+                    using TempJournalScope journalScope = new();
+                    IApprovalAuthority authority =
+                        ProductionOwnerApprovalAuthorityV4.CreateForSelfTest(
+                            approvalScope.TrustRootFile,
+                            source,
+                            new FixedOwnerApprovalClock(Now));
+                    ExpectReason(
+                        () => authority.InitializeOrRecover(
+                            journalScope.Facade,
+                            validated,
+                            privacyDigestKey,
+                            envelope),
+                        reason);
+                    Require(!File.Exists(claimPath));
+                    Require(!Directory.Exists(journalScope.RootPath));
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(envelope);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privacyDigestKey);
+            CryptographicOperations.ZeroMemory(publicKey);
         }
     }
 
@@ -1572,6 +1770,52 @@ internal static class OwnerApprovalV4SelfTests
         new DetachedOwnerGrantVerifierV4(scope.TrustRootFile.Load(), clock)
             .Verify(envelope, expected);
 
+    private static TestOwnerTrustAdmissionSourceV1 CreateAdmittedSource(
+        OwnerApprovalTrustRootFileV1 trustRootFile,
+        byte[] subjectPublicKeyInfo)
+    {
+        OwnerApprovalTrustRootV1 trustRoot = trustRootFile.Load();
+        string completedRequestSha256 = Digest('7');
+        OwnerTrustEnvironmentSnapshotV1 environment = new(
+            InspectionComplete: true,
+            Administrator: true,
+            StorageSafe: true,
+            Tpm20Present: true,
+            PlatformCryptoProviderPresent: true,
+            PlatformCryptoProviderP256Supported: true,
+            RetirementAnchorReadSucceeded: true,
+            RetirementAnchorSupported: true,
+            TrustRootStateKnown: true,
+            TrustRootPresent: true,
+            TrustRootValid: true,
+            KeyStateKnown: true,
+            KeyPresent: true,
+            KeyMatchesTrust: true,
+            ActiveLeasePresent: false,
+            ConsumedClaimPresent: false,
+            ProductionRunRootPresent: false,
+            AmbiguousResidue: false);
+        OwnerTrustMutationSnapshotV1 snapshot = new(
+            environment,
+            RetirementEpoch: 1,
+            LastCompletedEpoch: 1,
+            LastCompletedRequestSha256: completedRequestSha256,
+            PendingRequestSha256: null,
+            OwnerTrustTransitionStageV1.Complete,
+            new OwnerTrustDurableTrustV1(
+                trustRoot.TrustRootId,
+                trustRoot.VerificationKeyIdSha256,
+                trustRoot.TrustDocumentSha256,
+                completedRequestSha256,
+                RetirementEpoch: 1,
+                Active: true),
+            new OwnerTrustDurableKeyV1(
+                trustRoot.VerificationKeyIdSha256,
+                subjectPublicKeyInfo.ToArray()),
+            RetiredTrustRootIds: []);
+        return new TestOwnerTrustAdmissionSourceV1(snapshot);
+    }
+
     private static DetachedOwnerGrantExpectationV4 CreateExpectation(char seed) => new(
         Digest(seed)[..40],
         Digest((char)(seed + 1))[..40],
@@ -1813,6 +2057,71 @@ internal static class OwnerApprovalV4SelfTests
         if (!condition)
         {
             throw new InvalidOperationException();
+        }
+    }
+
+    private sealed class TestOwnerTrustAdmissionSourceV1 :
+        IOwnerTrustAdmissionSourceV1
+    {
+        private int _sharedLeaseHeld;
+
+        internal TestOwnerTrustAdmissionSourceV1(
+            OwnerTrustMutationSnapshotV1 snapshot)
+        {
+            Snapshot = snapshot;
+        }
+
+        internal OwnerTrustMutationSnapshotV1 Snapshot { get; set; }
+
+        internal bool SharedLeaseHeld => Volatile.Read(ref _sharedLeaseHeld) != 0;
+
+        internal int ExclusiveMutationAttempts { get; private set; }
+
+        internal int MutationsStarted { get; private set; }
+
+        public IOwnerTrustAdmissionLeaseV1 AcquireSharedAdmissionLeaseAndRead()
+        {
+            if (Interlocked.CompareExchange(ref _sharedLeaseHeld, 1, 0) != 0)
+            {
+                throw new OperatorException(OperatorReason.StateUnavailable);
+            }
+            return new TestAdmissionLease(this, Snapshot);
+        }
+
+        internal bool TryStartExclusiveMutation()
+        {
+            ExclusiveMutationAttempts++;
+            if (SharedLeaseHeld)
+            {
+                return false;
+            }
+            MutationsStarted++;
+            return true;
+        }
+
+        private sealed class TestAdmissionLease : IOwnerTrustAdmissionLeaseV1
+        {
+            private TestOwnerTrustAdmissionSourceV1? _owner;
+
+            internal TestAdmissionLease(
+                TestOwnerTrustAdmissionSourceV1 owner,
+                OwnerTrustMutationSnapshotV1 snapshot)
+            {
+                _owner = owner;
+                Snapshot = snapshot;
+            }
+
+            public OwnerTrustMutationSnapshotV1 Snapshot { get; }
+
+            public void Dispose()
+            {
+                TestOwnerTrustAdmissionSourceV1? owner =
+                    Interlocked.Exchange(ref _owner, null);
+                if (owner is not null)
+                {
+                    Interlocked.Exchange(ref owner._sharedLeaseHeld, 0);
+                }
+            }
         }
     }
 

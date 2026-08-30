@@ -1728,39 +1728,57 @@ internal sealed class OwnerApprovalProtectedJournalInitializationRecoveryV4 :
 internal sealed class ProductionOwnerApprovalAuthorityV4 : IApprovalAuthority
 {
     private readonly OwnerApprovalTrustRootFileV1 _trustRootFile;
+    private readonly IOwnerTrustAdmissionSourceV1 _admissionSource;
     private readonly IOwnerApprovalClock _clock;
     private readonly Action? _afterVerifyBeforeAuthorizationForSelfTest;
+    private readonly Action? _afterAdmissionForSelfTest;
+    private readonly Action? _beforeClaimForSelfTest;
     private readonly Action<OwnerApprovalInitializationLeaseV4>?
         _configureLeaseForSelfTest;
 
     private ProductionOwnerApprovalAuthorityV4(
         OwnerApprovalTrustRootFileV1 trustRootFile,
+        IOwnerTrustAdmissionSourceV1 admissionSource,
         IOwnerApprovalClock clock,
         Action? afterVerifyBeforeAuthorizationForSelfTest = null,
+        Action? afterAdmissionForSelfTest = null,
+        Action? beforeClaimForSelfTest = null,
         Action<OwnerApprovalInitializationLeaseV4>? configureLeaseForSelfTest = null)
     {
         _trustRootFile = trustRootFile ??
             throw new ArgumentNullException(nameof(trustRootFile));
+        _admissionSource = admissionSource ??
+            throw new ArgumentNullException(nameof(admissionSource));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
         _afterVerifyBeforeAuthorizationForSelfTest =
             afterVerifyBeforeAuthorizationForSelfTest;
+        _afterAdmissionForSelfTest = afterAdmissionForSelfTest;
+        _beforeClaimForSelfTest = beforeClaimForSelfTest;
         _configureLeaseForSelfTest = configureLeaseForSelfTest;
     }
 
-    internal static IApprovalAuthority CreateProduction() =>
+    internal static IApprovalAuthority CreateProduction(
+        IOwnerTrustAdmissionSourceV1 admissionSource) =>
         new ProductionOwnerApprovalAuthorityV4(
-        OwnerApprovalTrustRootFileV1.CreateProduction(),
-        SystemOwnerApprovalClock.Instance);
+            OwnerApprovalTrustRootFileV1.CreateProduction(),
+            admissionSource,
+            SystemOwnerApprovalClock.Instance);
 
     internal static IApprovalAuthority CreateForSelfTest(
         OwnerApprovalTrustRootFileV1 trustRootFile,
+        IOwnerTrustAdmissionSourceV1 admissionSource,
         IOwnerApprovalClock clock,
         Action? afterVerifyBeforeAuthorizationForSelfTest = null,
+        Action? afterAdmissionForSelfTest = null,
+        Action? beforeClaimForSelfTest = null,
         Action<OwnerApprovalInitializationLeaseV4>? configureLeaseForSelfTest = null) =>
         new ProductionOwnerApprovalAuthorityV4(
             trustRootFile,
+            admissionSource,
             clock,
             afterVerifyBeforeAuthorizationForSelfTest,
+            afterAdmissionForSelfTest,
+            beforeClaimForSelfTest,
             configureLeaseForSelfTest);
 
     public RecoverySnapshot InitializeOrRecover(
@@ -1795,6 +1813,12 @@ internal sealed class ProductionOwnerApprovalAuthorityV4 : IApprovalAuthority
                 ownerGrantEnvelope,
                 expectedRequest.Expectation);
         _afterVerifyBeforeAuthorizationForSelfTest?.Invoke();
+        using IOwnerTrustAdmissionLeaseV1 admissionLease =
+            _admissionSource.AcquireSharedAdmissionLeaseAndRead();
+        OwnerTrustAdmissionV1.RequireAdmitted(
+            admissionLease.Snapshot,
+            trustRoot);
+        _afterAdmissionForSelfTest?.Invoke();
         OwnerGrantConsumptionStoreV1 consumptionStore = new(
             _trustRootFile,
             _clock);
@@ -1823,6 +1847,7 @@ internal sealed class ProductionOwnerApprovalAuthorityV4 : IApprovalAuthority
             // grant cross the irreversible single-use claim boundary.
         }
 
+        _beforeClaimForSelfTest?.Invoke();
         using OwnerApprovalProtectedJournalInitializationCommitterV4 committer = new(
             receiptAuthority,
             validatedPreflight,

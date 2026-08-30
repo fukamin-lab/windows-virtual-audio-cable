@@ -2,7 +2,7 @@
 
 ## Current boundary
 
-この文書は、Owner approval用の秘密鍵をTPMへ保持する最初の候補と、鍵喪失時のdestroy-and-reprovisionを固定します。sourceにはread-only inspect／prepare／dry-run、固定key policy、strict V4 signer、injected mutation coordinatorがあります。production CLI、TPM NV anchor実装、production mutation portはありません。したがって実key、public trust document、grant、claim、RunId、production run rootの作成・使用は`NOT_EXECUTED`であり、この文書だけでは実行を許可しません。
+この文書は、Owner approval用の秘密鍵をTPMへ保持する最初の候補と、鍵喪失時のdestroy-and-reprovisionを固定します。sourceにはread-only inspect／prepare／dry-run、固定key policy、strict V4 signer、injected mutation coordinator、V4 authorityの共有admission lease契約があります。production CLI、TPM NV anchor reader、production mutation portはありません。production authorityは明示的なUnavailable admission sourceへ固定されているため、fixed trust fileが正しくてもclaim前に停止します。したがって実key、public trust document、grant、claim、RunId、production run rootの作成・使用は`NOT_EXECUTED`であり、この文書だけでは実行を許可しません。
 
 `tools/Get-WvacV1Readiness.ps1`は、従来のsecurity／residue readbackに加えて次をprivacy-safeなnullable fieldで返します。
 
@@ -86,3 +86,11 @@ Ownerの現実的な選択肢は次の2つです。
 2. production signer／trust provisioningをunavailableのまま維持する。実runは開始できないが、key／trust／NV mutationは起きない。
 
 file-only ledgerは古いroot再有効化を防げないため、推奨選択肢には含めません。
+
+## Production admission interlock
+
+V4 production authorityは、signed grantをfixed trustへ照合した後、recovery調査または不可逆な`CreateNew` claimへ進む前に`IOwnerTrustAdmissionSourceV1`から共有admission leaseと、そのlease取得後に読んだsnapshotを受け取ります。snapshotはTPM anchor readback、COMPLETE ledger、pending transition不在、retirement epoch、active／non-retired root、raw trust document digest、live P-256 SPKIから再計算したkey digest、provisioning request digestを相互にbindします。loaded trustのroot ID／document digest／verification key digestと一致しない状態はfail-closedです。
+
+共有leaseは、新規claimとauthenticated recoveryの両経路でprotected-journal initialize／recoveryが同期完了するまで保持します。将来のproduction mutation portは同じcross-process primitiveのexclusive側を実装しなければならず、共有lease中は`PREPARED`、TPM epoch advance、`RETIRING`を開始できません。source-only testはadmission直後、claim直前、journal initialization中のexclusive開始拒否と、pending／TPM increment後相当／`RETIRING`前相当の状態からclaimへ到達しないことを固定します。
+
+現在のproduction sourceは`UnavailableOwnerTrustAdmissionSourceV1`だけです。TPM NV readerと同一primitiveのshared／exclusive実装が後続checkpointで完成するまで、trust file presence、caller boolean、V2、file-only、generic selectorへfallbackしません。

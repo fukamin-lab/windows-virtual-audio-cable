@@ -467,6 +467,7 @@ internal sealed record OwnerTrustDurableTrustV1(
     string TrustRootId,
     string VerificationKeyIdSha256,
     string TrustDocumentSha256,
+    string ProvisioningRequestSha256,
     long RetirementEpoch,
     bool Active);
 
@@ -481,6 +482,32 @@ internal sealed record OwnerTrustMutationSnapshotV1(
     OwnerTrustDurableKeyV1? Key,
     IReadOnlyList<string> RetiredTrustRootIds);
 
+internal interface IOwnerTrustAdmissionLeaseV1 : IDisposable
+{
+    OwnerTrustMutationSnapshotV1 Snapshot { get; }
+}
+
+internal interface IOwnerTrustAdmissionSourceV1
+{
+    // Production implementations must acquire the shared side of the same
+    // cross-process coordination primitive used by the mutation port's
+    // exclusive lease, then capture Snapshot while that shared lease is held.
+    IOwnerTrustAdmissionLeaseV1 AcquireSharedAdmissionLeaseAndRead();
+}
+
+internal sealed class UnavailableOwnerTrustAdmissionSourceV1 :
+    IOwnerTrustAdmissionSourceV1
+{
+    internal static readonly UnavailableOwnerTrustAdmissionSourceV1 Instance = new();
+
+    private UnavailableOwnerTrustAdmissionSourceV1()
+    {
+    }
+
+    public IOwnerTrustAdmissionLeaseV1 AcquireSharedAdmissionLeaseAndRead() =>
+        throw new OperatorException(OperatorReason.StateUnavailable);
+}
+
 internal interface IOwnerTrustRetirementAnchorV1
 {
     long AdvanceRetirementEpoch(long expectedEpoch, string requestSha256);
@@ -488,7 +515,9 @@ internal interface IOwnerTrustRetirementAnchorV1
 
 internal interface IOwnerTrustMutationLeaseV1 : IDisposable;
 
-internal interface IOwnerTrustMutationPortV1 : IOwnerTrustRetirementAnchorV1
+internal interface IOwnerTrustMutationPortV1 :
+    IOwnerTrustRetirementAnchorV1,
+    IOwnerTrustAdmissionSourceV1
 {
     OwnerTrustMutationSnapshotV1 Inspect();
 
@@ -535,12 +564,7 @@ internal static class OwnerTrustProvisioningCoordinatorV1
         ValidateRequest(request);
         string requestSha256 = request.RequestSha256();
         OwnerTrustMutationSnapshotV1 before = port.Inspect();
-        if (before.PendingRequestSha256 is null &&
-            before.LastCompletedRequestSha256 is not null &&
-            OwnerApprovalTrustRootV1.FixedEquals(
-                before.LastCompletedRequestSha256,
-                requestSha256) &&
-            OwnerTrustAdmissionV1.IsAdmitted(before))
+        if (IsCompletedExactRequest(before, request, requestSha256))
         {
             return before;
         }
@@ -570,7 +594,7 @@ internal static class OwnerTrustProvisioningCoordinatorV1
         using IOwnerTrustMutationLeaseV1 mutationLease =
             port.AcquireExclusiveTrustLeaseAndRecheck(request);
         OwnerTrustMutationSnapshotV1 postLease = port.Inspect();
-        if (IsCompletedExactRequest(postLease, requestSha256))
+        if (IsCompletedExactRequest(postLease, request, requestSha256))
         {
             return postLease;
         }
@@ -608,7 +632,7 @@ internal static class OwnerTrustProvisioningCoordinatorV1
         port.CompleteTransition(request, retirementEpoch);
 
         OwnerTrustMutationSnapshotV1 after = port.Inspect();
-        if (!IsCompletedExactRequest(after, requestSha256) ||
+        if (!IsCompletedExactRequest(after, request, requestSha256) ||
             !IsExpectedNewTrust(
                 request,
                 after,
@@ -621,13 +645,18 @@ internal static class OwnerTrustProvisioningCoordinatorV1
 
     private static bool IsCompletedExactRequest(
         OwnerTrustMutationSnapshotV1 snapshot,
+        OwnerTrustExecutionRequestV1 request,
         string requestSha256) =>
         snapshot.PendingRequestSha256 is null &&
         snapshot.LastCompletedRequestSha256 is not null &&
         OwnerApprovalTrustRootV1.FixedEquals(
             snapshot.LastCompletedRequestSha256,
             requestSha256) &&
-        OwnerTrustAdmissionV1.IsAdmitted(snapshot);
+        OwnerTrustAdmissionV1.IsAdmitted(snapshot) &&
+        snapshot.Trust is not null &&
+        OwnerApprovalTrustRootV1.FixedEquals(
+            snapshot.Trust.TrustRootId,
+            request.NewTrustRootId);
 
     private static void ValidatePostLeaseSnapshot(
         OwnerTrustExecutionRequestV1 request,
@@ -873,13 +902,28 @@ internal static class OwnerTrustAdmissionV1
     internal static bool IsAdmitted(OwnerTrustMutationSnapshotV1 snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        OwnerTrustEnvironmentSnapshotV1 environment = snapshot.Environment;
         OwnerTrustDurableTrustV1? trust = snapshot.Trust;
         OwnerTrustDurableKeyV1? key = snapshot.Key;
-        return snapshot.PendingRequestSha256 is null &&
+        return environment.InspectionComplete && environment.Administrator &&
+            environment.StorageSafe && environment.Tpm20Present &&
+            environment.PlatformCryptoProviderPresent &&
+            environment.PlatformCryptoProviderP256Supported &&
+            environment.RetirementAnchorReadSucceeded &&
+            environment.RetirementAnchorSupported &&
+            environment.TrustRootStateKnown && environment.TrustRootPresent &&
+            environment.TrustRootValid && environment.KeyStateKnown &&
+            environment.KeyPresent && environment.KeyMatchesTrust &&
+            snapshot.PendingRequestSha256 is null &&
             snapshot.Stage == OwnerTrustTransitionStageV1.Complete &&
             snapshot.LastCompletedEpoch == snapshot.RetirementEpoch &&
+            snapshot.LastCompletedRequestSha256 is not null &&
+            ContractPatterns.IsSha256(snapshot.LastCompletedRequestSha256) &&
             trust is not null && trust.Active &&
             trust.RetirementEpoch == snapshot.RetirementEpoch &&
+            OwnerApprovalTrustRootV1.FixedEquals(
+                trust.ProvisioningRequestSha256,
+                snapshot.LastCompletedRequestSha256) &&
             key is not null && HasValidP256Material(key) &&
             OwnerApprovalTrustRootV1.FixedEquals(
                 trust.VerificationKeyIdSha256,
@@ -887,6 +931,31 @@ internal static class OwnerTrustAdmissionV1
             !snapshot.RetiredTrustRootIds.Contains(
                 trust.TrustRootId,
                 StringComparer.Ordinal);
+    }
+
+    internal static void RequireAdmitted(
+        OwnerTrustMutationSnapshotV1 snapshot,
+        OwnerApprovalTrustRootV1 loadedTrust)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(loadedTrust);
+        OwnerTrustDurableTrustV1? anchoredTrust = snapshot.Trust;
+        OwnerTrustDurableKeyV1? liveKey = snapshot.Key;
+        if (!IsAdmitted(snapshot) || anchoredTrust is null || liveKey is null ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                anchoredTrust.TrustRootId, loadedTrust.TrustRootId) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                anchoredTrust.TrustDocumentSha256,
+                loadedTrust.TrustDocumentSha256) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                anchoredTrust.VerificationKeyIdSha256,
+                loadedTrust.VerificationKeyIdSha256) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                liveKey.VerificationKeyIdSha256,
+                loadedTrust.VerificationKeyIdSha256))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
     }
 
     internal static bool HasValidP256Material(OwnerTrustDurableKeyV1 key)
