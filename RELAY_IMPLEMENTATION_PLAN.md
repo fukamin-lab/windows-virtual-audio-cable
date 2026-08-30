@@ -1,6 +1,6 @@
 # WVAC Owner Trust → Production Proof リレー実装計画
 
-- Status: `R1_COMPLETE / SOURCE_ONLY / NEXT_RELAY_R2`
+- Status: `R2_COMPLETE / SOURCE_ONLY / NEXT_RELAY_R3`
 - Rebased at: `2026-08-30`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Default branch: `main`
@@ -151,8 +151,8 @@ Microsoft Platform Crypto ProviderはTPM-backed key storageの入口であり、
 ### 3.3 Current gap
 
 - `OwnerTrustAdmissionV1`はcoordinator／selftest側にあり、production V4 authorityがloadしたtrustをTPM anchor／COMPLETE ledger／live keyへbindするproduction admission readerはない。
-- `IOwnerTrustRetirementAnchorV1`／`IOwnerTrustMutationPortV1`のproduction implementationがない。
-- TPM NVのfixed index／auth／command／response／rollback contractとproduction portがない。
+- `IOwnerTrustRetirementAnchorV1`／`IOwnerTrustMutationPortV1`へのproduction wiringはまだなく、factoryはUnavailableのままである。
+- fixed TPM NV transport／anchor contractはsource-onlyで実装済みだが、実TPM permissionとproduction lifecycleへの接続は未証明である。
 - disposable probeのbounded request／dry-run／execute／cleanup evidence surfaceがない。
 - production initial provision／destroy-and-reprovision／signingのpublic command surfaceがない。
 - 実TPM NV permission、cleanup、file rollback resistanceは`NOT_PROVEN`である。
@@ -185,9 +185,9 @@ Microsoft Platform Crypto ProviderはTPM-backed key storageの入口であり、
 |---|---|---|---|
 | R0 `COMPLETE` | 本書をcurrent private `main`へ正本化 | 後の実装開始指示 | clean push後にR1 task |
 | R1 `COMPLETE` | anchor未接続のV4 authorityを先にfail-closed化 | source-only | clean push後にR2 task |
-| R2 | fixed TPM NV transport／anchor contractをsource-onlyで完成 | source-only | clean push後にR3 task |
+| R2 `COMPLETE` | fixed TPM NV transport／anchor contractをsource-onlyで完成 | source-only | clean push後にR3 task |
 | R3 | disposable probe toolとOwner判断packetを完成、実行しない | source-only | clean push後にOwner判断task |
-| R4 | exact disposable NV probeを1回実行し完全cleanup | 別Owner承認 | safe cleanup後にR5 task |
+| R4 | exact disposable NV probeを1回実行しindexをundefine／不在確認 | 別Owner承認 | bounded cleanup後にR5 task |
 | R5 | production provisioner／signer／admissionをsource-onlyで完成 | source-only | clean push後にR6 task |
 | R6 | initial provisioningのfresh read-only判断材料を提示 | read-only | Owner判断で停止 |
 | R7 | exact initial provisioningを1回実行 | 別Owner承認 | COMPLETE read-back後にR8判断task |
@@ -261,6 +261,17 @@ fixed CurrentUser／elevated Owner境界で必要なauth modelを仕様から一
 #### Safe handoff
 
 source-only tests／review／docs／clean private-main checkpointでR3へhandoffする。
+
+#### R2 completion evidence
+
+- input baselineは`adaa24fb2551f0e34223cc7ca24b57ddf89d4f5c`、treeは`951e191cb6b02463eeff801e9a350fd8dc15c463`である。
+- production index `0x01B3D20F`とprobe index `0x018ECDB7`をOwner range内の別indexとして固定し、既存indexは上書き／再利用しない。
+- fixed typed surfaceだけで`NV_ReadPublic`、`NV_Read`、`NV_DefineSpace`、`NV_Increment`を扱い、production undefineと任意command／index／auth surfaceを公開しない。probe undefineはR3用の固定surfaceだけである。
+- production mutationはexact PREPARED request用のexclusive guardを必須とする。probe mutationは一般transportから外し、exact requestとrun-owned protected probe ledgerの両方を証明するguardがなければsubmit前に拒否する。
+- TBS resultとTPM response code、response size／tag／parameter／auth area、public area／Nameを分離してstrictに検証する。mutation後のtransport／response不明は`OutcomeUnknown`とし、warningを含め自動retryしない。
+- counter初期値は`1`と仮定せずopaque `ulong`としてread-backする。既存のproduction retirement portはsigned `long`前提のため、R2では接続せずUnavailableを維持する。
+- source testはwrong index、truncation、TBS success＋TPM error、crash resume、二重increment拒否、undefine ambiguityを含む。Release build、Node core、portable native、C# pure selftestを通した。
+- 実TPM NV操作、Owner auth取得可否、elevated TBS command permission、probe cleanup、production wiringは`NOT_EXECUTED`／`NOT_PROVEN`である。index undefine後もcounter historyがTPM内に影響を残し得るため、probe absenceは完全なrollbackを意味しない。
 
 ### R3 — disposable NV probe surfaceとOwner判断packet
 
