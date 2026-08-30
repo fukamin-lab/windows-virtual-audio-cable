@@ -436,12 +436,13 @@ function Invoke-VerifiedPinCanonicalizer {
     -Arguments $arguments `
     -TimeoutMilliseconds 30000 `
     -StandardInput $CaptureJson
-  if ($result.ExitCode -ne 0 -or $result.StdoutLines.Count -ne 1) {
+  # A one-line stdout array is unwrapped when stored on PSCustomObject in
+  # Windows PowerShell. Re-wrap before both count validation and indexing.
+  $stdoutLines = @($result.StdoutLines)
+  if ($result.ExitCode -ne 0 -or $stdoutLines.Count -ne 1) {
     throw 'Pin verifier rejected the capture.'
   }
-  # PowerShell unwraps a one-element array stored on a PSCustomObject. Re-wrap
-  # before indexing so the first result is the line, not its first character.
-  return [string]@($result.StdoutLines)[0]
+  return [string]$stdoutLines[0]
 }
 
 try {

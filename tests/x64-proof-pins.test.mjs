@@ -562,6 +562,7 @@ test("Windows PowerShell sends verifier JSON through the bounded concurrent runn
       "powershell.exe",
     );
     const script = [
+      "Set-StrictMode -Version 2.0",
       `$collectorPath = ${powershellLiteral(collectorPath)}`,
       `$nodePath = ${powershellLiteral(process.execPath)}`,
       `$probeVerifierPath = ${powershellLiteral(probeVerifierPath)}`,
