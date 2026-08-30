@@ -1,393 +1,394 @@
-# WVAC Production Proof リレー実装計画
+# WVAC Owner Trust → Production Proof リレー実装計画
 
-- Status: `IMPLEMENTATION_AUTHORIZED / CHECKPOINT_0_COMPLETE / CHECKPOINT_1_NEXT`
-- Baseline checked at: `2026-08-30T01:28:50+09:00`
+- Status: `PLAN_REBUILT / IMPLEMENTATION_NOT_STARTED / NEXT_RELAY_R0`
+- Rebased at: `2026-08-30`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Default branch: `main`
-- Planning baseline commit: `09a2844c72acb999e31cb64036104abcb47cea15`
-- Planning baseline tree: `4e4ec4623472b0acdaf1772ebda36ab813c5658a`
+- Planning baseline commit: `ea50d86f63597268ffe32bdb7c2c27a79aaedc12`
+- Planning baseline tree: `f1975a19d8abca56fc0db83f056fc36e908bc5b1`
 
-この文書は、WVAC production proofを複数のユーザー所有Codex親taskで安全に継続するための正本候補である。現在のsourceから再現したgapだけを実装し、source-only作業と実trust／実機runを分離する。
+この文書は、WVACのOwner trustを安全に完成させ、その後の1回限りのproduction proofへ進むための長期Goal、実装順、権限境界、親task間handoffを定める正本である。
 
-この文書の作成は実装開始、production authorityの有効化、Owner承認、実機操作を意味しない。実装開始にはOwnerからの別の明示指示が必要であり、その指示も本書で定義する実trust、署名、grant、claim、protected root、driver、device、security、reboot、certificate、audio mutationの承認を兼ねない。
+本書の更新は計画作成だけであり、product実装、TPM NV操作、key／trust作成、grant署名、claim、production root、driver／device／security／audio操作、commit、push、または次task作成を開始する指示ではない。
+
+## 0. 立て直した理由
+
+旧計画は`09a2844...`をbaselineとし、V4 authority-to-preflight wiringを次の実装対象としていた。しかしcurrent `main`では次がすでに完了している。
+
+- `4fe8293`: V4 production approval authority wiring
+- `04d48df`: TPM-backed Owner trust administration source candidate
+- `ea50d86`: strict pin collector output validation fix
+
+旧Checkpoint 1–3を残したまま後段だけ追記したため、「計画上の次作業」と「current sourceの次gap」が一致しなくなった。本書は完了済み部分をbaselineへ移し、未実装の`TPM retirement anchor / production mutation port / V4 admission binding`からリレーを再開する。
 
 ## 1. Goalと観測可能な完了
 
 ### 1.1 長期Goal
 
-Windows 11 x64のreview済みexact source／package／tool pinとfreshなprivacy-safe preapproval evidenceに対して、Ownerが保持する署名鍵から発行された一回限りのV4 grantだけがproduction proofを開始できるようにする。その後、別途承認された1回の実機runで、4 endpoint、Cable A/B分離、18 trial、rollback、security状態、既定audioの復元をrunbookどおりに証明する。
+Windows 11 x64のreview済みexact source／package／tool pinとfreshなprivacy-safe evidenceに対して、Ownerが保持するTPM-backed P-256 keyから発行された一回限りのV4 grantだけがproduction proofを開始できるようにする。その後、別途承認された1回の実機runで、4 endpoint、Cable A/B分離、18 trial、rollback、security状態、既定audio復元をrunbookどおりに証明する。
 
-### 1.2 直近のsource-only完了条件
+### 1.2 直近のsource完了条件
 
-直近の節目は次の状態である。
+実trustを作る前のsource milestoneは、Ownerが次を確認できる状態である。
 
-- Git continuityをlive remoteから再確認し、attachedかつcleanな唯一のwriter開始地点が確定している。
-- current sourceのproduction approval gapをfocused first-failで再現している。
-- gapがV4 authority-to-preflight wiringである場合だけ、canonical RunId／signing request、strict signed-envelope ingress、V4 verification、不可逆claim、V4 protected initialization／recoveryを最小vertical sliceとしてproduction compositionへ接続している。
-- V2 fallback、caller boolean、generic CLI／environment bypass、trust-file presenceによる自動有効化、repository private keyが存在しない。
-- source／test／docsだけでtargeted test、必要なfull suite、build、強い独立reviewを完了し、blocking findingが0である。
-- exact private canonical `main`へ監査済み通常pushし、local／remote HEADとtreeが一致し、worktreeがcleanである。
-- 実trust、実key、実grant、実claim、production initialize、OS／driver／device／security／certificate／audio mutationは引き続き`NOT_EXECUTED`、live acceptanceは`NOT_PROVEN`である。
+- production V4 authorityは、TPM monotonic anchor、COMPLETE transition ledger、active trust document、live TPM-backed key SPKIのexact bindingが揃わなければ常にfail-closedになる。
+- volume／imageからold trustとfile ledgerを戻しても、戻らないretirement epochとの差でold rootが再admitされない。
+- TPM NV操作は固定requestと固定command shapeだけから行われ、raw TPM command、任意index、任意path、任意auth、caller-supplied PASSを受け取らない。
+- initial provisioningとdestroy-and-reprovisionは、crash後も同じexact requestだけが再開でき、二重increment、old-root再有効化、silent software／file-only fallbackを起こさない。
+- source／test／docs、targeted test、必要なfull suite／build、強い独立review、private-main push／remote read-back、clean worktreeが揃う。
+- 実TPM NV、実key、実trust、実grant、実claim、production initialize、driver／device／security／audioは引き続き`NOT_EXECUTED`、live acceptanceは`NOT_PROVEN`である。
 
-### 1.3 長期Goalの利用者観測
+### 1.3 長期Goalの実機完了条件
 
-長期Goalの完了は、Ownerが次を確認できたときだけである。
-
-- exact signed RunIdとtarget bindingに一致する一回限りのV4 grant以外ではproduction initializeへ進めない。
-- 同じgrantの別process再利用はdurable claimにより拒否され、消費済みclaimが削除されない。
-- Windows 11 x64で4 endpointがActiveに列挙され、Cable A/Bを独立して選択できる。
+- exact signed RunId／target bindingと一致するV4 grant以外ではproduction initializeへ進めない。
+- 同じgrantの再利用はdurable claimで拒否され、consumed claimは削除されない。
+- Windows 11 x64で4 endpointがActiveに列挙され、Cable A/Bを独立選択できる。
 - short 10秒、5分、30分の順でshared／exclusive × A／B／simultaneousの18 trialが各1回だけPASSする。
-- 最初のhard failureでは残りtrialを停止し、再試行や2回目のinstallを行わずrollbackへ入る。
+- 最初のhard failureで残りtrialを停止し、trial retry、second install、同じ承認によるfix-and-runを行わない。
 - target residue、TESTSIGNING、Secure Boot、BitLocker、既定Playback／Recordingをexact baselineへ復元し、protected receipt indexとsealをread-backできる。
 
 ### 1.4 完了と見なさないもの
 
-- Gitがclean、build成功、source test PASS、fake port／temp root selftest PASSだけの状態
-- V4 verifier、trust loader、claim store、recovery adapterがsourceに存在するだけの状態
-- `UnavailableApprovalAuthority`のままproduction preflightからV4へ到達できない状態
-- trust fileの存在、自己発行grant、test fixture key、caller supplied booleanをOwner承認とみなすこと
-- 非管理者read-backの`null`／unknownを安全な`false`へ変換すること
-- driver load、endpoint列挙、1 trial、rollbackのいずれか一部だけを全体PASSへ昇格すること
+- build、pure test、software TPM／fake port、read-only readinessだけのPASS
+- Platform Crypto ProviderをopenできることをTPM NV permissionの証明とみなすこと
+- disposable NV probeのPASSをproduction index、key custody、trust provisioning、real proofのPASSへ昇格すること
+- file-only epoch、software KSP、test fixture keyへfallbackすること
+- 非管理者またはfailed read-backのunknown／nullを安全なfalseへ変換すること
+- 4 endpoint、1 trial、rollbackの一部だけを全体PASSへ昇格すること
 
 ## 2. Scope、制約、権限
 
-### 2.1 Owner承認なしで実装できる範囲
+### 2.1 現在の計画taskで許可されること
 
-- workspace／repository／Git／GitHub／source／test／docsのread-only確認
-- このProject内のsource、test、diagnostic、documentation、build metadataの変更
-- temp root、fixture P-256 key、fake grant、fake clock、fake process／portを使うpure／source-only test
-- targeted test、`npm test`、必要なRelease build／selftest、独立review
+- current source／test／docs／Git／GitHubのread-only確認
+- 本書だけの更新と読戻し
+- plan候補のread-only独立review
+
+現在taskではproduct source、test、他docsを変更せず、test／build、実機TPM query、machine readiness、commit、push、task handoffを実行しない。
+
+### 2.2 後の明示的な実装指示で開始できるsource-only範囲
+
+- このProject内のsource、test、diagnostic、documentation、build metadata
+- temp root、synthetic TPM transport、software model、fixture P-256 key、fake grant／clock／processを使うtest
+- targeted test、`npm test`、必要なRelease build、強い独立review
 - exact pathだけのstage、local commit、監査済みprivate canonical `main`への通常push、remote／CI read-back
-- clean checkpointから次のユーザー所有親taskを1つだけ作るhandoff
+- clean checkpointから次のユーザー所有Codex taskを1つだけ作るhandoff
 
-### 2.2 現在のsource-only sliceで禁止する作用
+sourceにmutation portや厳密な実行surfaceを実装することは、実機でそのsurfaceを呼ぶ承認ではない。
 
-- `%LOCALAPPDATA%\WvacTest`のproduction trust、claim、run、receipt rootの作成・変更・削除
-- 実private keyの作成、選択、export、保存、登録、外部送信
-- 実public trust document、実signing request、実signed grant、実claim burn、production initialize
-- certificate／private key／certificate store、driver／device／package／service／registryのmutation
-- BCD、TESTSIGNING、`nointegritychecks`、Secure Boot、BitLocker、HVCI／KMCI、Windows security policyのmutation
-- reboot／shutdown、既定または通常audio deviceの変更、実audio stream
-- force push、history rewrite、branch／repository削除、Public化、release、tag、package、Pages、third-party共有、課金、secret登録
+### 2.3 別のOwner exact-scope承認が必要な作用
 
-sourceで不可逆claim semanticsを実装・pure testすることは許可範囲である。実production claimを作成・消費することは許可範囲外である。
+次はそれぞれ別checkpoint・別承認とする。
 
-### 2.3 確認済みの決定
+1. disposable TPM NV probe
+   - production indexとは別のexact NV indexのdefine／read／increment／undefine
+   - probe-owned temporary ledgerによるfile rollback resistance確認
+2. initial Owner trust provisioning
+   - production TPM NV anchor、protected transition ledger、fixed CurrentUser Platform P-256 key、public trust document
+3. exact single production proof
+   - real grant／claim／production root、certificate／package、BitLocker、Secure Boot、TESTSIGNING、reboot、driver／device、18 audio trial、rollback／restoration
 
-- canonical repositoryはprivate `fukamin-lab/windows-virtual-audio-cable`、default branchは`main`である。
-- old handoffの実装候補を要件へ昇格せず、各親taskがcurrent source／test／正本からgapを再特定する。
-- source／test／docs-only sliceに新しいOwner承認を要求しない。
-- production authorityは入力やtrustが欠ける場合にfail-closedでUnavailableを維持する。
-- V2 approvalへのfallback、self-issued authority、trust-file auto-enable、generic command／path／selector／approval surfaceを追加しない。
-- consumed claimはrollbackやcleanupでも削除しない。
-- 実機runでは最初のhard failureで停止し、trial retry、second install、同じ承認を使うfix-and-runを行わない。
+TPM clear、full reimage、platform hierarchy変更、Owner auth変更、HVCI／KMCI変更、`nointegritychecks`、default audio変更、second install／retryは上記のどの承認にも含めない。
 
-### 2.4 Planning assumptions
+### 2.4 確認済みの決定
 
-- `09a2844c...`時点の有力仮説は、V4 source seamは存在するがproduction preflightへ未接続であること。ただし実装要件として確定するのはCheckpoint 2のfirst-fail後だけである。
-- canonical attached `main`は計画作成時点でcleanかつ`origin/main`と一致する。実装開始時に必ずlive fetchして再確認する。
-- 登録済みworktreeが複数存在するため、「別writerがいない」は未証明である。task／worktreeのactive ownershipを実装開始時に確認する。
-- 2026-08-29のprivacy-safe machine read-backは参考snapshotであり、実装開始時またはOwner判断時のfresh evidenceではない。
+- keyはCurrentUserの`Microsoft Platform Crypto Provider`、`ECDSA_P256`、signing-only、non-exportable、non-machine keyとする。
+- public trust pathは`%LOCALAPPDATA%\WvacTest\owner-approval-v1\trust-root.json`、local fixed NTFS／ReFS、no-reparse、Owner+SYSTEM-only ACLとする。
+- file-only retirement epochへfallbackしない。
+- V2 approval、self-issued authority、trust-file auto-enable、caller boolean、generic command／path／selectorを追加しない。
+- consumed claimはrollback／cleanupでも削除しない。
+- old handoffや外部助言をOwner requirementへ昇格せず、各relayがcurrent sourceのfirst-failから始める。
+- real mutation中はhandoffせず、そのtaskがcleanup／安全状態read-backまで所有する。
 
 ### 2.5 実装担当の裁量
 
-次は固定要件と安全境界を満たす範囲で実装担当がcurrent sourceから決める。
+次は上記境界を満たす範囲でcurrent sourceと公式仕様から決める。
 
-- class／method／command名、内部型、file分割
-- focused first-failの正確なtest位置
-- signing requestのcanonical public shapeと出力方法
-- signed envelopeのstrict ingressを既存preflightへ統合する最小構成
-- 同一親taskで複数の小checkpointを完了するか、safe checkpointで交代するか
+- internal class／interface／file分割とexact command名
+- TBS interopとTPM 2.0 command encoder／decoderの責務分割
+- fixed NV index allocation policyとauth policyの候補
+- focused first-failのtest位置
+- source-only checkpointを同じ親taskで連続完了できるか
+
+Microsoft Platform Crypto ProviderはTPM-backed key storageの入口であり、TPM NV lifecycleと同じAPIだと仮定しない。Windows TPM Base Servicesの`Tbsip_Submit_Command`はTPM commandを送れる一方、API成功でもTPM command自体は失敗し得るため、generic raw-command surfaceを公開せず、TPM response codeまで検証する。
 
 ### 2.6 後でOwnerが決めること
 
-source-only clean checkpoint後にだけ、次を別々に判断する。
+今は決定不要である。該当checkpointで、exact stateとdry-runを提示してから次を別々に決める。
 
-1. Public trust provisioningとOwner-held P-256 signing mechanism
-   - 実public trust documentをどのexact path／内容で配置するか。
-   - Owner-held private keyをどの仕組みで作成・保持・使用するか。
-   - repository、prompt、log、handoffへprivate keyを入れない方法。
-2. Exact single real-machine run
-   - exact clean SHA/tree、package/tool pin、preapproval evidence、RunId、grant、対象machine、1 install、18 trial、rollback、security／audio restorationを1つのscopeとして承認するか。
+- disposable probeに使うexact index／auth／最大操作回数／cleanup／残留時の扱いを承認するか
+- real production key／trust／anchorのinitial provisioningを承認するか
+- fresh pin／grant／RunIdへ固定した1 install／18 trial／rollbackを承認するか
 
-推奨は、source-only checkpoint、trust provisioning、exact single runの順で分けることである。承認しない場合はproduction authorityをUnavailableのまま保持し、read-only確認だけを継続する。
+推奨は、disposable probe → source完成 → initial provisioning → exact single runの順で分けることである。どこかで承認しない場合はproduction authorityをUnavailableのまま維持する。
 
 ## 3. Current baseline
 
 ### 3.1 Gitとrepository
 
-`2026-08-30T01:28:50+09:00`の計画作成時に次をread-backした。
+`2026-08-30`の計画再作成時に次をread-backした。
 
-- Repository identity: `fukamin-lab/windows-virtual-audio-cable`, `PRIVATE`, default `main`
-- Remote: `https://github.com/fukamin-lab/windows-virtual-audio-cable.git`
-- `HEAD = origin/main = FETCH_HEAD = 09a2844c72acb999e31cb64036104abcb47cea15`
-- `HEAD tree = origin/main tree = FETCH_HEAD tree = 4e4ec4623472b0acdaf1772ebda36ab813c5658a`
-- canonical root `C:\dev\fukamin\development\windows-virtual-audio-cable`はattached `main`、upstream `origin/main`、ahead/behind `+0/-0`、clean
-- 計画作成に使ったCodex worktreeは同じSHA/treeのdetached HEADで、計画書作成前はclean
-- `.gitmodules`なし、`git ls-tree -r HEAD`のgitlink 0。`git submodule status`自体はhost PATH問題で実行できなかった
-- GitHub Actions workflow 0、対象SHAのrun 0。CIは`NOT_CONFIGURED`でありPASSではない
+- repository: `fukamin-lab/windows-virtual-audio-cable`, `PRIVATE`, default `main`
+- canonical root: `C:\dev\fukamin\development\windows-virtual-audio-cable`
+- `HEAD = origin/main = FETCH_HEAD = ea50d86f63597268ffe32bdb7c2c27a79aaedc12`
+- `HEAD tree = origin/main tree = f1975a19d8abca56fc0db83f056fc36e908bc5b1`
+- attached `main`, upstream `origin/main`, ahead／behind `+0/-0`, plan変更前はclean
+- `.gitmodules`なし、gitlink 0
+- GitHub Actions workflow 0、対象SHA run 0。CIは`NOT_CONFIGURED`でありPASSではない
+- detached／named worktreeが複数残る。削除対象とはみなさず、実装開始時にactive writerを再確認する
 
-この計画書を保存した後、このdetached worktreeには本fileだけのtask-owned差分が残る。source実装のwriterとしては使わない。実装開始後の最初の節目でlive current sourceへ再baseした正確なplan内容をcanonical writerへ取り込み、監査済みcommit／private push／read-backで正本化する。
+本書はtracked fileである。計画task終了時には本書だけの未commit差分が残る。次の実装指示を受けた親はRelay R0でこの差分をcurrent sourceへ再照合し、計画だけを正本化してからproduct sourceへ進む。
 
-### 3.2 Current source facts
+### 3.2 実装済みsource
 
-- `Program.CreateProductionApprovalAuthority()`は無条件に`UnavailableApprovalAuthority.Instance`を返す。
-- production `ProofOperatorService.PreflightAsync`は`ApprovalGrantV2`／`InitializeV2`経路であり、public `PreflightRequest`は`expectedPinSetSha256`だけを受け取る。
-- `OwnerApprovalV4.cs`にはsigned exact RunId、derived target scope、P-256 verification、fixed trust root、durable `CreateNew` claim、trust/time recheck、journal-only V4 initialization、cross-process recovery／cleanup seamが存在する。
-- V4 issuerはpure test用のinjected signer contractであり、production signing command、private-key creation／selection、public trust provisioningは存在しない。
-- trust loader、durable consumer、V4 recovery adapter、journal-only initializerはproduction preflightから到達不能である。
-- dispatcher／executor sourceにはinstall、`RunOneTrial`、rollback、final restoration、receipt index、sealが存在する。次のsource gapを古いdispatcher候補から推測せず、current production entrypointのfirst-failで確定する。
-- `node --test tests/source-contract.test.mjs`は同SHAで14/14 PASSし、production approval factoryが無条件Unavailableであることを固定している。このassertionはsource gapを再現するfirst-failへ置換または拡張するまでは現在契約である。
+- `Program.CreateProductionApprovalAuthority()`は`ProductionOwnerApprovalAuthorityV4.CreateProduction()`を返す。
+- production `preflight --request-stdin`はstrict V4 envelope、fixed trust、irreversible `CreateNew` claim、V4 protected initialization／recoveryへ接続済みである。
+- `OwnerTrustAdministrationV1.cs`にはfixed key policy、signer source、execution request、injected provisioning coordinator、crash resume、admission predicateがある。
+- `OwnerTrustProductionInspectionV1.cs`にはfixed trust／claim／run／residue／keyのread-only inspectとdry-runがある。
+- `Get-WvacV1Readiness.ps1`にはnullable TPM 2.0／Platform KSP P-256 capability fieldがある。
+- current contract testはproduction CLIにowner-trust execute／provision／destroy／sign surfaceがないことを固定している。
 
-### 3.3 Live stateの証拠境界
+### 3.3 Current gap
 
-直前handoffの非管理者privacy-safe read-backでは、platform readiness true、runtime TESTSIGNING false、HVCI configured/running true、KMCI enabled/strict/non-audit true、pending reboot false、target device／package／service 0、bounded legacy certificate-family 0、production receipt／trust／claim root不在、関連process不在だった。
+- `OwnerTrustAdmissionV1`はcoordinator／selftest側にあり、production V4 authorityがloadしたtrustをTPM anchor／COMPLETE ledger／live keyへbindするproduction admission readerはない。
+- `IOwnerTrustRetirementAnchorV1`／`IOwnerTrustMutationPortV1`のproduction implementationがない。
+- TPM NVのfixed index／auth／command／response／rollback contractとproduction portがない。
+- disposable probeのbounded request／dry-run／execute／cleanup evidence surfaceがない。
+- production initial provision／destroy-and-reprovision／signingのpublic command surfaceがない。
+- 実TPM NV permission、cleanup、file rollback resistanceは`NOT_PROVEN`である。
 
-ただしSecure Boot、BitLocker、BCDは非管理者sampleではunknown／`NOT_PROVEN`であり、これはrunbookが要求するfresh elevated 2 sampleを代替しない。計画作成時にはmachine read-backを再実行していない。実trust、grant、claim、production initialize、driver／device／audio／security mutation、live acceptanceはすべて`NOT_EXECUTED`／`NOT_PROVEN`である。
+### 3.4 証拠の限界
 
-### 3.4 最小canonical read set
+この計画taskはsource test、build、machine readiness、TPM capability queryを再実行していない。前taskの最終報告は引継ぎ情報であり、本書ではcurrent Git/sourceで読み戻した事実以外をcurrent PASSへ昇格しない。
 
-各親taskは全履歴ではなく、現在の目的に必要な最小集合を読む。
+実key、trust、grant、claim、RunId、production root、driver／device／service／registry／certificate、BCD／TESTSIGNING／Secure Boot／BitLocker／HVCI／KMCI、reboot、audioはすべて`NOT_EXECUTED`／`NOT_PROVEN`として開始する。
 
-- `FUKAMIN_WORKSPACE.json`、workspace／governance／development／Project／HOUGA規則
+### 3.5 最小read set
+
+各親taskは全履歴を読まず、現在checkpointに必要な最小集合を読む。
+
+- workspace／governance／development／Project／HOUGA規則
 - `PROJECT_SEED.md`
-- 本書 `RELAY_IMPLEMENTATION_PLAN.md`
-- `tests/live/Wvac.ProofOperator/Program.cs`
-- `tests/live/Wvac.ProofOperator/StateCoordinator.cs`
-- `tests/live/Wvac.ProofOperator/Contracts.cs`
-- `tests/live/Wvac.ProofOperator/CommandLineHost.cs`
+- 本書
+- `OWNER_TRUST_PROVISIONING_V1.md`
+- `tests/live/Wvac.ProofOperator/OwnerTrustAdministrationV1.cs`
+- `tests/live/Wvac.ProofOperator/OwnerTrustProductionInspectionV1.cs`
 - `tests/live/Wvac.ProofOperator/OwnerApprovalV4.cs`
-- `tests/source-contract.test.mjs`
-- `README.md`
-- `X64_FRESH_PROOF_RUNBOOK.md`
+- `tests/live/Wvac.ProofOperator/Program.cs`
+- `tests/live/Wvac.ProofOperator/CommandLineHost.cs`
+- current focused tests
+- 実機checkpointだけ`X64_FRESH_PROOF_RUNBOOK.md`
 
-## 4. 親task、子agent、writerの契約
+## 4. Relay map
 
-- 「relay」はユーザー所有Codex親task間の逐次handoffである。子agentはrelay先の代用にしない。
-- 各親taskがGoal、権限境界、Git continuity、設計判断、検証、commit／push、handoffを所有する。
-- 同じworktreeのwriterは常に1人。通常は親だけをwriterとする。
-- current-source／first-failの限定調査にread-only childを最大1体、候補差分の独立reviewに実装者とは別のread-only childを最大1体使える。
-- 子はcommit、push、user-owned task作成、handoff、Owner承認判断を行わず、証拠またはfindingだけを親へ返す。
-- 子へ限定実装を委任する場合だけ、対象fileを明示したsole-writer leaseを渡し、その間は親と他の子が一切編集しない。
-- 高riskなauthority wiringは、実装後に強い別context reviewを必須とする。複数の重大な設計案がcurrent sourceから残る場合だけ、最初の書込み前にread-only設計reviewを行う。
-- 1 checkpointを機械的に1 taskへ固定しない。同じ親がcontextと安全性を保てるなら複数の小checkpointを完了できる。
-- routine test、commit、経過時間、進捗報告だけでは交代しない。meaningful acceptance、phase／blocker変化、またはProjectのcontext rotation条件で交代する。
+| Relay | Outcome | Authority | Handoff |
+|---|---|---|---|
+| R0 | 本書をcurrent private `main`へ正本化 | 後の実装開始指示 | clean push後にR1 task |
+| R1 | anchor未接続のV4 authorityを先にfail-closed化 | source-only | clean push後にR2 task |
+| R2 | fixed TPM NV transport／anchor contractをsource-onlyで完成 | source-only | clean push後にR3 task |
+| R3 | disposable probe toolとOwner判断packetを完成、実行しない | source-only | clean push後にOwner判断task |
+| R4 | exact disposable NV probeを1回実行し完全cleanup | 別Owner承認 | safe cleanup後にR5 task |
+| R5 | production provisioner／signer／admissionをsource-onlyで完成 | source-only | clean push後にR6 task |
+| R6 | initial provisioningのfresh read-only判断材料を提示 | read-only | Owner判断で停止 |
+| R7 | exact initial provisioningを1回実行 | 別Owner承認 | COMPLETE read-back後にR8判断task |
+| R8 | exact single production proofとrestoration | さらに別Owner承認 | 途中handoff禁止 |
+
+1 relayを機械的に1 taskへ固定しない。ただし各行のmeaningful acceptanceを完了したらProjectのrotation契約に従い、次のユーザー所有taskを1つだけ作る。R4、R7、R8はmachine mutation開始からcleanup／restorationまで必ず同じ親taskが所有する。
 
 ## 5. Relay checkpoints
 
-### Checkpoint 0 — 計画の正本化とGit再開地点の確定
+### R0 — 計画の正本化
 
 #### Outcome
 
-本書をlive current `main`へ安全に取り込み、source実装を開始できる唯一のwriter地点を確定する。product sourceは変更しない。
+本書だけをcurrent `main`へ取り込み、次のsource writer開始地点をremoteから一意に読める状態にする。product sourceは変更しない。
 
-#### 手順
+#### Steps and verification
 
-1. workspace identity、Project ID、registry entry、owning unit、canonical root、Git common dirをread-only再確認する。
-2. `git fetch origin main`後にGitHubのowner/name、PRIVATE visibility、default branch、remote URL、`origin/main` SHA/treeをread-backする。
-3. `git worktree list --porcelain`、canonical attached `main`、現在task一覧、各candidateのbranch／HEAD／staged／unstaged／untrackedを確認し、active writerを1人に固定する。
-4. canonical attached `main`がcleanかつlive `origin/main`と一致する場合は、そこをwriter開始地点として優先する。
-5. canonical `main`が安全に使えない場合だけ、live `origin/main`由来の名前付き`codex/<purpose>` branch／isolated worktreeを作る。既存worktreeやbranchを削除、reset、stash、force checkoutしない。
-6. 本書の内容をcurrent sourceへ照合し、baseline driftがあれば事実部分だけ更新する。
-7. 本書だけをexact stageし、diff、secret／machine-specific value、`git diff --cached --check`を確認してlocal commitする。
-8. Projectのstanding authorizationに従い、private canonical `main`への通常fast-forward pushを監査し、remote HEAD/tree、CI、clean statusをread-backする。
-
-#### Verification
-
-- local／remote HEADとtree一致
-- staged／unstaged／untrackedが空
-- 本書がGit管理され、次親がrelative pathだけで読める
-- product source差分なし
-- CIはworkflowがなければ`NOT_CONFIGURED`
+1. live fetch、repository identity、branch／HEAD／tree、active task／worktree、dirty ownershipを再確認する。
+2. 本書のbaselineをcurrent sourceへ照合し、driftがあれば事実部分だけ修正する。
+3. 本書だけをstageし、diff、secret／machine-specific raw value、`git diff --cached --check`を確認する。
+4. local commit、監査済みprivate-main push、remote HEAD／tree、CI、clean statusをread-backする。
 
 #### Safe handoff
 
-clean private-main checkpointが成立したら、次のユーザー所有親taskを1つだけ作る。outgoingはtask作成後に編集、commit、pushを行わない。incomingがlive fetchとcontinuityを確認するまでwriterは空席とし、確認後にincomingだけがwriterになる。
+product差分なし、local／remote一致、worktree cleanでR1の次taskを1つ作る。outgoingは作成後にwriterを放棄する。
 
-### Checkpoint 1 — current-source first-fail
-
-#### Outcome
-
-production authorityの現在gapと、変更してはいけないsecurity invariantを証拠で固定する。V4 wiringはこの時点まで仮説である。
-
-#### 手順
-
-1. Checkpoint 0のclean remote baselineから開始し、handoff proseではなく本書、Project正本、current entrypoint、current testを読む。
-2. focused source contractまたは最小integration testで次を再現する。
-   - public production pathが無条件Unavailableである。
-   - public preflightがV2 authority／initializationだけに接続されている。
-   - strict V4 signed-envelope ingressとproduction RunId／signing-request ingressが存在しない。
-3. dispatcher／executorの現在到達可能actionを再確認し、authority activation以外の先行gapがないか反証する。
-4. 再現したgapとinvariantだけを候補vertical sliceとして固定する。
-
-#### 分岐
-
-- 仮説どおりならCheckpoint 2へ進む。
-- 既に解消済み、別gap、またはsource／正本が矛盾する場合は旧候補を破棄する。product codeを変更せず、本書のbaseline／次checkpointを更新してclean checkpointを作る。
-- deterministic first-failを作れない場合は推測実装せず停止する。
-
-#### Safe state
-
-first-failは同じ親task内で最小実装へ進み、意図的な赤test、未完了差分、未review差分をhandoffしない。安全な別仮説が確定した場合だけ、docs-only clean checkpointで交代できる。
-
-### Checkpoint 2 — conditional source-only V4 authority activation
-
-#### Preconditions
-
-- Checkpoint 1でcurrent production gapが再現済み。
-- source／test／docs-onlyで閉じる設計が確定済み。
-- 実trust、実key、実grant、実claim、production root、OS mutationを必要としない。
-
-#### Required behavior
-
-1. read-only preapproval evidenceから、fresh lowercase UUIDv4 RunIdとexact source／observer commit/tree、pin、preapproval evidence、proof operations、derived target scopeへbindしたcanonical signing requestを作る。
-2. production processはbounded strict schemaのsigned V4 envelopeだけを明示入口から受け取る。generic path、command、environment boolean、caller-supplied pass、V2 grantは受け取らない。
-3. fixed production trust rootをstrictにpin／parseし、P-256 key ID、trust identity、revision、validity、revocation、grant signature、expiry、RunId、target、source／pin／proof bindingを再検証する。
-4. verification成功後だけexact claimを`CreateNew`＋write-throughで不可逆にburnする。
-5. final fresh trust/time check後、同じlease内でV4 protected-journal initializationまたは既存V4 recoveryを同期実行する。
-6. V4 pathを`ApprovalGrantV2`へ変換せず、V2 cleanup／initializationへfallbackしない。
-7. claim後のcrash／I/O failureではauthenticated V4 recovery／cleanupだけを許可し、consumed claimを削除しない。
-8. 入力なし、trustなし、malformed／expired／revoked／replayed／binding mismatch、claim ambiguity、unsafe root、unexpected layoutはすべてfail-closedで`approval_required`または安全な`state_unavailable`へ閉じる。
-9. production wiringはprotected journal initializationまでしか権限を与えず、同じpublic callでworkflow advance、driver、device、certificate、security、audio mutationを開始しない。
-
-#### Minimum negative tests
-
-- trust fileの存在だけでは有効化されない
-- envelopeなし、unknown property、oversize、wrong schema、wrong P-256 key、bad signature
-- wrong source／observer SHA/tree、pin、preapproval、proof operations、RunId、target scope
-- expired、not-yet-valid、revoked trust／grant、revision drift
-- same-process二重consume、別process競合、torn claim、restart replay
-- claim後／initialize前のtrust変更またはexpiry
-- V2 fallback、caller boolean、CLI／environment bypass、repository private keyの不存在
-- recovery各crash境界と「consumed claimを削除しない」
-- initialization success後も外部OS mutationが`NOT_EXECUTED`
-
-#### Likely files, not an exhaustive write list
-
-- `tests/live/Wvac.ProofOperator/Program.cs`
-- `tests/live/Wvac.ProofOperator/StateCoordinator.cs`
-- `tests/live/Wvac.ProofOperator/Contracts.cs`
-- `tests/live/Wvac.ProofOperator/CommandLineHost.cs`
-- `tests/live/Wvac.ProofOperator/OwnerApprovalV4.cs`
-- corresponding C# selftests／process fixtures
-- `tests/source-contract.test.mjs`
-
-実装前にcurrent sourceからより小さい責務分割が判明した場合はそれを優先する。上記fileを機械的に全変更しない。
-
-### Checkpoint 3 — verification、review、docs、clean private-main checkpoint
-
-#### Verification order
-
-1. new focused first-fail／negative tests
-2. affected C# selftest groupとcross-process tests
-3. `node --test tests/source-contract.test.mjs`
-4. `npm run test:core`
-5. `npm run test:csharp`
-6. `npm run test:native`。source変更と無関係なら既存有効証拠を再利用できるが、skipped理由を残す
-7. riskと変更範囲に応じたRelease build／warning確認
-8. 最終候補に対する強いread-only独立review
-9. finding修正後のaffected testsと必要なfull `npm test`再実行
-
-結果は`PASS / FAIL / SKIP / NOT_EXECUTED / NOT_PROVEN / NOT_CONFIGURED`を区別する。review前のfull-suite結果をreview修正後の最終証拠へ流用しない。
-
-#### Review focus
-
-- public call boundaryとstrict untrusted input parsing
-- authorization linearization、trust lease、expiry／revocation race
-- verify → irreversible claim → V4 initialize／recoveryの順序
-- cross-process replay、commit-before-throw、torn-state recovery
-- V2 fallback／self-issued authority／generic selectorの不存在
-- claim後も外部mutationを開始しない型・composition境界
-- secret、private key、raw machine identity、private evidenceの非混入
-
-#### Documentation
-
-`PROJECT_SEED.md`、`README.md`、`X64_FRESH_PROOF_RUNBOOK.md`、source contractをcurrent behaviorへ同期し、次を明記する。
-
-- source wiring PASSはlive authority proofではない
-- 実trust／grant／claim／initializeは`NOT_EXECUTED`
-- driver／device／security／audio／rebootは`NOT_EXECUTED`
-- live acceptanceは`NOT_PROVEN`
-- CIがない場合は`NOT_CONFIGURED`
-- 次はOwner判断材料の提示であり、trust provisioningや実機runの自動開始ではない
-
-#### Delivery and safe handoff
-
-- exact pathだけstage
-- staged／unstaged／untrackedを分離確認
-- `git diff --cached --check`
-- secret、certificate／private key、machine-specific values、raw log、generated binary、signed package、unrelated fileを監査
-- local commit、live remote drift再確認、private canonical `main`への通常fast-forward push
-- remote HEAD/treeとclean statusをread-back
-- CI 0なら`NOT_CONFIGURED`
-
-すべて成立して初めてsource-only milestone完了とし、Owner判断準備の次親taskを1つ作る。
-
-### Checkpoint 4 — Owner判断材料のread-only準備
-
-2026-08-30 current delta: `OWNER_TRUST_PROVISIONING_V1.md`のsource candidateは、read-only TPM 2.0／Platform KSP P-256 capability、fixed key policy、production inspect／prepare／dry-run、injected provision／sign／key-loss reprovisionとcrash matrixまでを追加した。restore rollbackを防ぐproduction TPM NV anchor、mutation port、V4 authority admission bindingは未実装である。したがってCheckpoint 4の停止境界を維持し、file-only fallbackや実trust作成へ進まない。
+### R1 — production V4 authorityのanchor admission interlock
 
 #### Outcome
 
-実trust provisioningを行う前に、Ownerが日常の言葉で比較できるexact選択肢とriskを提示して停止する。
+fixed trust fileが存在し署名が正しくても、authenticated anchor admissionがUnavailable／unknown／mismatchならproduction preflightはclaim作成前にfail-closedになる。
 
-#### 手順
+#### First-fail and minimum change
 
-1. source-only checkpointのprivate remote SHA/tree、package/tool pin、CI状態をfresh read-backする。
-2. exact commandがread-onlyであることを確認してから、runbookが要求するfresh elevated readiness 2 sample、recovery material access、audio snapshot／probe、observer preflight、target／production root absenceを確認する。
-3. unknown／null／drift／residue／pending rebootを安全値へ昇格しない。
-4. public trust documentのexact schema／path／ACL／revisionと、Owner-held P-256 signing mechanismの候補を具体化する。
-5. real trust provisioningのexact変更、変わらない状態、risk、rollback／revocation、代替「Unavailable維持」を説明する。
+1. current production authorityが`OwnerTrustAdmissionV1`を参照しないことをfocused testで再現する。
+2. loaded trustのroot ID、document digest、key digest／live SPKI、retirement epoch、COMPLETE ledgerを再照合するstrict admission seamを追加する。
+3. final fresh admission checkを共有admission lease内で行い、そのleaseを不可逆claim burnからprotected-journal initialize／recovery完了まで保持する。provisioning側は同lease中にexclusive mutation leaseを取得できず、`PREPARED`記録やepoch advanceを開始できない。
+4. production anchor readerが未実装の間は明示的Unavailableを返す。trust-file presenceだけで有効化しない。
+5. claim burn、V4 recovery、workflow advance、OS mutationの既存順序を変えない。
+
+#### Required negative tests
+
+- no anchor、unknown anchor、pending transition、lagging／future ledger、retired root、trust digest drift、key digest drift
+- restored old trust＋old ledger、wrong epoch、foreign completion
+- admission確認直後、claim直前、TPM increment直後、`RETIRING`直前の競合で、old trustのclaim到達またはmutation同時進行を拒否する
+- admission failure前にclaim／run root／external mutationが0
+- V2 fallback、caller boolean、generic selector、file-only fallbackがない
+
+#### Safe handoff
+
+targeted C#／Node、必要なfull suite／build、強い独立review、docs同期、private-main push／remote read-back、clean worktreeでR2へhandoffする。
+
+### R2 — fixed TPM NV transportとproduction anchor contract
+
+#### Outcome
+
+TPM NVを扱うsourceが、固定index／auth／command shape、strict TPM response validation、no-retry／crash semanticsを持つ。public mutating commandはまだ作らず、実TPMは触らない。
+
+#### Work
+
+1. Microsoft TBSとcurrent TPM 2.0 primary specificationから、必要なread-only capability、NV define、read、increment、undefineのexact command／auth／response contractを固定する。
+2. generic byte bufferやcaller-selected command codeを受け取らないbounded transportを実装する。
+3. TBS API successとTPM response successを分離し、unknown／auth failure／index conflict／partial outcomeをfail-closedに分類する。
+4. production indexとdisposable probe indexを分離し、既存indexを上書き／再利用しないallocation policyをdocsへ固定する。
+5. injected transportでcounter、wrong index、response truncation、TPM error、process crash、double increment、undefine ambiguityをtestする。
 
 #### Stop
 
-このtaskではtrust root、key、grant、claim、run rootを作らない。Owner承認前にtrust provisioning taskを先行作成しない。
-
-### Checkpoint 5 — 条件付きpublic trust provisioning
-
-このcheckpointはOwnerがexact scopeを承認した場合だけ開始する。
-
-#### Scope例
-
-- fixed `%LOCALAPPDATA%\WvacTest\owner-approval-v1`のpublic trust rootと必要なprotected directoryだけを作成
-- Owner+SYSTEM-only ACL、local fixed NTFS／ReFS、no-reparse、public SPKI／key digest／trust UUID／revision／validityをread-back
-- Owner-held P-256 private keyはrepository、working tree、prompt、log、handoff、run rootへ保存しない
-- 実grant、実claim、production initialize、driver／device／security／audio mutationは行わない
+fixed CurrentUser／elevated Owner境界で必要なauth modelを仕様から一意に決められない、generic command surfaceが必要、またはcleanup不能riskを限定できない場合はport実装を推測せず停止する。
 
 #### Safe handoff
 
-trust stateとrevocation／rollback方法がread-backでき、active grant／claim／runがなく、Git clean、pending cleanupなしの場合だけ次のOwner判断へ移る。曖昧なkey custody、trust revision、ACL、path safetyがあれば停止する。
+source-only tests／review／docs／clean private-main checkpointでR3へhandoffする。
 
-### Checkpoint 6 — 条件付きexact single real-machine run
+### R3 — disposable NV probe surfaceとOwner判断packet
 
-このcheckpointはfresh evidenceと別のOwner exact-scope承認後だけ開始する。claim burnからrollback、security／audio restoration、receipt sealまで1つの親taskが所有し、途中handoffしない。
+#### Outcome
 
-#### Fixed rules
+production index、key、trustを一切使わず、後でOwnerがexact比較できるprobe dry-runと、承認された場合だけ呼べるbounded execute／cleanup surfaceをsource／testまで完成させる。このrelayでは実行しない。
 
-- exact clean SHA/tree、pin、preapproval evidence、Owner-signed grant、RunId、target、1 install、18 trialを固定
-- grant verify後のclaim burnは不可逆。claimを削除しない
+#### Fixed probe properties
+
+- production indexとは異なるexact disposable index 1件
+- maximum one define、bounded increment、read-back、old temporary ledger restore rejection、one undefine
+- generic index／auth／command／path／environment overrideなし
+- exact state digest、approved plan digest、source commit/tree、expected absenceへbind
+- first failureでforward停止し、同taskでexact cleanupとabsence read-backへ移る
+- TPM clear、別index探索、retry、production key／trust／grant／claim／run root作成なし
+
+#### Verification and decision packet
+
+- synthetic successful cleanup、define後crash、increment後crash、undefine ambiguity、foreign index、wrong auth、stale plan
+- probe PASSが証明する範囲と、production readinessを証明しない範囲
+- exact command、対象、変わる状態、変わらない状態、risk、cleanup、残留時のincident手順、代替「Unavailable維持」
+
+候補をclean private-mainへpushした後、Owner判断用taskを1つ作って停止する。承認前にR4を実行しない。
+
+### R4 — 条件付きdisposable NV probe
+
+OwnerがR3のexact scopeを承認した場合だけ開始する。
+
+1つの親taskがfresh preflightからdefine、increment、temporary old-ledger restore rejection、undefine、absence read-backまで所有する。途中handoff、別index、second define、mechanical retryを行わない。
+
+PASSできるのは、target machineでのexact auth／command permission、expected monotonic behavior、file rollback rejection、exact probe index cleanupだけである。production index、production key／trust、TPM clear／reimage recovery、grant／claim、real proofは`NOT_PROVEN`のままにする。
+
+index残留、undefine outcome不明、unexpected TPM state、auth hierarchy drift、別index影響があればR5へhandoffしない。TPM clearで片付けず、exact evidenceを保持してOwnerへincidentとして戻す。
+
+### R5 — production trust administration vertical slice
+
+#### Preconditions
+
+- R4がexact disposable index absenceまでPASSしている。
+- current sourceから同じproduction gapをfocused first-failで再現できる。
+- R4 evidenceからproduction auth／response contractを一意に固定できる。
+
+#### Outcome
+
+production TPM NV anchor、protected transition ledger、fixed Platform P-256 key、public trust、strict signer、V4 admissionを1本のfail-closed vertical sliceとしてsource／test／docsへ接続する。実production stateは作らない。
+
+#### Required behavior
+
+1. read-only inspect／prepare／dry-runはexact state／plan digestを返し、mutationしない。
+2. executeはstrict `WVAC_OWNER_TRUST_EXECUTION_REQUEST_V1`とcurrent state／plan／epoch／trust bindingが一致した場合だけ開始する。
+3. `PREPARED` → TPM epoch advance → `RETIRING` → old trust retire → old key destroy → new key／trust → read-back → `COMPLETE`の順を維持する。
+4. initial provisioningではold trust／keyがないこと、reprovisionではexact current trust bindingを要求する。
+5. V4 authorityはproduction anchor、COMPLETE ledger、active trust、live key SPKIの一致後だけadmitする。
+6. final fresh admission checkからclaim burn／protected-journal initialize完了まで共有admission leaseを保持し、その間provisioning mutationの`PREPARED`／epoch advanceを排他する。
+7. signerはfixed keyだけをopenし、canonical signing request以外を署名しない。
+8. no software KSP、no file-only epoch、no trust auto-enable、no generic TPM／path／command fallback。
+
+#### Verification
+
+- every mutation boundaryのcrash／exact resume
+- increment直後かつRETIRING前、commit-before-throw、double increment、foreign completion
+- admission直後／claim直前とprovisioning lease取得／epoch advanceの競合線形化
+- old trust＋old key＋old ledger restore rejection
+- live SPKI recompute、trust drift、claim／run／active lease／residue veto
+- no real TPM／key／trust／grant／claim／run／OS mutation
+- targeted tests → `npm run test:core` → `npm run test:csharp` → affected native/build → strong independent review → necessary full `npm test`
+
+docs同期、監査済みprivate-main push、remote read-back、clean worktree後にR6へhandoffする。
+
+### R6 — initial provisioningのOwner判断材料
+
+read-onlyだけでprivate canonical SHA/tree、pin、CI、elevated readiness 2 sample、TPM／provider／P-256／anchor、fixed production index／key／trust／claim／run／residue、active lease／pending transition／cleanup、exact inspect／prepare／dry-runをfreshに確認する。
+
+unknown／null／drift／residueを安全値へ昇格しない。Ownerへ、今決めること、推奨、exact operation、変わる／変わらない状態、不可逆risk、recovery、代替「Unavailable維持」を提示し、R7を実行せず停止する。
+
+### R7 — 条件付きinitial provisioning
+
+OwnerがR6のexact scopeを承認した場合だけ、同じ親taskが開始からCOMPLETE read-backまで所有する。
+
+- production TPM NV anchorとprotected transition ledger
+- fixed CurrentUser Platform P-256 non-exportable signing key
+- fixed public trust directory／document
+- exact signer challengeとadmission read-back
+
+grant、claim、RunId、production run root、driver／device／certificate store、registry／service、BCD／Secure Boot／BitLocker／HVCI／KMCI、reboot、default audioは変えない。
+
+crash後は同じexact requestだけを再開し、second requestを発行しない。epochは減らせない。誤ったnew trustはretireし、keyをdestroyし、さらに高いepochで別承認のreprovisionを行う。pending transition、active lease、unknown key／trust／anchor、claim、run root、residueがある間はhandoffしない。
+
+COMPLETE、anchor／ledger／trust／live key一致、claim 0、run rootなし、cleanupなしをread-backした場合だけ次のOwner判断taskへ移る。
+
+### R8 — 条件付きexact single production proof
+
+fresh pin／preapproval evidence、exact RunId／grant、target、1 install、18 trial、rollback／restorationをまとめた別Owner承認後だけ開始する。claim burnからreceipt sealまで1つの親taskが所有し、途中handoffしない。
+
 - 最初のhard failureで残りtrial停止
 - trial retry、second install、別target、同じ承認によるfix-and-runなし
-- journal-driven exact rollbackを続け、target cleanup uncertaintyがあってもauthenticated security restorationを遅らせない
-- ambiguous selector／journal／process／security stateでは対象を推測して触らない
-- rollback、TESTSIGNING／Secure Boot／BitLocker、既定audio復元、receipt index／sealのread-backまで同じ親taskが所有
-- Zoom／Voice AIの実account、実meeting、外部音声送信はこの承認に含めない
+- ambiguous selector／journal／process／security stateでは推測して対象を触らない
+- authenticated rollback、TESTSIGNING／Secure Boot／BitLocker、既定audio復元、receipt index／sealまで継続
+- Zoom／Voice AIのreal account、meeting、第三者audio送信は対象外
 
-#### Completion or incident state
+全proofとrestorationが揃った場合だけ長期Goalを評価する。unknownが1つでもあればoverall `NOT_PROVEN`とし、同じtaskで安全に可能なrollback／restorationを継続する。active mutation、pending cleanup、temporary security／audio stateがすべて閉じた場合だけprotected evidenceを保持してincident handoffする。hard session／tool failureで同じtaskによる安全継続が不可能な場合だけ、Project契約の`EMERGENCY_HANDOFF`を使う。
 
-全proofとrestorationが揃えばlong-term Goalを評価する。いずれかがunknownならoverall `NOT_PROVEN`とし、protected evidenceを保持してincident handoffする。cleanupや再試行で不確実性を隠さない。
+## 6. Verification and review contract
 
-## 6. Compact relay execution contract
+source relayは変更箇所に近いfirst-failから始め、次の順で必要範囲まで広げる。
 
-1. 本書を長期Goal、scope、順序、権限境界の正本とする。current source evidenceで近接checkpointだけを更新できる。
-2. 各親taskはmeaningful safe checkpointまでだけ実装・検証し、contextが不確かになる前に交代する。
-3. outgoingはGit、artifact、verification、machine stateをincomingが独立read-backできる状態にする。
-4. 次taskが必要な場合だけ`handoff-codex-task`またはhostの専用task作成機構を使い、次の1 taskだけを作る。未来taskのqueueを作らない。
-5. subagentをuser-owned relay taskの代用にしない。
-6. outgoingはhandoff直前まで唯一のwriterであり、task作成後は一切書かない。incomingはlive fetch／identity／safe baseline確認後だけ唯一のwriterになる。
-7. handoff packetへ会話全文、本書全文、raw tool output、secret、private evidence、無関係なrepository情報を複製しない。
-8. taskが変わっただけでは高コストtest／readbackを再実行しない。source、assumption、environment、evidence validityが変わった場合だけ再検証する。
-9. active system mutation、rollback、reboot、一時security／audio state、run-owned key／certificate／package、未閉鎖RunIdがある間はhandoffしない。
+1. focused first-fail／negative tests
+2. affected C# selftests／cross-process fixtures
+3. relevant Node contract tests
+4. `npm run test:core`
+5. `npm run test:csharp`
+6. affected native test／Release build
+7. auth／untrusted input／TPM／crash orderingを対象とする強いread-only独立review
+8. finding修正後のaffected testsと必要なfull `npm test`
+
+結果は`PASS / FAIL / SKIP / NOT_EXECUTED / NOT_PROVEN / NOT_CONFIGURED`を区別する。taskが変わっただけで高コスト証拠を再実行せず、source、assumption、environment、evidence validityが変わった場合だけ再検証する。
+
+## 7. Compact relay execution contract
+
+1. 本書を長期Goal、scope、順序、権限境界の正本とする。current evidenceで近接relayだけを更新できる。
+2. 各親taskはcurrent sourceのfirst-failから開始し、meaningful safe checkpointまで実装・検証する。
+3. safe checkpoint成立後は`handoff-codex-task`またはhostの専用task機構で次のユーザー所有taskを1つだけ作る。未来taskのqueueを作らない。
+4. subagentをuser-owned relay taskの代用にしない。
+5. outgoingはhandoff直前まで唯一のwriterとし、次task作成後は編集／commit／push／system mutationを行わない。
+6. incomingはworkspace／Project／GitHub identity、live remote、branch／SHA／tree、clean status、machine safe baselineを独立read-back後だけ唯一のwriterになる。
+7. handoff packetへ会話全文、本書全文、raw tool output、secret、private evidence、machine-specific raw valueを複製しない。
+8. active TPM／key／trust／claim／run／rollback／reboot／cleanup／temporary security/audio stateがある間はhandoffしない。
+9. task作成が曖昧に失敗した場合はlist/read-backして重複作成を防ぐ。
 10. すべてのhandoff packetを次の意味で終える。
 
 > このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。
@@ -395,60 +396,52 @@ trust stateとrevocation／rollback方法がread-backでき、active grant／cla
 ### Minimum handoff packet
 
 - 目的と利用者が観測できる完了条件
-- 本書path、baseline revision、current completed checkpoint
-- canonical repository／visibility／branch／local HEAD／remote HEAD／tree／status
+- 本書path、baseline revision、completed relay
+- repository／visibility／branch／local HEAD／remote HEAD／tree／status
 - completed change、test、build、review、docs、CI outcome
 - `PASS / FAIL / SKIP / NOT_EXECUTED / NOT_PROVEN / NOT_CONFIGURED`
-- 未確認事項、棄却した仮説、再試行禁止事項
+- 未確認、棄却hypothesis、再試行禁止事項
 - 次のexact action、最小read set、write scope
-- current sole-writer state
-- privacy-safe machine baselineの有効範囲
-- Owner boundaryと停止条件
+- sole-writer stateとOwner boundary
+- privacy-safe machine evidenceの有効範囲
 
-## 7. Safe checkpoint条件
+## 8. Safe checkpoint条件
 
 通常handoffには次をすべて要求する。
 
-- live fetch後にcanonical private repository、branch、HEAD、treeを確認済み
+- live fetch後のcanonical private repository、branch、HEAD、treeが一致
 - task-owned commitがprivate `main`へ通常push済み
-- local／remote HEADとtree一致
-- staged、unstaged、untrackedが空
-- targeted test、必要なfull suite／buildがPASSまたは根拠付きSKIP
+- staged／unstaged／untrackedが空
+- targeted tests、必要なfull suite／buildがPASSまたは根拠付きSKIP
 - 独立reviewのblocking finding 0
 - docs／source contract同期済み
-- secret、private key、machine-specific raw value、raw log、generated binary、signed package、unrelated fileの混入なし
+- secret、private key、raw machine identity、raw log、generated binary、signed package、unrelated fileの混入なし
 - active mutation、run、rollback、cleanup、reboot、proof captureなし
 - next action、writer、Owner boundaryが一意
 
-実機run開始後はsafe checkpointを途中に作らず、rollbackと安全状態復元まで同一taskが所有する。
+R4、R7、R8はmachine mutation途中にsafe checkpointを作らない。
 
-## 8. Stop conditions
+## 9. Stop conditions
 
 次のいずれかでfail-closedに停止する。
 
 - workspace marker、Project ID、registry、canonical root、Git common dir、GitHub identityの欠落／不一致
-- detached worktreeのままsource編集を開始しようとしている
-- dirty／untrackedの所有者不明、同一fileの混在差分、別writer、branch占有競合
-- local／remote SHA/treeのdrift、non-fast-forward、unexpected branch／remote、submodule／nested repositoryの不明状態
-- current sourceが計画baselineと異なり、gapをfocused first-failで再現できない
-- old handoff候補しか根拠がなく、現在のdispatcher／entrypointが別のgapを示す
-- production input／trust／RunId／signing request／claim／recovery sequencingが一意に定まらない
-- 実trust前のsigner／key custody／provisioning choiceがない
-- real stateにunknown／drift／residue／pending reboot／active process／active runがある
+- dirty／untrackedの所有者不明、同一fileの混在差分、別writer、branch／worktree競合
+- local／remote SHA/tree drift、non-fast-forward、unexpected remote、nested repository状態不明
+- current sourceで計画したfirst-failを再現できず、old handoff候補しか根拠がない
+- production admissionがanchorなしでも成立する状態を残したままprovisioningへ進もうとしている
+- TBS raw command、arbitrary NV index／auth／path、software／file-only fallbackが必要になる
+- probe index／auth hierarchy／cleanup／residueの扱いが一意に定まらない
+- R4、R7、R8のOwner exact-scope承認がない
+- real stateにunknown、drift、residue、pending reboot、active process／lease／transition／runがある
+- TPM NV operation後のoutcomeまたはcleanupが不明
+- TPM clear／full reimage／platform hierarchy変更が必要になる
 - irreversible claim後、journal／selector／process／rollback stateが不明
-- scopeを実trust、key、grant、claim、protected root、driver、device、security、reboot、certificate、audioへ広げるOwner exact-scope承認がない
-- task作成機構が使えず、安全なrelayを作れない
 - 同じ入力／前提で2回失敗し、groundedな別手段なしに3回目を繰り返そうとしている
 - secret、private key、private raw evidence、machine-specific identityの保存／外部送信が必要になる
 
-## 9. 実装開始指示の解釈
+## 10. 後の実装開始指示の解釈
 
-Ownerが後で「この計画で実装して」と指示した場合、Checkpoint 0からsource-only clean checkpointまでの開始を意味する。これは次を意味しない。
+Ownerが後で「この計画で実装して」と指示した場合、R0から開始し、Owner判断が不要なsource-only relayをclean checkpointごとに逐次handoffしてR3まで進めることを意味する。
 
-- public trust provisioningの承認
-- Owner-held private keyの作成／選択／使用承認
-- real signed grant、claim burn、production initializeの承認
-- driver／device／certificate／security／reboot／audio mutationの承認
-- exact single real-machine runの承認
-
-source-only checkpoint後はCheckpoint 4で判断材料を提示し、Ownerの新しいexact-scope指示を待つ。
+これはR4 disposable NV probe、R7 initial provisioning、R8 real production proofの承認を意味しない。それぞれ直前のtaskがexact state／command／risk／cleanup／代替を提示し、Ownerの新しいexact-scope指示を待つ。
