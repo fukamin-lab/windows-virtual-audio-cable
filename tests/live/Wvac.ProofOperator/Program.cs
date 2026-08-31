@@ -6,6 +6,13 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (DisposableTpmNvProbeApprovalPacketHostV1.IsCommand(args))
+        {
+            return await DisposableTpmNvProbeApprovalPacketHostV1.RunAsync(
+                    Console.OpenStandardOutput(),
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
         if (OwnerApprovalV4ProcessSelfTest.TryHandleInternal(
                 args,
                 out int approvalSelfTestExitCode))

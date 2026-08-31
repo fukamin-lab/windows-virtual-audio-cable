@@ -65,6 +65,9 @@ internal sealed record DisposableTpmNvProbeExecutionRequestV1(
     string RunId,
     string SourceCommit,
     string SourceTree,
+    string MachineBindingSha256,
+    string ExecutorBindingSha256,
+    string CapabilityContractSha256,
     string ExpectedStateSha256,
     string ApprovedPlanSha256)
 {
@@ -81,6 +84,9 @@ internal sealed record DisposableTpmNvProbeExecutionRequestV1(
                 ["runId"] = RunId,
                 ["sourceCommit"] = SourceCommit,
                 ["sourceTree"] = SourceTree,
+                ["machineBindingSha256"] = MachineBindingSha256,
+                ["executorBindingSha256"] = ExecutorBindingSha256,
+                ["capabilityContractSha256"] = CapabilityContractSha256,
                 ["expectedStateSha256"] = ExpectedStateSha256,
                 ["approvedPlanSha256"] = ApprovedPlanSha256,
             }));
@@ -99,8 +105,14 @@ internal sealed record DisposableTpmNvProbeExecutionRequestV1(
         if (!ContractPatterns.IsRunId(RunId) ||
             !ContractPatterns.IsGitObject(SourceCommit) ||
             !ContractPatterns.IsGitObject(SourceTree) ||
+            !ContractPatterns.IsSha256(MachineBindingSha256) ||
+            !ContractPatterns.IsSha256(ExecutorBindingSha256) ||
+            !ContractPatterns.IsSha256(CapabilityContractSha256) ||
             !ContractPatterns.IsSha256(ExpectedStateSha256) ||
-            !ContractPatterns.IsSha256(ApprovedPlanSha256))
+            !ContractPatterns.IsSha256(ApprovedPlanSha256) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                CapabilityContractSha256,
+                DisposableTpmNvProbeCapabilityContractV1.Sha256))
         {
             throw new OperatorException(OperatorReason.InvalidRequest);
         }
@@ -135,14 +147,18 @@ internal sealed record DisposableTpmNvProbePreparationV1(
 
     internal static DisposableTpmNvProbePreparationV1 Prepare(
         string runId,
-        string sourceCommit,
-        string sourceTree,
+        DisposableTpmNvProbeRuntimeIdentityV1 runtimeIdentity,
+        string capabilityContractSha256,
         FixedTpmNvResultV1 probe,
         bool runOwnedLedgerPresent)
     {
+        ArgumentNullException.ThrowIfNull(runtimeIdentity);
+        runtimeIdentity.Validate();
         if (!ContractPatterns.IsRunId(runId) ||
-            !ContractPatterns.IsGitObject(sourceCommit) ||
-            !ContractPatterns.IsGitObject(sourceTree))
+            !ContractPatterns.IsSha256(capabilityContractSha256) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                capabilityContractSha256,
+                DisposableTpmNvProbeCapabilityContractV1.Sha256))
         {
             throw new OperatorException(OperatorReason.InvalidRequest);
         }
@@ -161,8 +177,13 @@ internal sealed record DisposableTpmNvProbePreparationV1(
         {
             ["schema"] = "WVAC_OWNER_TRUST_NV_PROBE_STATE_V1",
             ["runId"] = runId,
-            ["sourceCommit"] = sourceCommit,
-            ["sourceTree"] = sourceTree,
+            ["sourceCommit"] = runtimeIdentity.SourceCommit,
+            ["sourceTree"] = runtimeIdentity.SourceTree,
+            ["machineBindingSha256"] =
+                runtimeIdentity.MachineBindingSha256,
+            ["executorBindingSha256"] =
+                runtimeIdentity.ExecutorBindingSha256,
+            ["capabilityContractSha256"] = capabilityContractSha256,
             ["probeIndex"] = $"0x{FixedTpmNvPolicyV1.ProbeIndex:X8}",
             ["state"] = state,
             ["runOwnedLedgerPresent"] = runOwnedLedgerPresent,
@@ -170,8 +191,14 @@ internal sealed record DisposableTpmNvProbePreparationV1(
         string planSha = Digest(new Dictionary<string, object?>
         {
             ["schema"] = "WVAC_OWNER_TRUST_NV_PROBE_PLAN_V1",
-            ["sourceCommit"] = sourceCommit,
-            ["sourceTree"] = sourceTree,
+            ["runId"] = runId,
+            ["sourceCommit"] = runtimeIdentity.SourceCommit,
+            ["sourceTree"] = runtimeIdentity.SourceTree,
+            ["machineBindingSha256"] =
+                runtimeIdentity.MachineBindingSha256,
+            ["executorBindingSha256"] =
+                runtimeIdentity.ExecutorBindingSha256,
+            ["capabilityContractSha256"] = capabilityContractSha256,
             ["probeIndex"] = $"0x{FixedTpmNvPolicyV1.ProbeIndex:X8}",
             ["maximumDefineCount"] = MaximumDefineCount,
             ["maximumIncrementCount"] = MaximumIncrementCount,
@@ -204,6 +231,9 @@ internal sealed record DisposableTpmNvProbeLedgerRecordV1(
     string RequestSha256,
     string SourceCommit,
     string SourceTree,
+    string MachineBindingSha256,
+    string ExecutorBindingSha256,
+    string CapabilityContractSha256,
     string ExpectedStateSha256,
     string ApprovedPlanSha256,
     string PreviousRecordSha256,
@@ -249,33 +279,42 @@ internal static class DisposableTpmNvProbeCoordinatorV1
 
     internal static DisposableTpmNvProbePreparationV1 Prepare(
         string runId,
-        string sourceCommit,
-        string sourceTree,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
-        IFixedTpmNvProbeLedgerV1 ledger) =>
-        DisposableTpmNvProbePreparationV1.Prepare(
+        IFixedTpmNvProbeLedgerV1 ledger)
+    {
+        DisposableTpmNvProbeRuntimeIdentityV1 identity =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.ReadStableIdentity(
+                identitySource,
+                runId);
+        return DisposableTpmNvProbePreparationV1.Prepare(
             runId,
-            sourceCommit,
-            sourceTree,
+            identity,
+            DisposableTpmNvProbeCapabilityContractV1.Sha256,
             Inspect(channel),
             ledger.RunOwnedLedgerPresent(runId));
+    }
 
     internal static DisposableTpmNvProbeLedgerRecordV1 Execute(
         DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
         IFixedTpmNvProbeLedgerV1 ledger)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(identitySource);
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(ledger);
         request.Validate();
+        DisposableTpmNvProbeRuntimeIdentityV1 runtimeIdentity =
+            RequireBoundRuntimeIdentity(identitySource, request);
         DisposableTpmNvProbePreparationV1? initialPreparation = null;
         if (!ledger.RunOwnedLedgerPresent(request.RunId))
         {
             initialPreparation = DisposableTpmNvProbePreparationV1.Prepare(
                 request.RunId,
-                request.SourceCommit,
-                request.SourceTree,
+                runtimeIdentity,
+                request.CapabilityContractSha256,
                 Inspect(channel),
                 runOwnedLedgerPresent: false);
             RequireApprovedPreparation(initialPreparation, request);
@@ -292,8 +331,8 @@ internal static class DisposableTpmNvProbeCoordinatorV1
             DisposableTpmNvProbePreparationV1 preparation =
                 DisposableTpmNvProbePreparationV1.Prepare(
                 request.RunId,
-                request.SourceCommit,
-                request.SourceTree,
+                runtimeIdentity,
+                request.CapabilityContractSha256,
                 Inspect(channel),
                 runOwnedLedgerPresent: false);
             RequireApprovedPreparation(preparation, request);
@@ -318,19 +357,26 @@ internal static class DisposableTpmNvProbeCoordinatorV1
                 {
                     DisposableTpmNvProbeStageV1.Prepared =>
                         freshInvocation
-                            ? Define(request, channel, ledger)
+                            ? Define(
+                                request, identitySource, channel, ledger)
                             : StopResumedForward(ledger, "prepared-restored"),
                     DisposableTpmNvProbeStageV1.DefineStarted =>
                         ReconcileDefine(channel, ledger),
                     DisposableTpmNvProbeStageV1.DefinedUninitialized =>
                         freshInvocation
-                            ? Initialize(request, channel, ledger)
+                            ? Initialize(
+                                request, identitySource, channel, ledger)
                             : StopResumedForward(ledger, "defined-restored"),
                     DisposableTpmNvProbeStageV1.InitializeStarted =>
                         ReconcileInitialize(channel, ledger),
                     DisposableTpmNvProbeStageV1.BaselineRecorded =>
                         freshInvocation
-                            ? Advance(request, channel, ledger, latest)
+                            ? Advance(
+                                request,
+                                identitySource,
+                                channel,
+                                ledger,
+                                latest)
                             : StopResumedForward(ledger, "baseline-restored"),
                     DisposableTpmNvProbeStageV1.AdvanceStarted =>
                         ReconcileAdvance(channel, ledger, latest),
@@ -341,7 +387,12 @@ internal static class DisposableTpmNvProbeCoordinatorV1
                     DisposableTpmNvProbeStageV1.OldLedgerRejected or
                     DisposableTpmNvProbeStageV1.ForwardFailed or
                     DisposableTpmNvProbeStageV1.UndefineStarted =>
-                        CleanupCore(request, channel, ledger, latest),
+                        CleanupCore(
+                            request,
+                            identitySource,
+                            channel,
+                            ledger,
+                            latest),
                     _ => throw new OperatorException(OperatorReason.StateUnavailable),
                 };
             }
@@ -363,16 +414,19 @@ internal static class DisposableTpmNvProbeCoordinatorV1
                     DisposableTpmNvProbeStageV1.ForwardFailed,
                     failure: "forward-exception");
             }
-            return CleanupCore(request, channel, ledger, latest);
+            return CleanupCore(
+                request, identitySource, channel, ledger, latest);
         }
     }
 
     internal static DisposableTpmNvProbeLedgerRecordV1 Cleanup(
         DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
         IFixedTpmNvProbeLedgerV1 ledger)
     {
         request.Validate();
+        _ = RequireBoundRuntimeIdentity(identitySource, request);
         using IFixedTpmNvProbeLedgerLeaseV1 lease = ledger.AcquireExclusive(request);
         DisposableTpmNvProbeLedgerRecordV1 latest = ledger.ReadLatest() ??
             throw new OperatorException(OperatorReason.ApprovalRequired);
@@ -382,31 +436,42 @@ internal static class DisposableTpmNvProbeCoordinatorV1
         {
             return RevalidateTerminal(channel, ledger, latest);
         }
-        return CleanupCore(request, channel, ledger, latest);
+        return CleanupCore(
+            request, identitySource, channel, ledger, latest);
     }
 
     private static DisposableTpmNvProbeLedgerRecordV1 Define(
         DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
         IFixedTpmNvProbeLedgerV1 ledger)
     {
         if (!ledger.TryClaimOperation(DisposableTpmNvProbeOperationV1.Define))
         {
             return FailAndCleanup(
-                request, channel, ledger, "define-already-claimed");
+                request,
+                identitySource,
+                channel,
+                ledger,
+                "define-already-claimed");
         }
         FixedTpmNvResultV1 before = Inspect(channel);
         if (before.Status != FixedTpmNvStatusV1.Absent)
         {
-            return FailAndCleanup(request, channel, ledger, "probe-not-absent");
+            return FailAndCleanup(
+                request, identitySource, channel, ledger, "probe-not-absent");
         }
         ledger.Append(DisposableTpmNvProbeStageV1.DefineStarted);
         FixedTpmNvResultV1 defined = FixedTpmNvTransportV1.ParseMutation(
-            channel.DefineProbeCounter(ledger.MintOneUseCapability(
-                DisposableTpmNvProbeOperationV1.Define, request)));
+            channel.DefineProbeCounter(MintRuntimeBoundCapability(
+                DisposableTpmNvProbeOperationV1.Define,
+                request,
+                identitySource,
+                ledger)));
         if (defined.Status != FixedTpmNvStatusV1.Success)
         {
-            return FailAndCleanup(request, channel, ledger, "define-failed");
+            return FailAndCleanup(
+                request, identitySource, channel, ledger, "define-failed");
         }
         return ReconcileDefine(channel, ledger, interrupted: false);
     }
@@ -440,6 +505,7 @@ internal static class DisposableTpmNvProbeCoordinatorV1
 
     private static DisposableTpmNvProbeLedgerRecordV1 Initialize(
         DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
         IFixedTpmNvProbeLedgerV1 ledger)
     {
@@ -447,21 +513,33 @@ internal static class DisposableTpmNvProbeCoordinatorV1
                 DisposableTpmNvProbeOperationV1.Initialize))
         {
             return FailAndCleanup(
-                request, channel, ledger, "initialize-already-claimed");
+                request,
+                identitySource,
+                channel,
+                ledger,
+                "initialize-already-claimed");
         }
         FixedTpmNvResultV1 before = Inspect(channel);
         if (before.Status != FixedTpmNvStatusV1.Uninitialized)
         {
             return FailAndCleanup(
-                request, channel, ledger, "initialize-precondition-drift");
+                request,
+                identitySource,
+                channel,
+                ledger,
+                "initialize-precondition-drift");
         }
         ledger.Append(DisposableTpmNvProbeStageV1.InitializeStarted);
         FixedTpmNvResultV1 result = FixedTpmNvTransportV1.ParseMutation(
-            channel.IncrementProbeCounter(ledger.MintOneUseCapability(
-                DisposableTpmNvProbeOperationV1.Initialize, request)));
+            channel.IncrementProbeCounter(MintRuntimeBoundCapability(
+                DisposableTpmNvProbeOperationV1.Initialize,
+                request,
+                identitySource,
+                ledger)));
         if (result.Status != FixedTpmNvStatusV1.Success)
         {
-            return FailAndCleanup(request, channel, ledger, "initialize-failed");
+            return FailAndCleanup(
+                request, identitySource, channel, ledger, "initialize-failed");
         }
         return ReconcileInitialize(channel, ledger, interrupted: false);
     }
@@ -492,6 +570,7 @@ internal static class DisposableTpmNvProbeCoordinatorV1
 
     private static DisposableTpmNvProbeLedgerRecordV1 Advance(
         DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
         IFixedTpmNvProbeLedgerV1 ledger,
         DisposableTpmNvProbeLedgerRecordV1 baseline)
@@ -499,12 +578,17 @@ internal static class DisposableTpmNvProbeCoordinatorV1
         if (!ledger.TryClaimOperation(DisposableTpmNvProbeOperationV1.Advance))
         {
             return FailAndCleanup(
-                request, channel, ledger, "advance-already-claimed");
+                request,
+                identitySource,
+                channel,
+                ledger,
+                "advance-already-claimed");
         }
         if (!baseline.CounterValue.HasValue ||
             baseline.CounterValue.Value == ulong.MaxValue)
         {
-            return FailAndCleanup(request, channel, ledger, "baseline-invalid");
+            return FailAndCleanup(
+                request, identitySource, channel, ledger, "baseline-invalid");
         }
         ledger.WriteRollbackCandidate(baseline.CounterValue.Value);
         FixedTpmNvResultV1 before = Inspect(channel);
@@ -512,17 +596,25 @@ internal static class DisposableTpmNvProbeCoordinatorV1
             before.CounterValue != baseline.CounterValue)
         {
             return FailAndCleanup(
-                request, channel, ledger, "advance-precondition-drift");
+                request,
+                identitySource,
+                channel,
+                ledger,
+                "advance-precondition-drift");
         }
         ledger.Append(
             DisposableTpmNvProbeStageV1.AdvanceStarted,
             baseline.CounterValue.Value);
         FixedTpmNvResultV1 result = FixedTpmNvTransportV1.ParseMutation(
-            channel.IncrementProbeCounter(ledger.MintOneUseCapability(
-                DisposableTpmNvProbeOperationV1.Advance, request)));
+            channel.IncrementProbeCounter(MintRuntimeBoundCapability(
+                DisposableTpmNvProbeOperationV1.Advance,
+                request,
+                identitySource,
+                ledger)));
         if (result.Status != FixedTpmNvStatusV1.Success)
         {
-            return FailAndCleanup(request, channel, ledger, "advance-failed");
+            return FailAndCleanup(
+                request, identitySource, channel, ledger, "advance-failed");
         }
         return ReconcileAdvance(
             channel, ledger, ledger.ReadLatest()!, interrupted: false);
@@ -581,6 +673,7 @@ internal static class DisposableTpmNvProbeCoordinatorV1
 
     private static DisposableTpmNvProbeLedgerRecordV1 FailAndCleanup(
         DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
         IFixedTpmNvProbeLedgerV1 ledger,
         string failure)
@@ -593,11 +686,13 @@ internal static class DisposableTpmNvProbeCoordinatorV1
                 DisposableTpmNvProbeStageV1.ForwardFailed,
                 failure: failure);
         }
-        return CleanupCore(request, channel, ledger, latest);
+        return CleanupCore(
+            request, identitySource, channel, ledger, latest);
     }
 
     private static DisposableTpmNvProbeLedgerRecordV1 CleanupCore(
         DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
         IFixedTpmNvProbeLedgerV1 ledger,
         DisposableTpmNvProbeLedgerRecordV1 latest)
@@ -636,8 +731,11 @@ internal static class DisposableTpmNvProbeCoordinatorV1
         }
         ledger.Append(DisposableTpmNvProbeStageV1.UndefineStarted);
         FixedTpmNvResultV1 undefined = FixedTpmNvTransportV1.ParseMutation(
-            channel.UndefineProbeCounter(ledger.MintOneUseCapability(
-                DisposableTpmNvProbeOperationV1.Undefine, request)));
+            channel.UndefineProbeCounter(MintRuntimeBoundCapability(
+                DisposableTpmNvProbeOperationV1.Undefine,
+                request,
+                identitySource,
+                ledger)));
         FixedTpmNvResultV1 after = Inspect(channel);
         if (after.Status == FixedTpmNvStatusV1.Absent)
         {
@@ -648,6 +746,57 @@ internal static class DisposableTpmNvProbeCoordinatorV1
             failure: undefined.Status == FixedTpmNvStatusV1.Success
                 ? "absence-not-confirmed"
                 : "undefine-outcome-unknown");
+    }
+
+    private static DisposableTpmNvProbeRuntimeIdentityV1
+        RequireBoundRuntimeIdentity(
+            IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
+            DisposableTpmNvProbeExecutionRequestV1 request)
+    {
+        DisposableTpmNvProbeRuntimeIdentityV1 identity =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.ReadStableIdentity(
+                identitySource,
+                request.RunId);
+        if (!DisposableTpmNvProbeApprovalPacketFactoryV1.MatchesRequest(
+                identity,
+                request) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                request.CapabilityContractSha256,
+                DisposableTpmNvProbeCapabilityContractV1.Sha256))
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
+        return identity;
+    }
+
+    private static DisposableTpmNvProbeCapabilityV1
+        MintRuntimeBoundCapability(
+            DisposableTpmNvProbeOperationV1 operation,
+            DisposableTpmNvProbeExecutionRequestV1 request,
+            IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
+            IFixedTpmNvProbeLedgerV1 ledger)
+    {
+        DisposableTpmNvProbeCapabilityV1 ledgerCapability =
+            ledger.MintOneUseCapability(operation, request);
+        return new DisposableTpmNvProbeCapabilityV1(operation, expected =>
+        {
+            try
+            {
+                DisposableTpmNvProbeRuntimeIdentityV1 identity =
+                    identitySource.ReadForRun(request.RunId);
+                return DisposableTpmNvProbeApprovalPacketFactoryV1
+                        .MatchesRequest(identity, request) &&
+                    OwnerApprovalTrustRootV1.FixedEquals(
+                        request.CapabilityContractSha256,
+                        DisposableTpmNvProbeCapabilityContractV1.Sha256) &&
+                    ledgerCapability.TryConsume(expected);
+            }
+            catch (Exception exception) when (
+                exception is not OutOfMemoryException)
+            {
+                return false;
+            }
+        });
     }
 
     private static void ValidateExact(
@@ -661,6 +810,15 @@ internal static class DisposableTpmNvProbeCoordinatorV1
                 record.SourceCommit, request.SourceCommit) ||
             !OwnerApprovalTrustRootV1.FixedEquals(
                 record.SourceTree, request.SourceTree) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                record.MachineBindingSha256,
+                request.MachineBindingSha256) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                record.ExecutorBindingSha256,
+                request.ExecutorBindingSha256) ||
+            !OwnerApprovalTrustRootV1.FixedEquals(
+                record.CapabilityContractSha256,
+                request.CapabilityContractSha256) ||
             !OwnerApprovalTrustRootV1.FixedEquals(
                 record.ExpectedStateSha256, request.ExpectedStateSha256) ||
             !OwnerApprovalTrustRootV1.FixedEquals(
@@ -893,6 +1051,9 @@ internal sealed class ProductionFixedTpmNvProbeLedgerV1 :
             request.RequestSha256(),
             request.SourceCommit,
             request.SourceTree,
+            request.MachineBindingSha256,
+            request.ExecutorBindingSha256,
+            request.CapabilityContractSha256,
             request.ExpectedStateSha256,
             request.ApprovedPlanSha256,
             sequence == 0 ? new string('0', 64) : _recordDigests[^1],
@@ -1572,6 +1733,10 @@ internal sealed class ProductionFixedTpmNvProbeLedgerV1 :
             ["requestSha256"] = value.RequestSha256,
             ["sourceCommit"] = value.SourceCommit,
             ["sourceTree"] = value.SourceTree,
+            ["machineBindingSha256"] = value.MachineBindingSha256,
+            ["executorBindingSha256"] = value.ExecutorBindingSha256,
+            ["capabilityContractSha256"] =
+                value.CapabilityContractSha256,
             ["expectedStateSha256"] = value.ExpectedStateSha256,
             ["approvedPlanSha256"] = value.ApprovedPlanSha256,
             ["probeIndex"] = $"0x{FixedTpmNvPolicyV1.ProbeIndex:X8}",
@@ -1586,9 +1751,10 @@ internal sealed class ProductionFixedTpmNvProbeLedgerV1 :
         Dictionary<string, JsonElement> value = StrictJson.RequireObject(
             document.RootElement,
             "schema", "sequence", "stage", "runId", "requestSha256",
-            "sourceCommit", "sourceTree", "expectedStateSha256",
-            "approvedPlanSha256", "probeIndex", "previousRecordSha256",
-            "counterHex16", "failure");
+            "sourceCommit", "sourceTree", "machineBindingSha256",
+            "executorBindingSha256", "capabilityContractSha256",
+            "expectedStateSha256", "approvedPlanSha256", "probeIndex",
+            "previousRecordSha256", "counterHex16", "failure");
         _ = StrictJson.RequireLiteral(
             value["schema"], "WVAC_OWNER_TRUST_NV_PROBE_LEDGER_RECORD_V1");
         _ = StrictJson.RequireLiteral(
@@ -1621,6 +1787,9 @@ internal sealed class ProductionFixedTpmNvProbeLedgerV1 :
             StrictJson.RequireSha256(value["requestSha256"]),
             StrictJson.RequireGitObject(value["sourceCommit"]),
             StrictJson.RequireGitObject(value["sourceTree"]),
+            StrictJson.RequireSha256(value["machineBindingSha256"]),
+            StrictJson.RequireSha256(value["executorBindingSha256"]),
+            StrictJson.RequireSha256(value["capabilityContractSha256"]),
             StrictJson.RequireSha256(value["expectedStateSha256"]),
             StrictJson.RequireSha256(value["approvedPlanSha256"]),
             StrictJson.RequireSha256(value["previousRecordSha256"]),

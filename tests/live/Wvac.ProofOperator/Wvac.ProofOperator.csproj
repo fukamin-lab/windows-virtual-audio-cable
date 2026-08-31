@@ -14,4 +14,14 @@
   <ItemGroup>
     <ProjectReference Include="..\Wvac.ProtectedReceipts\Wvac.ProtectedReceipts.csproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(WvacSourceCommit)' != '' and '$(WvacSourceTree)' != ''">
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>WvacSourceCommit</_Parameter1>
+      <_Parameter2>$(WvacSourceCommit)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>WvacSourceTree</_Parameter1>
+      <_Parameter2>$(WvacSourceTree)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
 </Project>

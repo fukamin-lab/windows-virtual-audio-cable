@@ -9,9 +9,26 @@ internal static class DisposableTpmNvProbeV1SelfTests
     private const string RunId = "11111111-2222-4333-8444-555555555555";
     private const string Commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string Tree = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private const string MachineA =
+        "1111111111111111111111111111111111111111111111111111111111111111";
+    private const string MachineB =
+        "2222222222222222222222222222222222222222222222222222222222222222";
+    private const string ExecutorA =
+        "3333333333333333333333333333333333333333333333333333333333333333";
+    private const string ExecutorB =
+        "4444444444444444444444444444444444444444444444444444444444444444";
 
     internal static void Run()
     {
+        ApprovalPacketIsReadOnlyAndBindsStableRuntimeIdentity();
+        UnstableRuntimeIdentityRejectsPacketWithoutWriting();
+        WrongMachineRejectsBeforeLedgerOrSubmit();
+        WrongExecutorRejectsBeforeLedgerOrSubmit();
+        WrongRuntimeSourceRejectsBeforeLedgerOrSubmit();
+        StaleStateRejectsBeforeLedgerOrSubmit();
+        WrongCapabilityContractRejectsBeforeLedgerOrSubmit();
+        RuntimeIdentityDriftImmediatelyBeforeSubmitDoesNotSubmit();
+        ReusedRunIdRejectsASecondPacket();
         SuccessfulProbeCleansUpAndRejectsOldLedger();
         DefineCrashResumesWithoutSecondDefine();
         InitializeCrashResumesWithoutThirdIncrement();
@@ -32,13 +49,212 @@ internal static class DisposableTpmNvProbeV1SelfTests
         PartialKnownOperationClaimNeverRetriesAndStillCloses();
     }
 
+    private static void ApprovalPacketIsReadOnlyAndBindsStableRuntimeIdentity()
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger();
+        var identity = StableIdentitySource();
+        DisposableTpmNvProbeApprovalPacketV1 packet =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                identity,
+                channel,
+                ledger,
+                static () => RunId);
+
+        Require(identity.ReadCalls == 2);
+        Require(ledger.AcquireCount == 0);
+        Require(ledger.Records.Count == 0);
+        Require(channel.ReadPublicCalls == 1);
+        Require(channel.ReadCounterCalls == 0);
+        Require(channel.TotalMutationSubmits == 0);
+        Require(packet.RunId == RunId);
+        Require(packet.SourceCommit == Commit);
+        Require(packet.SourceTree == Tree);
+        Require(packet.MachineBindingSha256 == MachineA);
+        Require(packet.ExecutorBindingSha256 == ExecutorA);
+        Require(packet.CapabilityContractSha256 ==
+            DisposableTpmNvProbeCapabilityContractV1.Sha256);
+        Require(packet.RequestSha256 == packet.ExecutionRequest.RequestSha256());
+        Require(!packet.PacketGenerationMutatedSystem);
+        Require(packet.OwnerDecisionRequired);
+    }
+
+    private static void UnstableRuntimeIdentityRejectsPacketWithoutWriting()
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger();
+        var identity = new FakeRuntimeIdentitySource(
+            RuntimeIdentity(),
+            RuntimeIdentity(machine: MachineB));
+
+        ExpectApprovalRequired(() =>
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                identity,
+                channel,
+                ledger,
+                static () => RunId));
+        Require(ledger.AcquireCount == 0);
+        Require(ledger.Records.Count == 0);
+        Require(channel.ReadPublicCalls == 1);
+        Require(channel.ReadCounterCalls == 0);
+        Require(channel.TotalMutationSubmits == 0);
+    }
+
+    private static void WrongMachineRejectsBeforeLedgerOrSubmit() =>
+        WrongRuntimeIdentityRejectsBeforeLedgerOrSubmit(
+            RuntimeIdentity(machine: MachineB));
+
+    private static void WrongExecutorRejectsBeforeLedgerOrSubmit() =>
+        WrongRuntimeIdentityRejectsBeforeLedgerOrSubmit(
+            RuntimeIdentity(executor: ExecutorB));
+
+    private static void WrongRuntimeSourceRejectsBeforeLedgerOrSubmit() =>
+        WrongRuntimeIdentityRejectsBeforeLedgerOrSubmit(
+            RuntimeIdentity(sourceCommit: new string('c', 40)));
+
+    private static void StaleStateRejectsBeforeLedgerOrSubmit()
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger();
+        DisposableTpmNvProbeApprovalPacketV1 packet =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                channel,
+                ledger,
+                static () => RunId);
+        ExpectApprovalRequired(() =>
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                packet.ExecutionRequest with
+                {
+                    ExpectedStateSha256 = new string('e', 64),
+                },
+                StableIdentitySource(),
+                channel,
+                ledger));
+        Require(ledger.AcquireCount == 0);
+        Require(ledger.Records.Count == 0);
+        Require(channel.ReadPublicCalls == 2);
+        Require(channel.ReadCounterCalls == 0);
+        Require(channel.TotalMutationSubmits == 0);
+    }
+
+    private static void WrongRuntimeIdentityRejectsBeforeLedgerOrSubmit(
+        DisposableTpmNvProbeRuntimeIdentityV1 wrongIdentity)
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger();
+        DisposableTpmNvProbeApprovalPacketV1 packet =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                channel,
+                ledger,
+                static () => RunId);
+        int readOnlySubmits = channel.TotalReadOnlySubmits;
+
+        ExpectApprovalRequired(() =>
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                packet.ExecutionRequest,
+                new FakeRuntimeIdentitySource(wrongIdentity),
+                channel,
+                ledger));
+        Require(ledger.AcquireCount == 0);
+        Require(ledger.Records.Count == 0);
+        Require(channel.TotalReadOnlySubmits == readOnlySubmits);
+        Require(channel.TotalMutationSubmits == 0);
+    }
+
+    private static void WrongCapabilityContractRejectsBeforeLedgerOrSubmit()
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger();
+        DisposableTpmNvProbeApprovalPacketV1 packet =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                channel,
+                ledger,
+                static () => RunId);
+        int readOnlySubmits = channel.TotalReadOnlySubmits;
+
+        ExpectRequestRejected(() =>
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                packet.ExecutionRequest with
+                {
+                    CapabilityContractSha256 = new string('f', 64),
+                },
+                StableIdentitySource(),
+                channel,
+                ledger));
+        Require(ledger.AcquireCount == 0);
+        Require(ledger.Records.Count == 0);
+        Require(channel.TotalReadOnlySubmits == readOnlySubmits);
+        Require(channel.TotalMutationSubmits == 0);
+    }
+
+    private static void RuntimeIdentityDriftImmediatelyBeforeSubmitDoesNotSubmit()
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger();
+        DisposableTpmNvProbeApprovalPacketV1 packet =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                channel,
+                ledger,
+                static () => RunId);
+
+        DisposableTpmNvProbeLedgerRecordV1 final =
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                packet.ExecutionRequest,
+                new FakeRuntimeIdentitySource(
+                    RuntimeIdentity(),
+                    RuntimeIdentity(),
+                    RuntimeIdentity(machine: MachineB)),
+                channel,
+                ledger);
+        Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
+        Require(channel.TotalMutationSubmits == 0);
+        Require(ledger.Records.Any(static record =>
+            record.Failure == "define-failed"));
+    }
+
+    private static void ReusedRunIdRejectsASecondPacket()
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger();
+        FakeRuntimeIdentitySource identity = StableIdentitySource();
+        DisposableTpmNvProbeApprovalPacketV1 packet =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                identity,
+                channel,
+                ledger,
+                static () => RunId);
+        _ = DisposableTpmNvProbeCoordinatorV1.Execute(
+            packet.ExecutionRequest,
+            StableIdentitySource(),
+            channel,
+            ledger);
+        int records = ledger.Records.Count;
+        int submits = channel.TotalMutationSubmits;
+
+        ExpectApprovalRequired(() =>
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                channel,
+                ledger,
+                static () => RunId));
+        Require(ledger.Records.Count == records);
+        Require(channel.TotalMutationSubmits == submits);
+    }
+
     private static void SuccessfulProbeCleansUpAndRejectsOldLedger()
     {
         var channel = new FakeChannel();
         var ledger = new FakeLedger();
         DisposableTpmNvProbeLedgerRecordV1 final =
             DisposableTpmNvProbeCoordinatorV1.Execute(
-                ApprovedRequest(channel), channel, ledger);
+                ApprovedRequest(channel),
+                StableIdentitySource(),
+                channel,
+                ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(channel.DefineSubmits == 1);
         Require(channel.IncrementSubmits == 2);
@@ -54,10 +270,11 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(channel);
         ExpectCrash(() => DisposableTpmNvProbeCoordinatorV1.Execute(
-            request, channel, ledger));
+            request, StableIdentitySource(), channel, ledger));
         channel.CrashAfterDefine = false;
         DisposableTpmNvProbeLedgerRecordV1 final =
-            DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                request, StableIdentitySource(), channel, ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(channel.DefineSubmits == 1);
         Require(channel.IncrementSubmits == 0);
@@ -70,10 +287,11 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(channel);
         ExpectCrash(() => DisposableTpmNvProbeCoordinatorV1.Execute(
-            request, channel, ledger));
+            request, StableIdentitySource(), channel, ledger));
         channel.CrashAfterInitialize = false;
         DisposableTpmNvProbeLedgerRecordV1 final =
-            DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                request, StableIdentitySource(), channel, ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(channel.IncrementSubmits == 1);
         Require(channel.UndefineSubmits == 1);
@@ -85,10 +303,11 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(channel);
         ExpectCrash(() => DisposableTpmNvProbeCoordinatorV1.Execute(
-            request, channel, ledger));
+            request, StableIdentitySource(), channel, ledger));
         channel.CrashAfterAdvance = false;
         DisposableTpmNvProbeLedgerRecordV1 final =
-            DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                request, StableIdentitySource(), channel, ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(channel.IncrementSubmits == 2);
         Require(channel.UndefineSubmits == 1);
@@ -100,7 +319,10 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbeLedgerRecordV1 final =
             DisposableTpmNvProbeCoordinatorV1.Execute(
-                ApprovedRequest(channel), channel, ledger);
+                ApprovedRequest(channel),
+                StableIdentitySource(),
+                channel,
+                ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(channel.IncrementSubmits == 2);
         Require(channel.UndefineSubmits == 1);
@@ -115,14 +337,16 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(channel);
         ExpectCrash(() => DisposableTpmNvProbeCoordinatorV1.Execute(
-            request, channel, ledger));
+            request, StableIdentitySource(), channel, ledger));
         channel.CrashBeforeUndefineEffect = false;
         DisposableTpmNvProbeLedgerRecordV1 final =
-            DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                request, StableIdentitySource(), channel, ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.ResidualIncident);
         Require(channel.UndefineSubmits == 1);
         DisposableTpmNvProbeLedgerRecordV1 repeated =
-            DisposableTpmNvProbeCoordinatorV1.Cleanup(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Cleanup(
+                request, StableIdentitySource(), channel, ledger);
         Require(repeated.Stage == DisposableTpmNvProbeStageV1.ResidualIncident);
         Require(channel.UndefineSubmits == 1);
     }
@@ -133,12 +357,21 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbePreparationV1 preparation =
             DisposableTpmNvProbeCoordinatorV1.Prepare(
-                RunId, Commit, Tree, channel, ledger);
+                RunId, StableIdentitySource(), channel, ledger);
         Require(!preparation.Ready && preparation.State == "foreign-index");
         ExpectApprovalRequired(() => DisposableTpmNvProbeCoordinatorV1.Execute(
-            new(RunId, Commit, Tree,
-                preparation.StateSha256, preparation.PlanSha256),
-            channel, ledger));
+            new(
+                RunId,
+                Commit,
+                Tree,
+                MachineA,
+                ExecutorA,
+                DisposableTpmNvProbeCapabilityContractV1.Sha256,
+                preparation.StateSha256,
+                preparation.PlanSha256),
+            StableIdentitySource(),
+            channel,
+            ledger));
         Require(channel.UndefineSubmits == 0);
     }
 
@@ -148,7 +381,10 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbeLedgerRecordV1 final =
             DisposableTpmNvProbeCoordinatorV1.Execute(
-                ApprovedRequest(channel), channel, ledger);
+                ApprovedRequest(channel),
+                StableIdentitySource(),
+                channel,
+                ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(channel.DefineSubmits == 0);
         Require(channel.IncrementSubmits == 0);
@@ -162,8 +398,10 @@ internal static class DisposableTpmNvProbeV1SelfTests
         DisposableTpmNvProbeExecutionRequestV1 exact = ApprovedRequest(channel);
         ExpectApprovalRequired(() => DisposableTpmNvProbeCoordinatorV1.Execute(
             exact with { ApprovedPlanSha256 = new string('c', 64) },
-            channel, ledger));
-        Require(channel.TotalSubmits == 0);
+            StableIdentitySource(),
+            channel,
+            ledger));
+        Require(channel.TotalMutationSubmits == 0);
     }
 
     private static void RestoredOldLedgerIsRejected()
@@ -172,7 +410,10 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger { RejectCandidate = false };
         DisposableTpmNvProbeLedgerRecordV1 final =
             DisposableTpmNvProbeCoordinatorV1.Execute(
-                ApprovedRequest(channel), channel, ledger);
+                ApprovedRequest(channel),
+                StableIdentitySource(),
+                channel,
+                ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(ledger.Records.Any(static record =>
             record.Failure == "old-ledger-not-rejected"));
@@ -185,13 +426,14 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(channel);
         ExpectCrash(() => DisposableTpmNvProbeCoordinatorV1.Execute(
-            request, channel, ledger));
+            request, StableIdentitySource(), channel, ledger));
         Require(ledger.Records[^1].Stage ==
             DisposableTpmNvProbeStageV1.AdvanceStarted);
         ledger.Records.RemoveAt(ledger.Records.Count - 1);
         channel.CrashAfterAdvance = false;
         DisposableTpmNvProbeLedgerRecordV1 final =
-            DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                request, StableIdentitySource(), channel, ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(channel.IncrementSubmits == 2);
         Require(ledger.Records.Any(static record =>
@@ -204,13 +446,14 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger();
         DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(channel);
         ExpectCrash(() => DisposableTpmNvProbeCoordinatorV1.Execute(
-            request, channel, ledger));
+            request, StableIdentitySource(), channel, ledger));
         Require(ledger.Records[^1].Stage ==
             DisposableTpmNvProbeStageV1.InitializeStarted);
         ledger.Records.RemoveAt(ledger.Records.Count - 1);
         channel.CrashAfterInitialize = false;
         DisposableTpmNvProbeLedgerRecordV1 final =
-            DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                request, StableIdentitySource(), channel, ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
         Require(channel.IncrementSubmits == 1);
         Require(ledger.Records.Any(static record =>
@@ -223,9 +466,12 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var ledger = new FakeLedger { LoseLeaseOnCapabilityUse = true };
         DisposableTpmNvProbeLedgerRecordV1 final =
             DisposableTpmNvProbeCoordinatorV1.Execute(
-                ApprovedRequest(channel), channel, ledger);
+                ApprovedRequest(channel),
+                StableIdentitySource(),
+                channel,
+                ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
-        Require(channel.TotalSubmits == 0);
+        Require(channel.TotalMutationSubmits == 0);
     }
 
     private static void WrongOperationCapabilityDoesNotSubmit()
@@ -308,13 +554,15 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var channel = new FakeChannel();
         var ledger = new FakeLedger();
         DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(channel);
-        DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
-        int submits = channel.TotalSubmits;
+        DisposableTpmNvProbeCoordinatorV1.Execute(
+            request, StableIdentitySource(), channel, ledger);
+        int submits = channel.TotalMutationSubmits;
         ledger.RestoreThrough(DisposableTpmNvProbeStageV1.Prepared);
         DisposableTpmNvProbeLedgerRecordV1 final =
-            DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                request, StableIdentitySource(), channel, ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
-        Require(channel.TotalSubmits == submits);
+        Require(channel.TotalMutationSubmits == submits);
     }
 
     private static void CompletedCleanupRestoreCannotUndefineForeignRedefinition()
@@ -322,12 +570,14 @@ internal static class DisposableTpmNvProbeV1SelfTests
         var channel = new FakeChannel();
         var ledger = new FakeLedger();
         DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(channel);
-        DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+        DisposableTpmNvProbeCoordinatorV1.Execute(
+            request, StableIdentitySource(), channel, ledger);
         int undefines = channel.UndefineSubmits;
         ledger.RestoreThrough(DisposableTpmNvProbeStageV1.OldLedgerRejected);
         channel.RedefineExactForeign();
         DisposableTpmNvProbeLedgerRecordV1 final =
-            DisposableTpmNvProbeCoordinatorV1.Execute(request, channel, ledger);
+            DisposableTpmNvProbeCoordinatorV1.Execute(
+                request, StableIdentitySource(), channel, ledger);
         Require(final.Stage == DisposableTpmNvProbeStageV1.ResidualIncident);
         Require(channel.UndefineSubmits == undefines);
     }
@@ -353,6 +603,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
             DisposableTpmNvProbeLedgerRecordV1 final =
                 DisposableTpmNvProbeCoordinatorV1.Execute(
                     request,
+                    StableIdentitySource(),
                     channel,
                     ProductionFixedTpmNvProbeLedgerV1.CreateForSelfTest(root));
             Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
@@ -389,6 +640,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
             DisposableTpmNvProbeLedgerRecordV1 final =
                 DisposableTpmNvProbeCoordinatorV1.Execute(
                     request,
+                    StableIdentitySource(),
                     channel,
                     ProductionFixedTpmNvProbeLedgerV1.CreateForSelfTest(root));
             Require(final.Stage == DisposableTpmNvProbeStageV1.ResidualIncident);
@@ -421,6 +673,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
             DisposableTpmNvProbeLedgerRecordV1 final =
                 DisposableTpmNvProbeCoordinatorV1.Execute(
                     request,
+                    StableIdentitySource(),
                     channel,
                     ProductionFixedTpmNvProbeLedgerV1.CreateForSelfTest(root));
             Require(final.Stage == DisposableTpmNvProbeStageV1.AbsenceConfirmed);
@@ -464,16 +717,35 @@ internal static class DisposableTpmNvProbeV1SelfTests
     private static DisposableTpmNvProbeExecutionRequestV1 ApprovedRequest(
         FakeChannel channel)
     {
+        DisposableTpmNvProbeRuntimeIdentityV1 identity = RuntimeIdentity();
         DisposableTpmNvProbePreparationV1 preparation =
             DisposableTpmNvProbePreparationV1.Prepare(
-                RunId, Commit, Tree,
+                RunId,
+                identity,
+                DisposableTpmNvProbeCapabilityContractV1.Sha256,
                 DisposableTpmNvProbeCoordinatorV1.Inspect(channel),
                 runOwnedLedgerPresent: false);
         Require(preparation.Ready);
         return new(
-            RunId, Commit, Tree,
-            preparation.StateSha256, preparation.PlanSha256);
+            RunId,
+            Commit,
+            Tree,
+            MachineA,
+            ExecutorA,
+            DisposableTpmNvProbeCapabilityContractV1.Sha256,
+            preparation.StateSha256,
+            preparation.PlanSha256);
     }
+
+    private static FakeRuntimeIdentitySource StableIdentitySource() =>
+        new(RuntimeIdentity(), RuntimeIdentity());
+
+    private static DisposableTpmNvProbeRuntimeIdentityV1 RuntimeIdentity(
+        string sourceCommit = Commit,
+        string sourceTree = Tree,
+        string machine = MachineA,
+        string executor = ExecutorA) =>
+        new(sourceCommit, sourceTree, machine, executor);
 
     private static void ExpectCrash(Action action)
     {
@@ -500,6 +772,21 @@ internal static class DisposableTpmNvProbeV1SelfTests
             return;
         }
         throw new InvalidOperationException("expected approval-required");
+    }
+
+    private static void ExpectRequestRejected(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (OperatorException exception) when (
+            exception.Reason is OperatorReason.InvalidRequest or
+                OperatorReason.ApprovalRequired)
+        {
+            return;
+        }
+        throw new InvalidOperationException("expected request rejection");
     }
 
     private static void ExpectFailure(Action action)
@@ -535,12 +822,14 @@ internal static class DisposableTpmNvProbeV1SelfTests
         internal bool RejectCandidate { get; set; } = true;
         internal bool LoseLeaseOnCapabilityUse { get; set; }
         internal int RejectCalls { get; private set; }
+        internal int AcquireCount { get; private set; }
 
         public bool RunOwnedLedgerPresent(string runId) => Records.Count != 0;
 
         public IFixedTpmNvProbeLedgerLeaseV1 AcquireExclusive(
             DisposableTpmNvProbeExecutionRequestV1 request)
         {
+            AcquireCount++;
             if (_held)
             {
                 throw new OperatorException(OperatorReason.StateUnavailable);
@@ -567,6 +856,9 @@ internal static class DisposableTpmNvProbeV1SelfTests
                 request.RequestSha256(),
                 request.SourceCommit,
                 request.SourceTree,
+                request.MachineBindingSha256,
+                request.ExecutorBindingSha256,
+                request.CapabilityContractSha256,
                 request.ExpectedStateSha256,
                 request.ApprovedPlanSha256,
                 new string('0', 64),
@@ -632,6 +924,26 @@ internal static class DisposableTpmNvProbeV1SelfTests
         }
     }
 
+    private sealed class FakeRuntimeIdentitySource(
+        params DisposableTpmNvProbeRuntimeIdentityV1[] values) :
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1
+    {
+        private readonly DisposableTpmNvProbeRuntimeIdentityV1[] _values =
+            values.Length == 0
+                ? throw new ArgumentException("identity required", nameof(values))
+                : values;
+
+        internal int ReadCalls { get; private set; }
+
+        public DisposableTpmNvProbeRuntimeIdentityV1 ReadForRun(string runId)
+        {
+            Require(runId == RunId);
+            int index = Math.Min(ReadCalls, _values.Length - 1);
+            ReadCalls++;
+            return _values[index];
+        }
+    }
+
     private sealed class FakeChannel : IFixedTpmNvProbeCommandChannelV1
     {
         private enum ProbeState { Absent, Uninitialized, Written }
@@ -648,7 +960,11 @@ internal static class DisposableTpmNvProbeV1SelfTests
         internal int DefineSubmits { get; private set; }
         internal int IncrementSubmits { get; private set; }
         internal int UndefineSubmits { get; private set; }
-        internal int TotalSubmits =>
+        internal int ReadPublicCalls { get; private set; }
+        internal int ReadCounterCalls { get; private set; }
+        internal int TotalReadOnlySubmits =>
+            ReadPublicCalls + ReadCounterCalls;
+        internal int TotalMutationSubmits =>
             DefineSubmits + IncrementSubmits + UndefineSubmits;
 
         internal void RedefineExactForeign()
@@ -659,6 +975,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
 
         public TbsFixedCommandResultV1 ReadProbePublic()
         {
+            ReadPublicCalls++;
             if (ForeignIndex)
             {
                 return SuccessPublic(
@@ -675,10 +992,13 @@ internal static class DisposableTpmNvProbeV1SelfTests
                         : 0U));
         }
 
-        public TbsFixedCommandResultV1 ReadProbeCounter() =>
-            _state == ProbeState.Written
+        public TbsFixedCommandResultV1 ReadProbeCounter()
+        {
+            ReadCounterCalls++;
+            return _state == ProbeState.Written
                 ? SuccessCounter(_counter)
                 : TpmError(TpmV1.TPM_RC_HANDLE_1);
+        }
 
         public TbsFixedCommandResultV1 DefineProbeCounter(
             DisposableTpmNvProbeCapabilityV1 capability)

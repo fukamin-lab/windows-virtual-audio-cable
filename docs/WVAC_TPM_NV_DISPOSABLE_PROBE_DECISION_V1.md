@@ -1,12 +1,13 @@
 # WVAC disposable TPM NV probe Owner decision v1
 
-Status: `SOURCE_ONLY / OWNER_DECISION_REQUIRED / NOT_EXECUTED / NOT_PROVEN`
+Status: `R4_PACKET_PATH_SOURCE_COMPLETE / OWNER_DECISION_REQUIRED / NOT_EXECUTED / NOT_PROVEN`
 
 ## Decision required
 
 Ownerに決めてほしいことは1点だけである。R4で、対象端末のTPMに対して
 下記のexact disposable probeを1回だけ実行してよいかを判断する。
-R3はsource、test、判断材料だけを作り、実TPMへcommandを送らない。
+R3と現在のR4 packet preparation sliceはsource、test、判断材料だけを作り、
+実TPMへmutation commandを送らない。
 
 推奨は、現在のproduction authorityを`Unavailable維持`としたまま、対象端末と
 実行時刻をOwnerが確認した後に、このprobeだけを別承認することである。
@@ -36,11 +37,57 @@ never-delete operation-claimも各mutation前に`CreateNew`で消費し、run le
 run-owned protected ledgerに結び付くexact indexだけをcleanup候補にする。
 `undefine`は曖昧な結果でも再送しない。最後は`NV_ReadPublic`で不在を確認する。
 
-R3は公開のmutating CLIを作っていない。inspect、prepare、dry-runはread-onlyで、
-execute／cleanup compositionは内部surfaceのままUnavailableである。R4 taskだけが、
-新しいread-only inspectで得た`runId`、source commit、source tree、expected state digest、
-approved plan digestを含むexact requestをOwner判断へ提示し、Ownerの別承認後に限って
-1回の内部compositionを接続できる。
+公開のmutating CLIはない。`prepare-disposable-tpm-nv-probe-approval`だけが
+read-only packet生成commandであり、review済みbuildへ埋め込んだsource commit／tree、
+内部生成のfresh UUIDv4 `runId`、exact indexのfresh inspect、run-owned ledger不在を使う。
+packet生成はledger lease／record／operation claimを作らず、TPM mutation submitを0件に保つ。
+ただしfresh state確認のため、read-only `NV_ReadPublic`と、exact counterが存在する場合だけ
+read-only `NV_Read`をTBS経由でsubmitし得る。これらを「TPM command 0件」とは表現しない。
+execute／cleanup compositionは内部surfaceのままproduction authorityへ未接続である。
+
+packetとexecution requestは次を必須fieldとして持ち、state digest、plan digest、request
+digest、protected ledgerへ同じ値をbindする。
+
+- source commit／tree
+- `runId`でsaltしたmachine binding SHA-256
+- `runId`でsaltしたexecutor binding SHA-256
+- internal operation-specific one-use capability contract SHA-256
+
+machine bindingのraw入力はWindows `MachineGuid`とmachine name、executor bindingのraw入力は
+current Windows user SIDである。raw値をpacket、log、repositoryへ出力しない。同じ値をpacket
+生成の前後2回で照合し、execute／cleanup開始時にも2回照合する。各TPM mutationのsubmit直前に
+さらに1回照合し、driftまたはwrong bindingならcapabilityを消費できず
+`SubmitAttempted=false`となる。
+
+このmachine bindingは「同じWindows installとmachine name」の証拠であり、TPM EK等へbindした
+physical TPM identityの証明ではない。cloned imageや同じ識別値を意図的に複製した端末を区別できるとは
+主張しない。より強いTPM hardware bindingを必須にする場合は別のread-only query、仕様、test、
+Owner判断を追加し、このpacketを流用しない。
+
+repositoryはmachine-specific packetを保存しない。cleanなfinal commit／treeをprivate remoteで
+read-backした後、そのexact source pinを埋め込んだfresh Release buildから対象端末上で生成した
+JSONだけをOwner判断へ提示する。古いbuild、dirty source、別端末、別executor、別runのpacketを
+実行へ流用しない。
+
+packet生成前は`git fetch origin main`後に、`HEAD == origin/main`、tree一致、working tree clean、
+private canonical remoteをread-backする。そのうえでexact値だけをbuild metadataへ渡す。
+embedded source commit／treeは、監査済みbuildが供給するpinであり、binary単独でGit履歴を
+cryptographically証明するものではない。commitからtreeを再計算し、build前後のclean status、
+assembly metadata、実行したapphost／DLLのSHA-256を外側のread-backで照合する。
+
+```powershell
+$wvacCommit = git rev-parse HEAD
+$wvacTree = git rev-parse 'HEAD^{tree}'
+dotnet build tests/live/Wvac.ProofOperator/Wvac.ProofOperator.csproj `
+  -c Release -r win-x64 `
+  -p:WvacSourceCommit=$wvacCommit `
+  -p:WvacSourceTree=$wvacTree
+& tests/live/Wvac.ProofOperator/bin/Release/net10.0-windows10.0.26100.0/win-x64/Wvac.ProofOperator.exe `
+  prepare-disposable-tpm-nv-probe-approval
+```
+
+このcommandが返すのは成功packetまたは`NOT_EXECUTED`のfailure JSONだけである。failure時や
+権限昇格／security confirmationが必要な場合は`Unavailable`として止め、execute／cleanupへ進まない。
 
 ## Irreversible effect and rollback limit
 
@@ -67,13 +114,14 @@ command shapeで、disposable indexのdefine、opaque baseline記録、exact `+1
 
 production index `0x01B3D20F`、production key custody、trust provisioning、
 grant／claim、driver実機run、別端末、将来時点は`NOT_PROVEN`のままである。
-実行前の現statusは`NOT_EXECUTED`であり、R3のsource testを実TPM PASSへ昇格しない。
+実行前の現statusは`NOT_EXECUTED`であり、source testやread-only packet生成を実TPM PASSへ昇格しない。
 
 ## Approval wording required in R4
 
 R4で承認を求めるpacketは、それだけで判断できるように次を埋める。
 
 - 対象端末と実行者
+- machine bindingがWindows install identityでありphysical TPM identityではないという限界
 - exact `runId`
 - exact source commit／tree
 - fresh expected state digestとapproved plan digest
@@ -83,3 +131,8 @@ R4で承認を求めるpacketは、それだけで判断できるように次を
 - production／OS／driver／audioが不変であること
 
 これらが揃わない承認、古いdigest、別端末、別run、別sourceへ承認を流用しない。
+
+承認する場合も、承認対象はpacketのexact `requestSha256`、`runId`、source commit／tree、
+machine／executor／capability binding、index `0x018ECDB7`、define最大1、increment最大2、
+undefine最大1の1回だけである。production authority、production index、second probe、retry、
+driver／device／security／audio操作は承認範囲に含めない。

@@ -158,11 +158,13 @@ accepted increment is recovered by readback, never by mechanical resubmission.
 The probe index is disposable only in the sense that its exact index can be
 undefined and its absence read back. That is **not a complete rollback** of TPM
 state. The TPM may retain largest counter history after undefine, and a later
-counter's first value may be affected. R3 must present this irreversible effect
-in the Owner decision packet. R4 must never claim that index absence restores
+counter's first value may be affected. The R4 approval packet must present this
+irreversible effect before any separate Owner authorization. R4 must never claim that index absence restores
 the TPM to its pre-probe state.
 
 したがって、indexの削除と不在確認だけでは完全なrollbackではない。
+packetのmachine bindingもWindows install identityに限定し、physical TPM identityや
+production anchorの証明へ昇格しない。
 
 ## Evidence ceiling
 

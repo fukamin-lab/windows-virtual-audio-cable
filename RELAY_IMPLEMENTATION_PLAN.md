@@ -1,11 +1,13 @@
 # WVAC Owner Trust → Production Proof リレー実装計画
 
-- Status: `R3_COMPLETE / SOURCE_ONLY / NEXT_OWNER_DECISION_R4`
+- Status: `R4_PACKET_PATH_SOURCE_COMPLETE / OWNER_DECISION_REQUIRED / R4_NOT_EXECUTED`
 - Rebased at: `2026-08-30`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Default branch: `main`
 - Planning baseline commit: `ea50d86f63597268ffe32bdb7c2c27a79aaedc12`
 - Planning baseline tree: `f1975a19d8abca56fc0db83f056fc36e908bc5b1`
+- R4 packet hardening input commit: `a80988bf34eb34efa86fbff483563e6fa09b9d2d`
+- R4 packet hardening input tree: `fd9602831c624e6111f5a1576536335af5d78a71`
 
 この文書は、WVACのOwner trustを安全に完成させ、その後の1回限りのproduction proofへ進むための長期Goal、実装順、権限境界、親task間handoffを定める正本である。
 
@@ -153,7 +155,10 @@ Microsoft Platform Crypto ProviderはTPM-backed key storageの入口であり、
 - `OwnerTrustAdmissionV1`はcoordinator／selftest側にあり、production V4 authorityがloadしたtrustをTPM anchor／COMPLETE ledger／live keyへbindするproduction admission readerはない。
 - `IOwnerTrustRetirementAnchorV1`／`IOwnerTrustMutationPortV1`へのproduction wiringはまだなく、factoryはUnavailableのままである。
 - fixed TPM NV transport／anchor contractはsource-onlyで実装済みだが、実TPM permissionとproduction lifecycleへの接続は未証明である。
-- disposable probeのbounded request／dry-run／execute／cleanup evidence surfaceがない。
+- disposable probeはfixed request／inspect／prepare、internal execute／cleanup、protected
+  ledgerを持つ。現在のpacket pathはsource／tree、runId-salted machine／executor binding、
+  capability contractをrequest／state／plan／ledgerへ必須bindし、read-only packet生成だけを
+  public commandへ出す。execute／cleanupはproduction wiringへ未接続である。
 - production initial provision／destroy-and-reprovision／signingのpublic command surfaceがない。
 - 実TPM NV permission、cleanup、file rollback resistanceは`NOT_PROVEN`である。
 
@@ -186,7 +191,7 @@ Microsoft Platform Crypto ProviderはTPM-backed key storageの入口であり、
 | R0 `COMPLETE` | 本書をcurrent private `main`へ正本化 | 後の実装開始指示 | clean push後にR1 task |
 | R1 `COMPLETE` | anchor未接続のV4 authorityを先にfail-closed化 | source-only | clean push後にR2 task |
 | R2 `COMPLETE` | fixed TPM NV transport／anchor contractをsource-onlyで完成 | source-only | clean push後にR3 task |
-| R3 | disposable probe toolとOwner判断packetを完成、実行しない | source-only | clean push後にOwner判断task |
+| R3 `COMPLETE` | disposable probe toolとOwner判断packetの基礎を完成、実行しない | source-only | packet binding hardeningへ継続 |
 | R4 | exact disposable NV probeを1回実行しindexをundefine／不在確認 | 別Owner承認 | bounded cleanup後にR5 task |
 | R5 | production provisioner／signer／admissionをsource-onlyで完成 | source-only | clean push後にR6 task |
 | R6 | initial provisioningのfresh read-only判断材料を提示 | read-only | Owner判断で停止 |
@@ -305,9 +310,31 @@ production index、key、trustを一切使わず、後でOwnerがexact比較で�
 - Owner判断packetは`docs/WVAC_TPM_NV_DISPOSABLE_PROBE_DECISION_V1.md`。indexをundefineしてもlargest counter historyは戻らず、完全なrollbackではないことを明示した。
 - 実TPM／Owner auth／production index／key／trust／grant／claim／driver／device／security／audioは`NOT_EXECUTED`、live permission／cleanup／acceptanceは`NOT_PROVEN`。Ownerのexact別承認前にR4を開始しない。
 
+#### R4 packet-path hardening evidence (2026-09-01)
+
+- read-only `prepare-disposable-tpm-nv-probe-approval` commandだけを追加し、assemblyへ埋め込んだ
+  exact source commit／tree、内部生成UUIDv4 `runId`、fresh index inspect、ledger不在を1つの
+  JSON packetへ固定する。commandからexecute／cleanupへ到達する経路はない。
+- raw `MachineGuid`／machine name／Windows user SIDを出力せず、`runId`でsaltしたmachine／executor
+  SHA-256だけをpacketへ載せる。2回のstable readとsubmit直前のfresh readを必須にする。
+- request、state digest、plan digest、protected ledger recordへmachine／executor／capability contract
+  digestを必須fieldとして追加した。実R4 ledgerは存在しないため、旧real recordのmigrationはない。
+- stale state、wrong machine、wrong executor、wrong source、unstable identity、wrong capability contract、
+  reused runId、submit直前driftをfake channel／ledgerで拒否し、pre-ledger mismatchはrecord 0／
+  TPM mutation submit 0、submit直前driftは`SubmitAttempted=false`となるsource testを追加した。
+- packet生成はfresh state用のread-only `NV_ReadPublic`と条件付き`NV_Read`をsubmitし得る。
+  embedded source pairは監査済みbuild-supplied pinであり、binary単独のGit provenance証明とは扱わない。
+- machine bindingはWindows install identityでありphysical TPM identityではない。cloned identityを
+  区別する証拠には使わず、必要なら別のTPM hardware binding判断へ戻す。
+- production authorityは`Unavailable`、R4 mutationは`NOT_EXECUTED`、live permission／cleanup／
+  production readiness／acceptanceは`NOT_PROVEN`のままである。
+
 ### R4 — 条件付きdisposable NV probe
 
-OwnerがR3のexact scopeを承認した場合だけ開始する。
+Ownerがfinal clean commit／treeから対象端末上でfresh生成したpacketを確認し、exact
+`requestSha256`、`runId`、source、machine／executor／capability binding、operation上限、
+不可逆riskを別承認した場合だけ開始する。Windows install identityのbindingをphysical TPM
+identityとみなさない。
 
 1つの親taskがfresh preflightからdefine、increment、temporary old-ledger restore rejection、undefine、absence read-backまで所有する。途中handoff、別index、second define、mechanical retryを行わない。
 

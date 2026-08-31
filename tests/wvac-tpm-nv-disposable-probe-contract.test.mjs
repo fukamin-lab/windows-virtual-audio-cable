@@ -10,6 +10,10 @@ const selftestUrl = new URL(
   "./live/Wvac.ProofOperator/DisposableTpmNvProbeV1SelfTests.cs",
   import.meta.url,
 );
+const approvalPacketUrl = new URL(
+  "./live/Wvac.ProofOperator/DisposableTpmNvProbeApprovalPacketV1.cs",
+  import.meta.url,
+);
 const programUrl = new URL(
   "./live/Wvac.ProofOperator/Program.cs",
   import.meta.url,
@@ -43,6 +47,9 @@ test("disposable probe is fixed, run-owned, and bounded by a durable lifecycle",
   assert.match(source, /WindowsTbsFixedTpmNvProbeCommandChannelV1/);
   assert.match(source, /SourceCommit/);
   assert.match(source, /SourceTree/);
+  assert.match(source, /MachineBindingSha256/);
+  assert.match(source, /ExecutorBindingSha256/);
+  assert.match(source, /CapabilityContractSha256/);
   assert.match(source, /ExpectedStateSha256/);
   assert.match(source, /ApprovedPlanSha256/);
 });
@@ -52,6 +59,15 @@ test("probe coordinator fixes no-retry cleanup and stale-ledger rejection", asyn
 
   for (const evidence of [
     "SuccessfulProbeCleansUpAndRejectsOldLedger",
+    "ApprovalPacketIsReadOnlyAndBindsStableRuntimeIdentity",
+    "UnstableRuntimeIdentityRejectsPacketWithoutWriting",
+    "WrongMachineRejectsBeforeLedgerOrSubmit",
+    "WrongExecutorRejectsBeforeLedgerOrSubmit",
+    "WrongRuntimeSourceRejectsBeforeLedgerOrSubmit",
+    "StaleStateRejectsBeforeLedgerOrSubmit",
+    "WrongCapabilityContractRejectsBeforeLedgerOrSubmit",
+    "RuntimeIdentityDriftImmediatelyBeforeSubmitDoesNotSubmit",
+    "ReusedRunIdRejectsASecondPacket",
     "DefineCrashResumesWithoutSecondDefine",
     "InitializeCrashResumesWithoutThirdIncrement",
     "AdvanceCrashResumesWithoutThirdIncrement",
@@ -73,16 +89,27 @@ test("probe coordinator fixes no-retry cleanup and stale-ledger rejection", asyn
   }
 });
 
-test("R3 does not publish a self-authorizing TPM mutation command", async () => {
-  const [program, commandHost] = await Promise.all([
+test("R4 exposes read-only packet preparation without a mutation command", async () => {
+  const [program, commandHost, approvalPacket] = await Promise.all([
     readFile(programUrl, "utf8"),
     readFile(commandHostUrl, "utf8"),
+    readFile(approvalPacketUrl, "utf8"),
   ]);
 
   for (const source of [program, commandHost]) {
     assert.doesNotMatch(source, /owner-trust-(?:nv-)?probe-(?:execute|cleanup)/i);
     assert.doesNotMatch(source, /tpm-(?:nv-)?probe-(?:execute|cleanup)/i);
   }
+  assert.match(program, /DisposableTpmNvProbeApprovalPacketHostV1\.RunAsync/);
+  assert.match(approvalPacket, /prepare-disposable-tpm-nv-probe-approval/);
+  assert.match(approvalPacket, /packetGenerationMutatedSystem/);
+  assert.match(approvalPacket, /packetGenerationTpmMutationSubmitCount/);
+  assert.match(approvalPacket, /NV_ReadPublic/);
+  assert.match(approvalPacket, /productionAuthority.*Unavailable/s);
+  assert.doesNotMatch(
+    approvalPacket,
+    /DisposableTpmNvProbeCoordinatorV1\.(?:Execute|Cleanup)/,
+  );
 });
 
 test("Owner decision packet states exact effects and evidence ceiling", async () => {
