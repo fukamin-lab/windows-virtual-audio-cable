@@ -146,6 +146,8 @@ internal sealed record DisposableTpmNvProbePreparationV1(
         "read-back-exact-absence",
     ];
 
+    internal static string[] CloneOrderedOperations() => [.. Plan];
+
     internal static DisposableTpmNvProbePreparationV1 Prepare(
         string runId,
         DisposableTpmNvProbeRuntimeIdentityV1 runtimeIdentity,
@@ -268,6 +270,8 @@ internal interface IFixedTpmNvProbeLedgerV1
         DisposableTpmNvProbeStageV1 stage,
         ulong? counter = null,
         string? failure = null);
+    IReadOnlyList<DisposableTpmNvProbeLedgerRecordV1>
+        SnapshotRecordsForEvidence();
     bool TryClaimOperation(DisposableTpmNvProbeOperationV1 operation);
     bool RunOwnsProbeForCleanup();
     DisposableTpmNvProbeCapabilityV1 MintOneUseCapability(
@@ -276,6 +280,10 @@ internal interface IFixedTpmNvProbeLedgerV1
     void WriteRollbackCandidate(ulong baselineCounter);
     bool RejectRestoredCandidateLedger(ulong currentCounter);
 }
+
+internal sealed record DisposableTpmNvProbeCoordinatorResultV1(
+    DisposableTpmNvProbeLedgerRecordV1 Terminal,
+    IReadOnlyList<DisposableTpmNvProbeLedgerRecordV1> History);
 
 internal static class DisposableTpmNvProbeCoordinatorV1
 {
@@ -309,7 +317,30 @@ internal static class DisposableTpmNvProbeCoordinatorV1
         DisposableTpmNvProbeExecutionRequestV1 request,
         IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
         IFixedTpmNvProbeCommandChannelV1 channel,
-        IFixedTpmNvProbeLedgerV1 ledger)
+        IFixedTpmNvProbeLedgerV1 ledger) => ExecuteCore(
+            request,
+            identitySource,
+            channel,
+            ledger,
+            captureEvidence: false).Terminal;
+
+    internal static DisposableTpmNvProbeCoordinatorResultV1 ExecuteWithEvidence(
+        DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
+        IFixedTpmNvProbeCommandChannelV1 channel,
+        IFixedTpmNvProbeLedgerV1 ledger) => ExecuteCore(
+            request,
+            identitySource,
+            channel,
+            ledger,
+            captureEvidence: true);
+
+    private static DisposableTpmNvProbeCoordinatorResultV1 ExecuteCore(
+        DisposableTpmNvProbeExecutionRequestV1 request,
+        IDisposableTpmNvProbeRuntimeIdentitySourceV1 identitySource,
+        IFixedTpmNvProbeCommandChannelV1 channel,
+        IFixedTpmNvProbeLedgerV1 ledger,
+        bool captureEvidence)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(identitySource);
@@ -406,7 +437,10 @@ internal static class DisposableTpmNvProbeCoordinatorV1
                     _ => throw new OperatorException(OperatorReason.StateUnavailable),
                 };
             }
-            return RevalidateTerminal(channel, ledger, latest);
+            return Complete(
+                RevalidateTerminal(channel, ledger, latest),
+                ledger,
+                captureEvidence);
         }
         catch (SimulatedProbeCrashExceptionV1)
         {
@@ -424,10 +458,21 @@ internal static class DisposableTpmNvProbeCoordinatorV1
                     DisposableTpmNvProbeStageV1.ForwardFailed,
                     failure: "forward-exception");
             }
-            return CleanupCore(
-                request, identitySource, channel, ledger, latest);
+            return Complete(
+                CleanupCore(request, identitySource, channel, ledger, latest),
+                ledger,
+                captureEvidence);
         }
     }
+
+    private static DisposableTpmNvProbeCoordinatorResultV1 Complete(
+        DisposableTpmNvProbeLedgerRecordV1 terminal,
+        IFixedTpmNvProbeLedgerV1 ledger,
+        bool captureEvidence) => new(
+            terminal,
+            captureEvidence
+                ? ledger.SnapshotRecordsForEvidence()
+                : Array.Empty<DisposableTpmNvProbeLedgerRecordV1>());
 
     internal static DisposableTpmNvProbeLedgerRecordV1 Cleanup(
         DisposableTpmNvProbeExecutionRequestV1 request,
@@ -1047,6 +1092,13 @@ internal sealed class ProductionFixedTpmNvProbeLedgerV1 :
     {
         RequireLease();
         return _records.Count == 0 ? null : _records[^1];
+    }
+
+    public IReadOnlyList<DisposableTpmNvProbeLedgerRecordV1>
+        SnapshotRecordsForEvidence()
+    {
+        RequireLease();
+        return _records.ToArray();
     }
 
     public DisposableTpmNvProbeLedgerRecordV1 Append(

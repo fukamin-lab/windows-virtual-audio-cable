@@ -35,6 +35,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
         RuntimeIdentityDriftImmediatelyBeforeSubmitDoesNotSubmit();
         ReusedRunIdRejectsASecondPacket();
         SuccessfulProbeCleansUpAndRejectsOldLedger();
+        ProductionExecutionEvidenceIsCapturedBeforeLeaseRelease();
         DefineCrashResumesWithoutSecondDefine();
         InitializeCrashResumesWithoutThirdIncrement();
         AdvanceCrashResumesWithoutThirdIncrement();
@@ -52,6 +53,47 @@ internal static class DisposableTpmNvProbeV1SelfTests
         CompletedLedgerRestoreCannotSubmitAgain();
         CompletedCleanupRestoreCannotUndefineForeignRedefinition();
         PartialKnownOperationClaimNeverRetriesAndStillCloses();
+    }
+
+    private static void ProductionExecutionEvidenceIsCapturedBeforeLeaseRelease()
+    {
+        string root = Path.Combine(
+            Path.GetTempPath(),
+            $"wvac-probe-execution-evidence-{Guid.NewGuid():N}");
+        var inner = new FakeChannel();
+        DisposableTpmNvProbeExecutionRequestV1 request = ApprovedRequest(inner);
+        var channel = new DisposableTpmNvProbeExecutionTelemetryChannelV1(inner);
+        ProductionFixedTpmNvProbeLedgerV1 ledger =
+            ProductionFixedTpmNvProbeLedgerV1.CreateForSelfTest(root);
+        try
+        {
+            DisposableTpmNvProbeCoordinatorResultV1 result =
+                DisposableTpmNvProbeCoordinatorV1.ExecuteWithEvidence(
+                    request,
+                    StableIdentitySource(),
+                    channel,
+                    ledger);
+            Require(result.Terminal.Stage ==
+                DisposableTpmNvProbeStageV1.AbsenceConfirmed);
+            Require(result.History.Count == 10);
+            DisposableTpmNvProbeExecutionOutcomeV1 outcome =
+                DisposableTpmNvProbeExecutionOutcomeV1.Create(
+                    request,
+                    result.History,
+                    channel);
+            Require(outcome.Pass);
+            Require(outcome.DefineSubmitCount == 1);
+            Require(outcome.IncrementSubmitCount == 2);
+            Require(outcome.UndefineSubmitCount == 1);
+            ExpectFailure(() => ledger.SnapshotRecordsForEvidence());
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 
     private static void ApprovalFailureTelemetryProvesPreTpmFailureDidNotSubmit()
@@ -1051,6 +1093,13 @@ internal static class DisposableTpmNvProbeV1SelfTests
                 failure);
             Records.Add(record);
             return record;
+        }
+
+        public IReadOnlyList<DisposableTpmNvProbeLedgerRecordV1>
+            SnapshotRecordsForEvidence()
+        {
+            Require(_held && _request is not null);
+            return Records.ToArray();
         }
 
         public bool RunOwnsProbeForCleanup() => Records.Any(static record =>

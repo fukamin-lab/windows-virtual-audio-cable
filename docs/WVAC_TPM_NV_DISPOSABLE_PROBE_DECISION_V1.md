@@ -1,13 +1,16 @@
 # WVAC disposable TPM NV probe Owner decision v1
 
-Status: `R4_PACKET_GENERATION_STANDING_AUTHORIZED / R4_EXECUTE_OWNER_DECISION_REQUIRED / NOT_EXECUTED / NOT_PROVEN`
+Status: `R4_EXACT_EXECUTE_HOST_IMPLEMENTED / CURRENT_PACKET_REQUIRED / NOT_EXECUTED / NOT_PROVEN`
 
 ## Decision required
 
 Ownerに決めてほしいことは1点だけである。成功packet生成後にR4 executeとして、対象端末のTPMに対して
-下記のexact disposable probeを1回だけ実行してよいかを判断する。
-R3と現在のR4 packet preparation sliceはsource、test、判断材料だけを作り、
-実TPMへmutation commandを送らない。
+下記のexact disposable probeを1回だけ実行してよいかを判断する。2026-09-01にOwnerはR4本実行の
+意図を承認したが、その時点で承認対象だったrevisionにはreview済みのpublic execute hostが存在しなかった。
+内部compositionをreflectionや臨時harnessで呼ぶ回避は行わず、strict packet-bound hostをsourceへ追加した。
+source commit／tree、capability contract、runId、request digestが変わるため、旧packetと旧bindingを
+新しいhostへ流用しない。current review済みrevisionから成功packetを1回生成し、そのexact bindingだけを
+最終確認してから実行する。ここまでは実TPMへmutation commandを送らない。
 
 review済みrevisionからのread-only packet生成は、後述のstanding authorizationにより
 毎回のOwner承認対象ではない。成功packetがない間はR4 execute承認を求めない。
@@ -42,15 +45,24 @@ never-delete operation-claimも各mutation前に`CreateNew`で消費し、run le
 run-owned protected ledgerに結び付くexact indexだけをcleanup候補にする。
 `undefine`は曖昧な結果でも再送しない。最後は`NV_ReadPublic`で不在を確認する。
 
-公開のmutating CLIはない。`prepare-disposable-tpm-nv-probe-approval`だけが
-read-only packet生成commandであり、review済みbuildへ埋め込んだsource commit／tree、
-内部生成のfresh UUIDv4 `runId`、exact indexのfresh inspect、run-owned ledger不在を使う。
+公開のmutating CLIはexact
+`execute-disposable-tpm-nv-probe-approved --approval-packet-stdin`の1つだけである。
+stdinには`prepare-disposable-tpm-nv-probe-approval`が返した成功packet全体を渡す。
+unknown／missing field、digest改変、別schema、別index、別operation上限、partial requestは
+ledger作成前・TPM submit前に拒否する。Windows管理者であることもledger作成前・TPM submit前に
+必須確認し、非昇格時は`elevation_required`／`NOT_EXECUTED`で停止する。
+
+`prepare-disposable-tpm-nv-probe-approval`はread-only packet生成commandであり、
+review済みbuildへ埋め込んだsource commit／tree、内部生成のfresh UUIDv4 `runId`、
+exact indexのfresh inspect、run-owned ledger不在を使う。
 packet生成はledger lease／record／operation claimを作らず、TPM mutation submitを0件に保つ。
 ただしfresh state確認のため、read-only `NV_ReadPublic`と、HANDLE error時だけfixed
 `GetCapability(TPM_CAP_HANDLES, exact index, 1)`、exact counterが存在する場合だけ
 read-only `NV_Read`をTBS経由でsubmitし得る。1回のinspectは`NV_ReadPublic`に続く
 `GetCapability`または`NV_Read`の最大2 submitであり、これらを「TPM command 0件」とは表現しない。
-execute／cleanup compositionは内部surfaceのままproduction authorityへ未接続である。
+execute hostはfixed production factoryから同じinternal coordinatorだけを呼び、standalone cleanup commandを
+持たない。cleanupは最初のhard failure後も同一invocation内でrun-owned exact indexだけに限定して行い、
+曖昧なundefineを再送しない。production authorityとproduction indexは引き続き未接続である。
 
 ## Read-only packet-generation standing authorization
 
@@ -129,6 +141,37 @@ failureへ出さない。`readOnlyTpmCommandsMayHaveBeenSubmitted`は、返却�
 `SubmitAttempted=true`だった場合、または`Tbsip_Submit_Command`の結果を回収できず
 `tpm-inspect`中断となった場合だけtrueにする。旧V1 failureはstageとstatusを保持しないため、
 それ単独から実原因を一意化したりR4 execute承認へ進んだりしない。
+
+## Exact execute host and terminal evidence
+
+current successful packetのexact bindingがOwnerに確認され、同じWindows install／executorで
+管理者として実行する場合だけ、次の固定commandを1回呼ぶ。
+
+```powershell
+Get-Content -Raw -Encoding utf8 $exactApprovalPacket | & `
+  tests/live/Wvac.ProofOperator/bin/Release/net10.0-windows10.0.26100.0/win-x64/Wvac.ProofOperator.exe `
+  execute-disposable-tpm-nv-probe-approved --approval-packet-stdin
+```
+
+成功またはcoordinatorが分類できたterminal failureは
+`WVAC_OWNER_TRUST_NV_PROBE_EXECUTION_RESULT_V1`を返す。`PASS`はexact 10-stage ledger、
+define submit 1、increment submit 2、undefine submit 1、最後のabsence確認がすべて成立した場合だけである。
+forward failure後に不在まで確認できた場合は`FAILED_CLEANED`、残留または安全に不在を確認できない場合は
+`RESIDUAL_INCIDENT`、hostがterminal historyを回収できない場合は`OUTCOME_UNKNOWN`であり、いずれもPASSではない。
+全結果で`retryAllowed=false`、`separateCleanupCommandAvailable=false`とする。
+
+packet不正、非昇格、unsupported platformなど、coordinator開始前の拒否は
+`WVAC_OWNER_TRUST_NV_PROBE_EXECUTION_FAILURE_V1`／`NOT_EXECUTED`である。coordinator開始後の
+unexpected exceptionは保守的に`OUTCOME_UNKNOWN`、mutation may have occurred、incident review requiredとし、
+同じpacketのmechanical retryや別cleanup commandへ進まない。protected run ledgerとoperation claimは
+terminal evidenceとして保持し、R4後に削除しない。
+
+`PASS`として受理するにはprocess exit code 0と、stdout上のexact 1件の完全なcanonical
+`WVAC_OWNER_TRUST_NV_PROBE_EXECUTION_RESULT_V1`／`status=PASS`が両方必要である。stdout write failure後に
+別のfailure JSONを同じstreamへ追記しない。exit codeが非0、stdoutがmissing／partial／malformed／
+non-canonical／複数JSONのいずれかなら、たとえ可視部分に`PASS`が含まれていてもoperator側では
+`OUTCOME_UNKNOWN`、再実行禁止、incident reviewとして扱う。run ledgerをread-onlyに保全し、
+Ownerの新しい判断なしに同packet再実行、standalone cleanup、second probeへ進まない。
 
 ## Irreversible effect and rollback limit
 

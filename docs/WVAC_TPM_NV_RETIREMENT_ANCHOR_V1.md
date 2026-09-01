@@ -1,19 +1,22 @@
 # WVAC fixed TPM NV retirement anchor v1
 
-Status: `SOURCE_ONLY / REAL_TPM_NOT_EXECUTED / PRODUCTION_NOT_WIRED`
+Status: `PROBE_EXACT_EXECUTE_HOST_SOURCE_ONLY / REAL_TPM_NOT_EXECUTED / PRODUCTION_NOT_WIRED`
 
 ## Purpose and boundary
 
 This contract fixes the TPM 2.0 NV command shapes used by the Owner Trust
-retirement anchor. It is an internal source contract, not a CLI or public
-mutating command. The production V4 approval factory remains wired to the
-explicitly unavailable admission source until a later relay connects the
-protected transition ledger, trust/key readback, and shared lease.
+retirement anchor. The production retirement anchor remains an internal source
+contract and is not exposed as a CLI or public mutating command. R4 exposes only
+the separately allocated disposable probe through one exact, whole-packet-bound
+execute host. The production V4 approval factory remains wired to the explicitly
+unavailable admission source until a later relay connects the protected
+transition ledger, trust/key readback, and shared lease.
 
-No code or test in R2 submits a command to a real TPM. R2 does not define,
-increment, or undefine an index; retrieve real owner authorization; change a
-registry policy; create a key/trust/grant/claim/run root; or change driver,
-device, service, security, audio, or reboot state.
+Source tests do not submit a command to a real TPM. The exact R4 execute host has
+not been invoked, so no real probe define, increment, or undefine has occurred.
+Nothing retrieves real owner authorization, changes a registry policy, creates a
+production key/trust/grant/claim/run root, or changes driver, device, service,
+security, audio, or reboot state until a separately authorized live invocation.
 
 ## Primary sources
 
@@ -69,8 +72,10 @@ Allocation is fail-closed:
   the protected `PREPARED` request binding. It is not adoption of an unknown
   pre-existing index.
 - Production has no exposed undefine method. Probe mutations are absent from
-  the general transport and require the later bounded probe relay's exact
-  request plus run-owned protected-ledger guard.
+  the general transport and are reachable only from the exact
+  `execute-disposable-tpm-nv-probe-approved --approval-packet-stdin` host after
+  whole-packet validation, administrator precheck, exact request binding, and a
+  run-owned protected-ledger guard. There is no standalone cleanup command.
 
 ## Fixed public area and authorization
 
@@ -113,7 +118,9 @@ The private encoder emits only these TPM 2.0 commands:
 
 There is no raw TPM command input, caller-selected command code, generic byte
 buffer command surface, arbitrary index, arbitrary auth, path, environment
-override, or automatic retry.
+override, or automatic retry. The R4 host accepts only the complete strict
+approval-packet schema on stdin; missing, additional, or changed fields stop
+before ledger creation and TPM submission.
 
 ## Response and failure contract
 

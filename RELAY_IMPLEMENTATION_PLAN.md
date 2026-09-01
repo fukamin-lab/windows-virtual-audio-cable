@@ -157,8 +157,9 @@ Microsoft Platform Crypto ProviderはTPM-backed key storageの入口であり、
 - fixed TPM NV transport／anchor contractはsource-onlyで実装済みだが、実TPM permissionとproduction lifecycleへの接続は未証明である。
 - disposable probeはfixed request／inspect／prepare、internal execute／cleanup、protected
   ledgerを持つ。現在のpacket pathはsource／tree、runId-salted machine／executor binding、
-  capability contractをrequest／state／plan／ledgerへ必須bindし、read-only packet生成だけを
-  public commandへ出す。execute／cleanupはproduction wiringへ未接続である。
+  capability contractをrequest／state／plan／ledgerへ必須bindする。public surfaceはread-only
+  packet生成と、成功packet全体をstdinで検証するexact one-shot execute hostだけである。
+  standalone cleanup、generic request、production wiringはない。
 - production initial provision／destroy-and-reprovision／signingのpublic command surfaceがない。
 - 実TPM NV permission、cleanup、file rollback resistanceは`NOT_PROVEN`である。
 
@@ -339,6 +340,31 @@ production index、key、trustを一切使わず、後でOwnerがexact比較で�
 - production authorityは`Unavailable`、R4 mutationは`NOT_EXECUTED`、live permission／cleanup／
   production readiness／acceptanceは`NOT_PROVEN`のままである。
 
+#### R4 exact execute-host repair evidence (2026-09-01)
+
+- OwnerがR4本実行を承認した後のpreflightで、承認済みrevisionにはpublic execute command自体がなく、
+  internal coordinatorをreflection／friend assembly／臨時harnessで呼ぶとreview済み境界を迂回することが
+  判明した。回避実行せず停止したため、TPM mutation submit、ledger作成、cleanupは0件である。
+- exact `execute-disposable-tpm-nv-probe-approved --approval-packet-stdin`だけをProgramへ接続した。
+  hostは成功packet全体のfield、source／tree、runId、request／state／plan／machine／executor／capability
+  digest、probe index、actual read-only command一覧、mutation上限、ordered operations、failure／residual
+  policyをstrictに照合し、unknown／missing／tampered fieldをrunner開始前に拒否する。
+- Windows管理者確認はproduction ledger作成とTPM channel invocationより前に行い、非昇格は
+  `elevation_required`／`NOT_EXECUTED`として`approval_required`と区別する。executeはfixed production
+  factoryから既存coordinatorだけを呼び、standalone cleanup command、arbitrary index／command／path、
+  retryを追加しない。
+- terminal JSONはexact success historyとactual TPM submit数を照合して初めて`PASS`とし、
+  `FAILED_CLEANED`、`RESIDUAL_INCIDENT`、`OUTCOME_UNKNOWN`をPASSへ昇格しない。全結果でretry false、
+  production index unused、production authority Unavailableを維持する。PASS受理にはexit code 0と
+  exact 1件のcomplete canonical result JSONを両方要求し、missing／partial／malformed／multiple outputや
+  非0 exitは`OUTCOME_UNKNOWN`、再実行禁止、incidentとして扱う。
+- source／capability contractが変わったため、execute host不在revisionから生成した旧成功packetとその
+  Owner bindingは流用しない。independent review、private push、remote read-back、clean pinned build後に
+  standing authorizationでcurrent packetを1回だけ生成し、そのexact bindingの最終確認前に実行しない。
+- C# selftestとNode contractはstrict packet acceptance、tamper pre-run rejection、elevation pre-ledger stop、
+  cleaned／residual non-PASS、full history＋1/2/1 submitだけのPASSを固定する。実TPM mutationは引き続き
+  `NOT_EXECUTED`、live permission／cleanup／production readiness／acceptanceは`NOT_PROVEN`である。
+
 ### R4 — 条件付きdisposable NV probe
 
 read-only packet生成は上記standing authorizationで自律実行する。Ownerがfinal clean commit／treeから
@@ -346,6 +372,12 @@ read-only packet生成は上記standing authorizationで自律実行する。Own
 `requestSha256`、`runId`、source、machine／executor／capability binding、operation上限、
 不可逆riskを別承認した場合だけ開始する。Windows install identityのbindingをphysical TPM
 identityとみなさない。
+
+live invocationは成功packet全体をstdinへ渡すexact execute host 1回だけである。管理者precheck後、
+同じinvocationがdefine／initialize／advance／old-ledger rejection／undefine／absence read-backまで所有する。
+standalone cleanup、second probe、mechanical retryはない。最初のhard failure後はforwardを止め、同じ
+run-owned ledgerに基づくcleanupだけを続ける。terminal evidenceが`RESIDUAL_INCIDENT`または
+`OUTCOME_UNKNOWN`なら別操作へ拡大せずincidentとして停止する。
 
 1つの親taskがfresh preflightからdefine、increment、temporary old-ledger restore rejection、undefine、absence read-backまで所有する。途中handoff、別index、second define、mechanical retryを行わない。
 

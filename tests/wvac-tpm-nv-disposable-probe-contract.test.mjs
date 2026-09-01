@@ -14,6 +14,10 @@ const approvalPacketUrl = new URL(
   "./live/Wvac.ProofOperator/DisposableTpmNvProbeApprovalPacketV1.cs",
   import.meta.url,
 );
+const executionHostUrl = new URL(
+  "./live/Wvac.ProofOperator/DisposableTpmNvProbeExecutionHostV1.cs",
+  import.meta.url,
+);
 const programUrl = new URL(
   "./live/Wvac.ProofOperator/Program.cs",
   import.meta.url,
@@ -90,17 +94,28 @@ test("probe coordinator fixes no-retry cleanup and stale-ledger rejection", asyn
   }
 });
 
-test("R4 exposes read-only packet preparation without a mutation command", async () => {
-  const [program, commandHost, approvalPacket] = await Promise.all([
+test("R4 exposes one packet-bound execute command and no standalone cleanup", async () => {
+  const [program, commandHost, approvalPacket, executionHost] = await Promise.all([
     readFile(programUrl, "utf8"),
     readFile(commandHostUrl, "utf8"),
     readFile(approvalPacketUrl, "utf8"),
+    readFile(executionHostUrl, "utf8"),
   ]);
 
-  for (const source of [program, commandHost]) {
-    assert.doesNotMatch(source, /owner-trust-(?:nv-)?probe-(?:execute|cleanup)/i);
-    assert.doesNotMatch(source, /tpm-(?:nv-)?probe-(?:execute|cleanup)/i);
-  }
+  assert.match(program, /DisposableTpmNvProbeExecutionHostV1\.RunAsync/);
+  assert.match(
+    executionHost,
+    /execute-disposable-tpm-nv-probe-approved/,
+  );
+  assert.match(executionHost, /--approval-packet-stdin/);
+  assert.match(executionHost, /DisposableTpmNvProbeApprovalPacketV1\s*\.ParseForExecution/);
+  assert.match(executionHost, /RequireAdministrator/);
+  assert.match(executionHost, /DisposableTpmNvProbeCoordinatorV1\.ExecuteWithEvidence/);
+  assert.match(executionHost, /result\.History/);
+  assert.match(executionHost, /return executionStarted \? 6 : 4/);
+  assert.doesNotMatch(program, /cleanup-disposable-tpm-nv-probe/);
+  assert.doesNotMatch(commandHost, /cleanup-disposable-tpm-nv-probe/);
+  assert.doesNotMatch(executionHost, /cleanup-disposable-tpm-nv-probe/);
   assert.match(program, /DisposableTpmNvProbeApprovalPacketHostV1\.RunAsync/);
   assert.match(approvalPacket, /prepare-disposable-tpm-nv-probe-approval/);
   assert.match(approvalPacket, /packetGenerationMutatedSystem/);
@@ -131,10 +146,7 @@ test("R4 exposes read-only packet preparation without a mutation command", async
   assert.match(approvalPacket, /identityMismatchComponent/);
   assert.match(approvalPacket, /readOnlyTpmCommandSubmitCount/);
   assert.match(approvalPacket, /productionAuthority.*Unavailable/s);
-  assert.doesNotMatch(
-    approvalPacket,
-    /DisposableTpmNvProbeCoordinatorV1\.(?:Execute|Cleanup)/,
-  );
+  assert.match(approvalPacket, /ParseForExecution/);
 });
 
 test("Owner decision packet states exact effects and evidence ceiling", async () => {
@@ -151,6 +163,8 @@ test("Owner decision packet states exact effects and evidence ceiling", async ()
   assert.match(decision, /GetCapability\(TPM_CAP_HANDLES/);
   assert.match(decision, /standing authorization/i);
   assert.match(decision, /R4 execute.*含まない/s);
+  assert.match(decision, /missing.*partial.*malformed.*複数JSON/s);
+  assert.match(decision, /exit code 0/);
   assert.match(decision, /NOT_EXECUTED/);
   assert.match(decision, /NOT_PROVEN/);
 });

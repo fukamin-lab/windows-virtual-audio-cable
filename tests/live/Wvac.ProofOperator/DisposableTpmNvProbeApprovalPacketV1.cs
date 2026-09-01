@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
@@ -174,7 +175,12 @@ internal static class DisposableTpmNvProbeCapabilityContractV1
                 ["schema"] = Schema,
                 ["probeIndex"] =
                     $"0x{FixedTpmNvPolicyV1.ProbeIndex:X8}",
-                ["publicMutationSurface"] = false,
+                ["publicMutationSurface"] = true,
+                ["publicMutationCommand"] =
+                    "execute-disposable-tpm-nv-probe-approved --approval-packet-stdin",
+                ["publicMutationInput"] =
+                    DisposableTpmNvProbeApprovalPacketV1.Schema,
+                ["administratorRequiredBeforeLedgerWrite"] = true,
                 ["capabilityScope"] = "internal-operation-specific",
                 ["capabilityUseCount"] = 1,
                 ["consumedImmediatelyBeforeSubmit"] = true,
@@ -274,6 +280,148 @@ internal sealed record DisposableTpmNvProbeApprovalPacketV1(
             ["rollbackLimit"] =
                 "undefine removes the disposable index but does not erase TPM counter history",
         });
+
+    internal static DisposableTpmNvProbeExecutionRequestV1 ParseForExecution(
+        byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        using JsonDocument document = StrictJson.Parse(bytes);
+        Dictionary<string, JsonElement> value = StrictJson.RequireObject(
+            document.RootElement,
+            "schema",
+            "preparedAtUtc",
+            "runId",
+            "requestSha256",
+            "sourceCommit",
+            "sourceTree",
+            "machineBindingSha256",
+            "machineBindingSemantics",
+            "executorBindingSha256",
+            "executorBindingSemantics",
+            "capabilityContractSha256",
+            "expectedStateSha256",
+            "approvedPlanSha256",
+            "probeIndex",
+            "observedState",
+            "packetGenerationMutatedSystem",
+            "packetGenerationTpmMutationSubmitCount",
+            "readOnlyTpmCommandSubmitCount",
+            "readOnlyTpmCommandsSubmitted",
+            "ownerDecisionRequired",
+            "executionStatus",
+            "productionAuthority",
+            "productionReadiness",
+            "maximumMutationCounts",
+            "orderedOperations",
+            "firstFailurePolicy",
+            "residualPolicy",
+            "irreversibleEffect",
+            "rollbackLimit");
+
+        _ = StrictJson.RequireLiteral(value["schema"], Schema);
+        string preparedAt = StrictJson.RequireString(value["preparedAtUtc"], 24);
+        if (!DateTimeOffset.TryParseExact(
+                preparedAt,
+                "yyyy-MM-dd'T'HH:mm:ss.fff'Z'",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal |
+                    DateTimeStyles.AdjustToUniversal,
+                out _))
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+
+        var request = new DisposableTpmNvProbeExecutionRequestV1(
+            StrictJson.RequireRunId(value["runId"]),
+            StrictJson.RequireGitObject(value["sourceCommit"]),
+            StrictJson.RequireGitObject(value["sourceTree"]),
+            StrictJson.RequireSha256(value["machineBindingSha256"]),
+            StrictJson.RequireSha256(value["executorBindingSha256"]),
+            StrictJson.RequireSha256(value["capabilityContractSha256"]),
+            StrictJson.RequireSha256(value["expectedStateSha256"]),
+            StrictJson.RequireSha256(value["approvedPlanSha256"]));
+        request.Validate();
+        if (!OwnerApprovalTrustRootV1.FixedEquals(
+                StrictJson.RequireSha256(value["requestSha256"]),
+                request.RequestSha256()))
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+
+        _ = StrictJson.RequireLiteral(
+            value["machineBindingSemantics"],
+            "runId-salted Windows MachineGuid plus machine name; not TPM hardware identity");
+        _ = StrictJson.RequireLiteral(
+            value["executorBindingSemantics"],
+            "runId-salted current Windows user SID");
+        _ = StrictJson.RequireLiteral(
+            value["probeIndex"],
+            $"0x{FixedTpmNvPolicyV1.ProbeIndex:X8}");
+        _ = StrictJson.RequireLiteral(value["observedState"], "absent");
+        if (StrictJson.RequireBoolean(value["packetGenerationMutatedSystem"]) ||
+            StrictJson.RequireInteger(
+                value["packetGenerationTpmMutationSubmitCount"], 0, 0) != 0 ||
+            StrictJson.RequireInteger(
+                value["readOnlyTpmCommandSubmitCount"], 2, 2) != 2 ||
+            !StrictJson.RequireBoolean(value["ownerDecisionRequired"]))
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+        RequireExactStringArray(
+            value["readOnlyTpmCommandsSubmitted"],
+            [
+                "NV_ReadPublic exact probe index",
+                "GetCapability TPM_CAP_HANDLES exact probe index count 1",
+            ]);
+        _ = StrictJson.RequireLiteral(value["executionStatus"], "NOT_EXECUTED");
+        _ = StrictJson.RequireLiteral(value["productionAuthority"], "Unavailable");
+        _ = StrictJson.RequireLiteral(value["productionReadiness"], "NOT_PROVEN");
+
+        Dictionary<string, JsonElement> maximum = StrictJson.RequireObject(
+            value["maximumMutationCounts"],
+            "define",
+            "increment",
+            "undefine");
+        if (StrictJson.RequireInteger(maximum["define"], 1, 1) != 1 ||
+            StrictJson.RequireInteger(maximum["increment"], 2, 2) != 2 ||
+            StrictJson.RequireInteger(maximum["undefine"], 1, 1) != 1)
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+        RequireExactStringArray(
+            value["orderedOperations"],
+            DisposableTpmNvProbePreparationV1.CloneOrderedOperations());
+        _ = StrictJson.RequireLiteral(
+            value["firstFailurePolicy"],
+            "stop-forward-no-retry-cleanup-only");
+        _ = StrictJson.RequireLiteral(
+            value["residualPolicy"],
+            "stop-residual-incident-no-second-probe");
+        _ = StrictJson.RequireLiteral(
+            value["irreversibleEffect"],
+            "TPM largest-observed NV counter history cannot be rolled back");
+        _ = StrictJson.RequireLiteral(
+            value["rollbackLimit"],
+            "undefine removes the disposable index but does not erase TPM counter history");
+        return request;
+    }
+
+    private static void RequireExactStringArray(
+        JsonElement element,
+        IReadOnlyList<string> expected)
+    {
+        if (element.ValueKind != JsonValueKind.Array ||
+            element.GetArrayLength() != expected.Count)
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+        int index = 0;
+        foreach (JsonElement item in element.EnumerateArray())
+        {
+            _ = StrictJson.RequireLiteral(item, expected[index]);
+            index++;
+        }
+    }
 }
 
 internal static class DisposableTpmNvProbeApprovalPacketFactoryV1

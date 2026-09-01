@@ -12,6 +12,7 @@ internal enum OperatorReason
     InvalidRequest,
     UnsupportedCommand,
     UnsupportedPlatform,
+    ElevationRequired,
     PreflightRequired,
     ApprovalRequired,
     PinGateFailed,

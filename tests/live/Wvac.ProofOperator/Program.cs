@@ -13,6 +13,14 @@ internal static class Program
                     CancellationToken.None)
                 .ConfigureAwait(false);
         }
+        if (DisposableTpmNvProbeExecutionHostV1.IsCommand(args))
+        {
+            return await DisposableTpmNvProbeExecutionHostV1.RunAsync(
+                    Console.OpenStandardInput(),
+                    Console.OpenStandardOutput(),
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
         if (OwnerApprovalV4ProcessSelfTest.TryHandleInternal(
                 args,
                 out int approvalSelfTestExitCode))

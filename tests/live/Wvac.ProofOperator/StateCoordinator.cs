@@ -799,6 +799,7 @@ internal sealed class ProofOperatorService : IProofOperator
         OperatorReason.InvalidRequest => "invalid_request",
         OperatorReason.UnsupportedCommand => "unsupported_command",
         OperatorReason.UnsupportedPlatform => "unsupported_platform",
+        OperatorReason.ElevationRequired => "elevation_required",
         OperatorReason.PreflightRequired => "preflight_required",
         OperatorReason.ApprovalRequired => "approval_required",
         OperatorReason.PinGateFailed => "pin_gate_failed",

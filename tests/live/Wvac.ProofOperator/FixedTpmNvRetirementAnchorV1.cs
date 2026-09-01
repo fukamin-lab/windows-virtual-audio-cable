@@ -900,7 +900,7 @@ internal sealed class WindowsTbsFixedTpmNvCommandChannelV1 :
         return result == TpmV1.TBS_SUCCESS && context != 0;
     }
 
-    private static bool IsAdministrator()
+    internal static bool IsAdministrator()
     {
         try
         {
