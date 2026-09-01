@@ -163,15 +163,7 @@ internal sealed record DisposableTpmNvProbePreparationV1(
             throw new OperatorException(OperatorReason.InvalidRequest);
         }
         ArgumentNullException.ThrowIfNull(probe);
-        string state = probe.Status switch
-        {
-            FixedTpmNvStatusV1.Absent when !runOwnedLedgerPresent => "absent",
-            FixedTpmNvStatusV1.Absent => "ledger-present",
-            FixedTpmNvStatusV1.Success or FixedTpmNvStatusV1.Uninitialized =>
-                "index-present",
-            FixedTpmNvStatusV1.IndexConflict => "foreign-index",
-            _ => "unknown",
-        };
+        string state = ClassifyState(probe, runOwnedLedgerPresent);
         bool ready = state == "absent";
         string stateSha = Digest(new Dictionary<string, object?>
         {
@@ -208,6 +200,22 @@ internal sealed record DisposableTpmNvProbePreparationV1(
             ["productionKeyOrTrustUsed"] = false,
         });
         return new(ready, stateSha, planSha, state, MutatesSystem: false, Plan);
+    }
+
+    internal static string ClassifyState(
+        FixedTpmNvResultV1 probe,
+        bool runOwnedLedgerPresent)
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        return probe.Status switch
+        {
+            FixedTpmNvStatusV1.Absent when !runOwnedLedgerPresent => "absent",
+            FixedTpmNvStatusV1.Absent => "ledger-present",
+            FixedTpmNvStatusV1.Success or FixedTpmNvStatusV1.Uninitialized =>
+                "index-present",
+            FixedTpmNvStatusV1.IndexConflict => "foreign-index",
+            _ => "unknown",
+        };
     }
 
     private static string Digest(Dictionary<string, object?> value)

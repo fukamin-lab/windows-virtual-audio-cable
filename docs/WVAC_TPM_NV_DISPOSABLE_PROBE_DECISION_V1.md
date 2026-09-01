@@ -89,6 +89,15 @@ dotnet build tests/live/Wvac.ProofOperator/Wvac.ProofOperator.csproj `
 このcommandが返すのは成功packetまたは`NOT_EXECUTED`のfailure JSONだけである。failure時や
 権限昇格／security confirmationが必要な場合は`Unavailable`として止め、execute／cleanupへ進まない。
 
+failure JSONは`WVAC_OWNER_TRUST_NV_PROBE_APPROVAL_PACKET_FAILURE_V2`とし、同じinvocationで
+確定した範囲だけをprivacy-safeに返す。`failureStage`、`observedState`、`fixedTpmStatus`、
+`tbsResult`、`tpmResponseCode`、`identityMismatchComponent`、
+`readOnlyTpmCommandSubmitCount`を含める。machine binding／executor bindingのraw値やdigestは
+failureへ出さない。`readOnlyTpmCommandsMayHaveBeenSubmitted`は、返却済みTBS resultが
+`SubmitAttempted=true`だった場合、または`Tbsip_Submit_Command`の結果を回収できず
+`tpm-inspect`中断となった場合だけtrueにする。旧V1 failureはstageとstatusを保持しないため、
+それ単独から実原因を一意化したりR4 execute承認へ進んだりしない。
+
 ## Irreversible effect and rollback limit
 
 indexのundefineと不在確認は、TPMをprobe前と完全に同じ状態へ戻す操作ではない。

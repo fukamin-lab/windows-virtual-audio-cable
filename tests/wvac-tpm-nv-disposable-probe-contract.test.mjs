@@ -105,6 +105,17 @@ test("R4 exposes read-only packet preparation without a mutation command", async
   assert.match(approvalPacket, /packetGenerationMutatedSystem/);
   assert.match(approvalPacket, /packetGenerationTpmMutationSubmitCount/);
   assert.match(approvalPacket, /NV_ReadPublic/);
+  assert.match(approvalPacket, /failureStage/);
+  assert.match(
+    approvalPacket,
+    /WVAC_OWNER_TRUST_NV_PROBE_APPROVAL_PACKET_FAILURE_V2/,
+  );
+  assert.match(approvalPacket, /observedState/);
+  assert.match(approvalPacket, /fixedTpmStatus/);
+  assert.match(approvalPacket, /tbsResult/);
+  assert.match(approvalPacket, /tpmResponseCode/);
+  assert.match(approvalPacket, /identityMismatchComponent/);
+  assert.match(approvalPacket, /readOnlyTpmCommandSubmitCount/);
   assert.match(approvalPacket, /productionAuthority.*Unavailable/s);
   assert.doesNotMatch(
     approvalPacket,

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Wvac.ProtectedReceipts;
 
 namespace Wvac.ProofOperator;
@@ -21,6 +22,9 @@ internal static class DisposableTpmNvProbeV1SelfTests
     internal static void Run()
     {
         ApprovalPacketIsReadOnlyAndBindsStableRuntimeIdentity();
+        ApprovalFailureTelemetryProvesPreTpmFailureDidNotSubmit();
+        ApprovalFailureTelemetryIdentifiesIdentityDrift();
+        ApprovalFailureTelemetryCountsConditionalRead();
         UnstableRuntimeIdentityRejectsPacketWithoutWriting();
         WrongMachineRejectsBeforeLedgerOrSubmit();
         WrongExecutorRejectsBeforeLedgerOrSubmit();
@@ -47,6 +51,119 @@ internal static class DisposableTpmNvProbeV1SelfTests
         CompletedLedgerRestoreCannotSubmitAgain();
         CompletedCleanupRestoreCannotUndefineForeignRedefinition();
         PartialKnownOperationClaimNeverRetriesAndStillCloses();
+    }
+
+    private static void ApprovalFailureTelemetryProvesPreTpmFailureDidNotSubmit()
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger { RejectPresenceCheck = true };
+        var diagnostics = new DisposableTpmNvProbeApprovalDiagnosticsV1();
+
+        ExpectApprovalRequired(() =>
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                channel,
+                ledger,
+                static () => RunId,
+                diagnostics: diagnostics));
+
+        JsonElement failure =
+            DisposableTpmNvProbeApprovalPacketHostV1.Failure(
+                OperatorReason.ApprovalRequired,
+                diagnostics);
+        Require(failure.GetProperty("schema").GetString() ==
+            "WVAC_OWNER_TRUST_NV_PROBE_APPROVAL_PACKET_FAILURE_V2");
+        Require(failure.GetProperty("failureStage").GetString() ==
+            "ledger-probe");
+        Require(failure.GetProperty("observedState").ValueKind ==
+            JsonValueKind.Null);
+        Require(failure.GetProperty("fixedTpmStatus").ValueKind ==
+            JsonValueKind.Null);
+        Require(failure.GetProperty("readOnlyTpmCommandSubmitCount").GetInt32() ==
+            0);
+        Require(!failure.GetProperty("readOnlyTpmCommandsMayHaveBeenSubmitted")
+            .GetBoolean());
+        Require(channel.TotalReadOnlySubmits == 0);
+        Require(channel.TotalMutationSubmits == 0);
+        Require(ledger.Records.Count == 0);
+    }
+
+    private static void ApprovalFailureTelemetryIdentifiesIdentityDrift()
+    {
+        var channel = new FakeChannel();
+        var ledger = new FakeLedger();
+        var identity = new FakeRuntimeIdentitySource(
+            RuntimeIdentity(),
+            RuntimeIdentity(machine: MachineB));
+        var diagnostics = new DisposableTpmNvProbeApprovalDiagnosticsV1();
+
+        ExpectApprovalRequired(() =>
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                identity,
+                channel,
+                ledger,
+                static () => RunId,
+                diagnostics: diagnostics));
+
+        JsonElement failure =
+            DisposableTpmNvProbeApprovalPacketHostV1.Failure(
+                OperatorReason.ApprovalRequired,
+                diagnostics);
+        Require(failure.GetProperty("failureStage").GetString() ==
+            "identity-recheck");
+        Require(failure.GetProperty("observedState").GetString() == "absent");
+        Require(failure.GetProperty("fixedTpmStatus").GetString() == "absent");
+        Require(failure.GetProperty("tbsResult").GetString() == "0x00000000");
+        Require(failure.GetProperty("tpmResponseCode").GetString() ==
+            $"0x{TpmV1.TPM_RC_HANDLE_1:X8}");
+        Require(failure.GetProperty("identityMismatchComponent").GetString() ==
+            "machine-binding");
+        Require(failure.GetProperty("readOnlyTpmCommandSubmitCount").GetInt32() ==
+            1);
+        Require(failure.GetProperty("readOnlyTpmCommandsMayHaveBeenSubmitted")
+            .GetBoolean());
+        string serialized = failure.GetRawText();
+        Require(!serialized.Contains(MachineA, StringComparison.Ordinal));
+        Require(!serialized.Contains(MachineB, StringComparison.Ordinal));
+        Require(channel.TotalMutationSubmits == 0);
+        Require(ledger.Records.Count == 0);
+    }
+
+    private static void ApprovalFailureTelemetryCountsConditionalRead()
+    {
+        var channel = new FakeChannel();
+        channel.SeedWritten(0x1020304050607080UL);
+        var ledger = new FakeLedger();
+        var diagnostics = new DisposableTpmNvProbeApprovalDiagnosticsV1();
+
+        ExpectApprovalRequired(() =>
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                channel,
+                ledger,
+                static () => RunId,
+                diagnostics: diagnostics));
+
+        JsonElement failure =
+            DisposableTpmNvProbeApprovalPacketHostV1.Failure(
+                OperatorReason.ApprovalRequired,
+                diagnostics);
+        Require(failure.GetProperty("failureStage").GetString() ==
+            "preparation");
+        Require(failure.GetProperty("observedState").GetString() ==
+            "index-present");
+        Require(failure.GetProperty("fixedTpmStatus").GetString() == "success");
+        Require(failure.GetProperty("tbsResult").GetString() == "0x00000000");
+        Require(failure.GetProperty("tpmResponseCode").GetString() ==
+            "0x00000000");
+        Require(failure.GetProperty("identityMismatchComponent").ValueKind ==
+            JsonValueKind.Null);
+        Require(failure.GetProperty("readOnlyTpmCommandSubmitCount").GetInt32() ==
+            2);
+        Require(channel.ReadPublicCalls == 1);
+        Require(channel.ReadCounterCalls == 1);
+        Require(channel.TotalMutationSubmits == 0);
+        Require(ledger.Records.Count == 0);
     }
 
     private static void ApprovalPacketIsReadOnlyAndBindsStableRuntimeIdentity()
@@ -820,11 +937,19 @@ internal static class DisposableTpmNvProbeV1SelfTests
 
         internal List<DisposableTpmNvProbeLedgerRecordV1> Records { get; } = [];
         internal bool RejectCandidate { get; set; } = true;
+        internal bool RejectPresenceCheck { get; set; }
         internal bool LoseLeaseOnCapabilityUse { get; set; }
         internal int RejectCalls { get; private set; }
         internal int AcquireCount { get; private set; }
 
-        public bool RunOwnedLedgerPresent(string runId) => Records.Count != 0;
+        public bool RunOwnedLedgerPresent(string runId)
+        {
+            if (RejectPresenceCheck)
+            {
+                throw new OperatorException(OperatorReason.ApprovalRequired);
+            }
+            return Records.Count != 0;
+        }
 
         public IFixedTpmNvProbeLedgerLeaseV1 AcquireExclusive(
             DisposableTpmNvProbeExecutionRequestV1 request)
@@ -971,6 +1096,12 @@ internal static class DisposableTpmNvProbeV1SelfTests
         {
             _state = ProbeState.Uninitialized;
             _counter = 0;
+        }
+
+        internal void SeedWritten(ulong counter)
+        {
+            _state = ProbeState.Written;
+            _counter = counter;
         }
 
         public TbsFixedCommandResultV1 ReadProbePublic()

@@ -30,6 +30,132 @@ internal interface IDisposableTpmNvProbeRuntimeIdentitySourceV1
     DisposableTpmNvProbeRuntimeIdentityV1 ReadForRun(string runId);
 }
 
+internal sealed class DisposableTpmNvProbeApprovalDiagnosticsV1
+{
+    internal const string SourcePinsStage = "source-pins";
+    internal const string RunIdStage = "run-id";
+    internal const string InitialIdentityStage = "identity-initial";
+    internal const string LedgerProbeStage = "ledger-probe";
+    internal const string TpmInspectStage = "tpm-inspect";
+    internal const string IdentityRecheckStage = "identity-recheck";
+    internal const string PreparationStage = "preparation";
+    internal const string CompleteStage = "complete";
+
+    internal string FailureStage { get; private set; } = SourcePinsStage;
+    internal string? ObservedState { get; private set; }
+    internal string? FixedTpmStatus { get; private set; }
+    internal string? TbsResult { get; private set; }
+    internal string? TpmResponseCode { get; private set; }
+    internal string? IdentityMismatchComponent { get; private set; }
+    internal int ReadOnlyTpmCommandSubmitCount { get; private set; }
+    internal bool InspectCompleted { get; private set; }
+
+    internal bool ReadOnlyTpmCommandsMayHaveBeenSubmitted =>
+        ReadOnlyTpmCommandSubmitCount > 0 ||
+        (FailureStage == TpmInspectStage && !InspectCompleted);
+
+    internal void ResetForRun()
+    {
+        FailureStage = RunIdStage;
+        ObservedState = null;
+        FixedTpmStatus = null;
+        TbsResult = null;
+        TpmResponseCode = null;
+        IdentityMismatchComponent = null;
+        ReadOnlyTpmCommandSubmitCount = 0;
+        InspectCompleted = false;
+    }
+
+    internal void BeginStage(string stage)
+    {
+        if (string.IsNullOrWhiteSpace(stage))
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+        FailureStage = stage;
+    }
+
+    internal void RecordReadOnlyCommand(TbsFixedCommandResultV1 result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (result.SubmitAttempted)
+        {
+            ReadOnlyTpmCommandSubmitCount =
+                checked(ReadOnlyTpmCommandSubmitCount + 1);
+        }
+    }
+
+    internal void RecordProbe(FixedTpmNvResultV1 probe, string observedState)
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        if (string.IsNullOrWhiteSpace(observedState))
+        {
+            throw new OperatorException(OperatorReason.InvalidRequest);
+        }
+        FixedTpmStatus = StatusName(probe.Status);
+        TbsResult = Hex(probe.TbsResult);
+        TpmResponseCode = probe.TpmResponseCode.HasValue
+            ? Hex(probe.TpmResponseCode.Value)
+            : null;
+        ObservedState = observedState;
+        InspectCompleted = true;
+    }
+
+    internal void RecordIdentityMismatch(string? component) =>
+        IdentityMismatchComponent = component;
+
+    private static string Hex(uint value) => $"0x{value:X8}";
+
+    private static string StatusName(FixedTpmNvStatusV1 status) => status switch
+    {
+        FixedTpmNvStatusV1.Success => "success",
+        FixedTpmNvStatusV1.Absent => "absent",
+        FixedTpmNvStatusV1.Uninitialized => "uninitialized",
+        FixedTpmNvStatusV1.IndexConflict => "index-conflict",
+        FixedTpmNvStatusV1.AuthorizationFailed => "authorization-failed",
+        FixedTpmNvStatusV1.RetryForbidden => "retry-forbidden",
+        FixedTpmNvStatusV1.TpmRejected => "tpm-rejected",
+        FixedTpmNvStatusV1.TransportUnavailable => "transport-unavailable",
+        FixedTpmNvStatusV1.OutcomeUnknown => "outcome-unknown",
+        _ => "unrecognized",
+    };
+}
+
+internal sealed class DisposableTpmNvProbeReadOnlyTelemetryChannelV1(
+    IFixedTpmNvProbeCommandChannelV1 inner,
+    DisposableTpmNvProbeApprovalDiagnosticsV1 diagnostics) :
+    IFixedTpmNvProbeCommandChannelV1
+{
+    private readonly IFixedTpmNvProbeCommandChannelV1 _inner =
+        inner ?? throw new ArgumentNullException(nameof(inner));
+    private readonly DisposableTpmNvProbeApprovalDiagnosticsV1 _diagnostics =
+        diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+
+    public TbsFixedCommandResultV1 ReadProbePublic() =>
+        Record(_inner.ReadProbePublic());
+
+    public TbsFixedCommandResultV1 ReadProbeCounter() =>
+        Record(_inner.ReadProbeCounter());
+
+    public TbsFixedCommandResultV1 DefineProbeCounter(
+        DisposableTpmNvProbeCapabilityV1 capability) => Denied();
+
+    public TbsFixedCommandResultV1 IncrementProbeCounter(
+        DisposableTpmNvProbeCapabilityV1 capability) => Denied();
+
+    public TbsFixedCommandResultV1 UndefineProbeCounter(
+        DisposableTpmNvProbeCapabilityV1 capability) => Denied();
+
+    private TbsFixedCommandResultV1 Record(TbsFixedCommandResultV1 result)
+    {
+        _diagnostics.RecordReadOnlyCommand(result);
+        return result;
+    }
+
+    private static TbsFixedCommandResultV1 Denied() =>
+        new(TpmV1.TBS_E_ACCESS_DENIED, [], SubmitAttempted: false);
+}
+
 internal static class DisposableTpmNvProbeCapabilityContractV1
 {
     internal const string Schema =
@@ -153,25 +279,50 @@ internal static class DisposableTpmNvProbeApprovalPacketFactoryV1
         IFixedTpmNvProbeCommandChannelV1 channel,
         IFixedTpmNvProbeLedgerV1 ledger,
         Func<string>? runIdFactory = null,
-        Func<DateTimeOffset>? utcNow = null)
+        Func<DateTimeOffset>? utcNow = null,
+        DisposableTpmNvProbeApprovalDiagnosticsV1? diagnostics = null)
     {
         ArgumentNullException.ThrowIfNull(identitySource);
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(ledger);
+        diagnostics ??= new DisposableTpmNvProbeApprovalDiagnosticsV1();
+        diagnostics.ResetForRun();
         string runId = (runIdFactory ?? NewRunId)();
         RequireFreshRunId(runId);
 
+        diagnostics.BeginStage(
+            DisposableTpmNvProbeApprovalDiagnosticsV1.InitialIdentityStage);
         DisposableTpmNvProbeRuntimeIdentityV1 first =
             identitySource.ReadForRun(runId);
         first.Validate();
+        diagnostics.BeginStage(
+            DisposableTpmNvProbeApprovalDiagnosticsV1.LedgerProbeStage);
         bool runOwnedLedgerPresent = ledger.RunOwnedLedgerPresent(runId);
+        diagnostics.BeginStage(
+            DisposableTpmNvProbeApprovalDiagnosticsV1.TpmInspectStage);
+        var readOnlyChannel = new DisposableTpmNvProbeReadOnlyTelemetryChannelV1(
+            channel,
+            diagnostics);
         FixedTpmNvResultV1 probe =
-            DisposableTpmNvProbeCoordinatorV1.Inspect(channel);
+            DisposableTpmNvProbeCoordinatorV1.Inspect(readOnlyChannel);
+        string observedState = DisposableTpmNvProbePreparationV1.ClassifyState(
+            probe,
+            runOwnedLedgerPresent);
+        diagnostics.RecordProbe(probe, observedState);
+        diagnostics.BeginStage(
+            DisposableTpmNvProbeApprovalDiagnosticsV1.IdentityRecheckStage);
         DisposableTpmNvProbeRuntimeIdentityV1 second =
             identitySource.ReadForRun(runId);
         second.Validate();
-        RequireExactIdentity(first, second);
+        string? identityMismatch = IdentityMismatchComponent(first, second);
+        diagnostics.RecordIdentityMismatch(identityMismatch);
+        if (identityMismatch is not null)
+        {
+            throw new OperatorException(OperatorReason.ApprovalRequired);
+        }
 
+        diagnostics.BeginStage(
+            DisposableTpmNvProbeApprovalDiagnosticsV1.PreparationStage);
         DisposableTpmNvProbePreparationV1 preparation =
             DisposableTpmNvProbePreparationV1.Prepare(
                 runId,
@@ -183,7 +334,6 @@ internal static class DisposableTpmNvProbeApprovalPacketFactoryV1
         {
             throw new OperatorException(OperatorReason.ApprovalRequired);
         }
-
         var request = new DisposableTpmNvProbeExecutionRequestV1(
             runId,
             first.SourceCommit,
@@ -196,6 +346,8 @@ internal static class DisposableTpmNvProbeApprovalPacketFactoryV1
         request.Validate();
         DateTimeOffset preparedAt =
             (utcNow ?? ReadUtcNow)().ToUniversalTime();
+        diagnostics.BeginStage(
+            DisposableTpmNvProbeApprovalDiagnosticsV1.CompleteStage);
         return new(
             preparedAt.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"),
             request,
@@ -257,19 +409,39 @@ internal static class DisposableTpmNvProbeApprovalPacketFactoryV1
         DisposableTpmNvProbeRuntimeIdentityV1 first,
         DisposableTpmNvProbeRuntimeIdentityV1 second)
     {
-        if (!OwnerApprovalTrustRootV1.FixedEquals(
-                first.SourceCommit, second.SourceCommit) ||
-            !OwnerApprovalTrustRootV1.FixedEquals(
-                first.SourceTree, second.SourceTree) ||
-            !OwnerApprovalTrustRootV1.FixedEquals(
-                first.MachineBindingSha256,
-                second.MachineBindingSha256) ||
-            !OwnerApprovalTrustRootV1.FixedEquals(
-                first.ExecutorBindingSha256,
-                second.ExecutorBindingSha256))
+        if (IdentityMismatchComponent(first, second) is not null)
         {
             throw new OperatorException(OperatorReason.ApprovalRequired);
         }
+    }
+
+    private static string? IdentityMismatchComponent(
+        DisposableTpmNvProbeRuntimeIdentityV1 first,
+        DisposableTpmNvProbeRuntimeIdentityV1 second)
+    {
+        if (!OwnerApprovalTrustRootV1.FixedEquals(
+                first.SourceCommit, second.SourceCommit))
+        {
+            return "source-commit";
+        }
+        if (!OwnerApprovalTrustRootV1.FixedEquals(
+                first.SourceTree, second.SourceTree))
+        {
+            return "source-tree";
+        }
+        if (!OwnerApprovalTrustRootV1.FixedEquals(
+                first.MachineBindingSha256,
+                second.MachineBindingSha256))
+        {
+            return "machine-binding";
+        }
+        if (!OwnerApprovalTrustRootV1.FixedEquals(
+                first.ExecutorBindingSha256,
+                second.ExecutorBindingSha256))
+        {
+            return "executor-binding";
+        }
+        return null;
     }
 }
 
@@ -422,6 +594,7 @@ internal static class DisposableTpmNvProbeApprovalPacketHostV1
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(output);
+        var diagnostics = new DisposableTpmNvProbeApprovalDiagnosticsV1();
         JsonElement result;
         int exitCode;
         try
@@ -433,18 +606,19 @@ internal static class DisposableTpmNvProbeApprovalPacketHostV1
                 DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
                     identity,
                     new WindowsTbsFixedTpmNvProbeCommandChannelV1(),
-                    ProductionFixedTpmNvProbeLedgerV1.CreateProduction());
+                    ProductionFixedTpmNvProbeLedgerV1.CreateProduction(),
+                    diagnostics: diagnostics);
             result = packet.ToJson();
             exitCode = 0;
         }
         catch (OperatorException exception)
         {
-            result = Failure(exception.Reason);
+            result = Failure(exception.Reason, diagnostics);
             exitCode = 3;
         }
         catch
         {
-            result = Failure(OperatorReason.InternalFailure);
+            result = Failure(OperatorReason.InternalFailure, diagnostics);
             exitCode = 4;
         }
 
@@ -466,18 +640,33 @@ internal static class DisposableTpmNvProbeApprovalPacketHostV1
         return exitCode;
     }
 
-    private static JsonElement Failure(OperatorReason reason) =>
-        StrictJson.ToElement(new Dictionary<string, object?>
+    internal static JsonElement Failure(
+        OperatorReason reason,
+        DisposableTpmNvProbeApprovalDiagnosticsV1 diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        return StrictJson.ToElement(new Dictionary<string, object?>
         {
             ["schema"] =
-                "WVAC_OWNER_TRUST_NV_PROBE_APPROVAL_PACKET_FAILURE_V1",
+                "WVAC_OWNER_TRUST_NV_PROBE_APPROVAL_PACKET_FAILURE_V2",
             ["ok"] = false,
             ["reason"] = ProofOperatorService.ReasonName(reason),
+            ["failureStage"] = diagnostics.FailureStage,
+            ["observedState"] = diagnostics.ObservedState,
+            ["fixedTpmStatus"] = diagnostics.FixedTpmStatus,
+            ["tbsResult"] = diagnostics.TbsResult,
+            ["tpmResponseCode"] = diagnostics.TpmResponseCode,
+            ["identityMismatchComponent"] =
+                diagnostics.IdentityMismatchComponent,
+            ["readOnlyTpmCommandSubmitCount"] =
+                diagnostics.ReadOnlyTpmCommandSubmitCount,
             ["packetGenerationMutatedSystem"] = false,
             ["packetGenerationTpmMutationSubmitCount"] = 0,
-            ["readOnlyTpmCommandsMayHaveBeenSubmitted"] = true,
+            ["readOnlyTpmCommandsMayHaveBeenSubmitted"] =
+                diagnostics.ReadOnlyTpmCommandsMayHaveBeenSubmitted,
             ["executionStatus"] = "NOT_EXECUTED",
             ["productionAuthority"] = "Unavailable",
             ["productionReadiness"] = "NOT_PROVEN",
         });
+    }
 }
