@@ -6,21 +6,6 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
-        if (DisposableTpmNvProbeApprovalPacketHostV1.IsCommand(args))
-        {
-            return await DisposableTpmNvProbeApprovalPacketHostV1.RunAsync(
-                    Console.OpenStandardOutput(),
-                    CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        if (DisposableTpmNvProbeExecutionHostV1.IsCommand(args))
-        {
-            return await DisposableTpmNvProbeExecutionHostV1.RunAsync(
-                    Console.OpenStandardInput(),
-                    Console.OpenStandardOutput(),
-                    CancellationToken.None)
-                .ConfigureAwait(false);
-        }
         if (OwnerApprovalV4ProcessSelfTest.TryHandleInternal(
                 args,
                 out int approvalSelfTestExitCode))
@@ -82,9 +67,12 @@ internal static class Program
             CancellationToken.None).ConfigureAwait(false);
     }
 
-    internal static IApprovalAuthority CreateProductionApprovalAuthority() =>
-        ProductionOwnerApprovalAuthorityV4.CreateProduction(
+    internal static IApprovalAuthority CreateProductionApprovalAuthority()
+    {
+        OwnerApprovalSecurityProfilesV2.RequireProductionUnavailable();
+        return ProductionOwnerApprovalAuthorityV4.CreateProduction(
             UnavailableOwnerTrustAdmissionSourceV1.Instance);
+    }
 
     private static (
         IProofWorkflowDriver WorkflowDriver,

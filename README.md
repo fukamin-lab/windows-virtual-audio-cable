@@ -168,9 +168,26 @@ successful reconciliation後の別のfresh authenticated stateが`ReadTestSignin
 
 これらのgateの検証はfake process／temp journal／temp sourceだけです。実private security readback、package copy／署名、certificate／private key／store、driver／device／security／audio／registry／service mutationは`NOT_EXECUTED`、driver load、4 Active endpoint、shared／exclusive音声、5分／30分、Owner承認は`NOT_PROVEN`のままです。
 
-### TPM-backed Owner trust provisioning candidate
+### Owner trust strategy V2
 
-`OWNER_TRUST_PROVISIONING_V1.md`は、fixed CurrentUser `Microsoft Platform Crypto Provider`のnon-exportable P-256 key policy、read-only inspect／prepare／dry-run、injected initial provision／signer／key-loss destroy-and-reprovision、TPM monotonic retirement anchorを固定します。readinessはTPM 2.0とPlatform KSP P-256 supportをnullableなprivacy-safe fieldで返します。source-only crash matrixは通しますが、production TPM NV anchor／mutation port／CLIは未実装であり、existing V4 authorityのadmissionにもまだ接続していません。実key／trust／grant／claim／RunId／production rootとOS／audio mutationは`NOT_EXECUTED`、live authorityは`NOT_PROVEN`です。exact boundary、risk、rollback、Owner選択肢は[OWNER_TRUST_PROVISIONING_V1.md](OWNER_TRUST_PROVISIONING_V1.md)を参照してください。
+R4/raw TPM NVはWVAC製品完成のcritical pathから外しました。2026-09-01のlive probeは、
+define前absence、define submit 1、同invocation read-backのindex存在、increment／undefine
+submit 0を観測した一方、define応答をdurable保存できずownershipを証明できない
+`RESIDUAL_INCIDENT`です。retry、追加TPM inspect、manual cleanup、undefineを行わず、
+future sourceから現在indexを遡及adoptしません。V1 packet／execute hostはsourceとsynthetic
+testの履歴として残しますが、production `Program`からのdispatchは削除しました。
+
+WVAC V1のOwner approval候補は、strict detached V4 grant、CurrentUser Microsoft Platform
+Crypto Providerのnon-exportable P-256 key、irreversible `CreateNew` claim、authenticated
+protected journalを要求する`ManagedLocal` profileです。このprofileはfull-volume／image
+rollback耐性を主張せず、raw-NV hardeningのsilent fallbackではありません。raw NVは、
+durable mutation outcome、`ExplicitRejected`／`OutcomeUnknown`分離、run固有ownership proof、
+safe reconciliation、one-use approved recovery surfaceが揃うfuture V2のisolated researchへ
+延期します。現時点では全profileがproduction disabledで、Programは明示的Unavailable
+admissionへ固定されています。実key／trust／grant／claim／RunId／production root、TPM／
+OS／driver／audio追加操作は`NOT_EXECUTED`、live authorityは`NOT_PROVEN`です。3案比較、
+security ceiling、現在incidentとの分離、次のWVAC core laneは
+[WVAC Owner trust strategy V2](docs/WVAC_OWNER_TRUST_STRATEGY_V2.md)を参照してください。
 
 ## License
 

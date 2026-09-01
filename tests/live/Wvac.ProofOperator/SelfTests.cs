@@ -17,6 +17,7 @@ internal static class SelfTests
     {
         try
         {
+            FutureTpmNvRecoveryProtocolV2SelfTests.Run();
             FixedTpmNvRetirementAnchorV1SelfTests.Run();
             DisposableTpmNvProbeV1SelfTests.Run();
             DisposableTpmNvProbeExecutionHostV1SelfTests.Run();

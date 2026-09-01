@@ -1,22 +1,21 @@
 # WVAC fixed TPM NV retirement anchor v1
 
-Status: `PROBE_EXACT_EXECUTE_HOST_SOURCE_ONLY / REAL_TPM_NOT_EXECUTED / PRODUCTION_NOT_WIRED`
+Status: `HISTORICAL_V1 / RAW_NV_RESEARCH_ONLY / LIVE_SURFACE_NOT_WIRED`
 
 ## Purpose and boundary
 
-This contract fixes the TPM 2.0 NV command shapes used by the Owner Trust
-retirement anchor. The production retirement anchor remains an internal source
-contract and is not exposed as a CLI or public mutating command. R4 exposes only
-the separately allocated disposable probe through one exact, whole-packet-bound
-execute host. The production V4 approval factory remains wired to the explicitly
-unavailable admission source until a later relay connects the protected
-transition ledger, trust/key readback, and shared lease.
+This historical V1 contract fixes the TPM 2.0 NV command shapes that were used by
+the Owner Trust retirement-anchor candidate. A live R4 run ended in a frozen
+`RESIDUAL_INCIDENT`: the Define response was not durably recorded, so ownership
+of the present index is not proven. No retry, further inspect, cleanup, or
+undefine is allowed. Future source must not retroactively adopt that index.
 
-Source tests do not submit a command to a real TPM. The exact R4 execute host has
-not been invoked, so no real probe define, increment, or undefine has occurred.
-Nothing retrieves real owner authorization, changes a registry policy, creates a
-production key/trust/grant/claim/run root, or changes driver, device, service,
-security, audio, or reboot state until a separately authorized live invocation.
+The product Program no longer dispatches either the V1 packet command or its
+execute host. The code remains only as historical source and synthetic-test
+input while raw NV moves to isolated hardening research. Production V4 approval
+remains wired to the explicitly unavailable admission source. The current
+strategy and recovery separation are defined in
+`WVAC_OWNER_TRUST_STRATEGY_V2.md`.
 
 ## Primary sources
 
@@ -71,11 +70,10 @@ Allocation is fail-closed:
 - Exact same-request recovery after a successfully defined WVAC index requires
   the protected `PREPARED` request binding. It is not adoption of an unknown
   pre-existing index.
-- Production has no exposed undefine method. Probe mutations are absent from
-  the general transport and are reachable only from the exact
-  `execute-disposable-tpm-nv-probe-approved --approval-packet-stdin` host after
-  whole-packet validation, administrator precheck, exact request binding, and a
-  run-owned protected-ledger guard. There is no standalone cleanup command.
+- Production has no exposed undefine method. The historical V1 source contained
+  a dedicated probe host, but the product `Program` no longer dispatches it and
+  every former live authorization is revoked. There is no current execute or
+  standalone cleanup surface.
 
 ## Fixed public area and authorization
 

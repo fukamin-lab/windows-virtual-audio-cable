@@ -27,12 +27,13 @@ test("production preflight is wired only to strict V4 owner authority", async ()
     new URL("./live/Wvac.ProofOperator/Program.cs", import.meta.url),
     "utf8",
   );
-  const factory = program.match(
-    /internal static IApprovalAuthority CreateProductionApprovalAuthority\(\)\s*=>\s*([^;]+);/u,
-  );
-  assert.ok(factory, "production approval factory must be explicit");
+  assert.match(program, /CreateProductionApprovalAuthority\(\)/u);
   assert.match(
-    factory[1],
+    program,
+    /OwnerApprovalSecurityProfilesV2\.RequireProductionUnavailable\(\)/u,
+  );
+  assert.match(
+    program,
     /ProductionOwnerApprovalAuthorityV4\.CreateProduction\(\s*UnavailableOwnerTrustAdmissionSourceV1\.Instance\s*\)/u,
   );
 

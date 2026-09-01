@@ -389,11 +389,19 @@ Use this section only when the production Operator cannot be started or cannot s
 
 This manual path cannot produce overall PASS while any journal, selector, process, target residue, security restoration or default-audio equality remains unknown. Its purpose is to restore safely where exact evidence permits and otherwise leave the uncertain asset untouched.
 
-## TPM-backed Owner trust candidate boundary
+## Owner trust strategy boundary
 
-実trust provisioning前のsource candidateは[OWNER_TRUST_PROVISIONING_V1.md](OWNER_TRUST_PROVISIONING_V1.md)に固定した。readinessのTPM 2.0／Platform KSP P-256 fieldはread-only capabilityであり、TPM NV counterの定義・増加permissionやrestore耐性を証明しない。production initial provision／destroy／sign CLI、TPM NV mutation port、V4 authority admission bindingは存在しないため、このrunbookからkey、trust、grant、claim、RunId、production rootを作成してはならない。
+現行strategyは[WVAC Owner trust strategy V2](docs/WVAC_OWNER_TRUST_STRATEGY_V2.md)に
+固定する。R4/raw TPM NVはこのrunbookのcritical pathではなく、現在のresidual incidentは
+no retry／no inspect／no cleanup／no undefineで隔離する。packet／execute commandは
+production Programから外されている。このrunbookから現在indexへ触れてはならない。
 
-future key-loss reprovisionは、active lease、consumed claim、production root／residue、unknown stateのどれかがあれば停止する。exclusive lease下でexact stateを再確認し、exact requestを結ぶ`PREPARED` ledgerを先に耐久化してからold rootをretireするepochをTPMで単調増加し、その後だけold keyを削除する。new key／trustとCOMPLETE ledgerのreadbackが一致するまでauthority admissionを許さない。file-only epochへのfallbackはvolume/image restoreでold rootを再有効化し得るため禁止する。
+managed-local candidateはstrict V4 signed grant、non-exportable Platform P-256 key、
+durable `CreateNew` claim、protected journalを要求するが、full-volume／image rollback耐性を
+主張しない。実key／trust／grant／claim／RunId／production rootの作成とproduction enableは
+別checkpointまで`NOT_EXECUTED`／`NOT_PROVEN`である。raw NV hardeningはfuture V2のdurable
+mutation outcome、明示拒否／OutcomeUnknown分離、run固有ownership proof、safe reconciliation、
+approved recovery surfaceがsource reviewを通るまでisolated researchに限定する。
 
 ## Abort boundaries
 

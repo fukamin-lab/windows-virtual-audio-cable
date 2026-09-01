@@ -94,7 +94,7 @@ test("probe coordinator fixes no-retry cleanup and stale-ledger rejection", asyn
   }
 });
 
-test("R4 exposes one packet-bound execute command and no standalone cleanup", async () => {
+test("R4 V1 hosts remain source-only and are not dispatched by the product Program", async () => {
   const [program, commandHost, approvalPacket, executionHost] = await Promise.all([
     readFile(programUrl, "utf8"),
     readFile(commandHostUrl, "utf8"),
@@ -102,7 +102,8 @@ test("R4 exposes one packet-bound execute command and no standalone cleanup", as
     readFile(executionHostUrl, "utf8"),
   ]);
 
-  assert.match(program, /DisposableTpmNvProbeExecutionHostV1\.RunAsync/);
+  assert.doesNotMatch(program, /DisposableTpmNvProbeExecutionHostV1\.RunAsync/);
+  assert.doesNotMatch(program, /DisposableTpmNvProbeApprovalPacketHostV1\.RunAsync/);
   assert.match(
     executionHost,
     /execute-disposable-tpm-nv-probe-approved/,
@@ -116,7 +117,6 @@ test("R4 exposes one packet-bound execute command and no standalone cleanup", as
   assert.doesNotMatch(program, /cleanup-disposable-tpm-nv-probe/);
   assert.doesNotMatch(commandHost, /cleanup-disposable-tpm-nv-probe/);
   assert.doesNotMatch(executionHost, /cleanup-disposable-tpm-nv-probe/);
-  assert.match(program, /DisposableTpmNvProbeApprovalPacketHostV1\.RunAsync/);
   assert.match(approvalPacket, /prepare-disposable-tpm-nv-probe-approval/);
   assert.match(approvalPacket, /packetGenerationMutatedSystem/);
   assert.match(approvalPacket, /packetGenerationTpmMutationSubmitCount/);
@@ -149,7 +149,7 @@ test("R4 exposes one packet-bound execute command and no standalone cleanup", as
   assert.match(approvalPacket, /ParseForExecution/);
 });
 
-test("Owner decision packet states exact effects and evidence ceiling", async () => {
+test("frozen V1 decision archive preserves risk and revokes execution", async () => {
   const decision = await readFile(decisionUrl, "utf8");
 
   assert.match(decision, /0x018ECDB7/);
@@ -159,12 +159,16 @@ test("Owner decision packet states exact effects and evidence ceiling", async ()
   assert.match(decision, /largest counter history/i);
   assert.match(decision, /完全なrollbackではない/);
   assert.match(decision, /production.*0x01B3D20F/is);
-  assert.match(decision, /Unavailable維持/);
-  assert.match(decision, /GetCapability\(TPM_CAP_HANDLES/);
-  assert.match(decision, /standing authorization/i);
-  assert.match(decision, /R4 execute.*含まない/s);
-  assert.match(decision, /missing.*partial.*malformed.*複数JSON/s);
-  assert.match(decision, /exit code 0/);
-  assert.match(decision, /NOT_EXECUTED/);
+  assert.match(decision, /production.*Unavailable/is);
+  assert.match(decision, /ALL_LIVE_AUTHORIZATION_REVOKED/);
+  assert.match(decision, /standing\s+authorization.*revoked/is);
+  assert.match(decision, /R4_FROZEN_RESIDUAL_INCIDENT/);
+  assert.match(decision, /Do not retry.*inspect.*clean.*undefine/is);
+  assert.match(decision, /not retroactive ownership proof/i);
+  assert.doesNotMatch(
+    decision,
+    /prepare-disposable-tpm-nv-probe-approval|execute-disposable-tpm-nv-probe-approved/,
+  );
+  assert.doesNotMatch(decision, /```powershell/);
   assert.match(decision, /NOT_PROVEN/);
 });

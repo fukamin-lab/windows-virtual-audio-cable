@@ -1,8 +1,24 @@
 # Owner trust provisioning candidate V1
 
+Status: `HISTORICAL_RAW_NV_HARDENING_CANDIDATE / RESEARCH_ONLY / PRODUCTION_DISABLED`
+
+このV1文書はraw TPM NV hardening候補の履歴であり、現在のWVAC critical pathではない。
+現在のR4 residual incidentへ適用、再開、cleanup、ownership migrationを行わない。
+managed-local候補とraw-NV researchの現行境界は
+`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`を正本とする。managed-localはこのV1の
+TPM条件をbooleanで緩和するfallbackではなく、full-volume／image rollback耐性を
+主張しない別security profileである。
+
 ## Current boundary
 
-この文書は、Owner approval用の秘密鍵をTPMへ保持する最初の候補と、鍵喪失時のdestroy-and-reprovisionを固定します。sourceにはread-only inspect／prepare／dry-run、固定key policy、strict V4 signer、injected mutation coordinator、V4 authorityの共有admission lease契約があります。production CLI、TPM NV anchor reader、production mutation portはありません。production authorityは明示的なUnavailable admission sourceへ固定されているため、fixed trust fileが正しくてもclaim前に停止します。したがって実key、public trust document、grant、claim、RunId、production run rootの作成・使用は`NOT_EXECUTED`であり、この文書だけでは実行を許可しません。
+この文書は、Owner approval用の秘密鍵をPlatform providerへ保持し、raw TPM NVを
+retirement anchorに使う最初のhardening候補と、鍵喪失時のdestroy-and-reprovisionを
+記録する。sourceにはread-only inspect／prepare／dry-run、固定key policy、strict V4 signer、
+injected mutation coordinator、V4 authorityの共有admission lease契約がある。ただしR4の
+public packet／execute dispatchは現行Programから外され、production CLI、production TPM NV
+anchor reader、production mutation portはない。production authorityは明示的Unavailableで、
+fixed trust fileがあってもclaim前に停止する。実key、public trust document、grant、claim、
+RunId、production run rootの作成・使用は`NOT_EXECUTED`であり、この文書は実行を許可しない。
 
 `tools/Get-WvacV1Readiness.ps1`は、従来のsecurity／residue readbackに加えて次をprivacy-safeなnullable fieldで返します。
 
