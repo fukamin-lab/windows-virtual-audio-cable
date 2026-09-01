@@ -34,6 +34,10 @@ device, service, security, audio, or reboot state.
 - TCG TPM 2.0 Library Specification Version 185, Part 2 Structures and Part 3
   Commands, published March 12, 2026.
   <https://trustedcomputinggroup.org/resource/tpm-library-specification/>
+- TCG TPM 2.0 Version 1.83 Part 4 reference implementation: the accessibility
+  check returns HANDLE for both undefined and disabled-hierarchy NV indices,
+  while handle capability enumeration walks defined NV indices.
+  <https://trustedcomputinggroup.org/wp-content/uploads/TPM-2.0-1.83-Part-4-Supporting-Routines-Code.pdf>
 - TCG Registry of Reserved TPM 2.0 Handles and Localities v1.2: the Owner
   allocation range is `0x01800000` through `0x01BFFFFF`.
   <https://trustedcomputinggroup.org/resource/registry/>
@@ -53,6 +57,10 @@ Allocation is fail-closed:
 既存indexは上書きせず、別用途として再利用もしない。
 
 - `TPM2_NV_ReadPublic` is always performed before define.
+- An exact `TPM_RC_HANDLE` (`0x0000008B`) or handle-1
+  (`0x0000018B`) response is not sufficient absence proof. The fixed
+  `TPM2_GetCapability(TPM_CAP_HANDLES)` query for the same index and a maximum
+  count of one must confirm that the index is not enumerated.
 - Any existing object at the requested index is an index conflict. Define does
   not overwrite, undefine, adopt, or reuse it, even if its public area happens
   to match.
@@ -97,6 +105,7 @@ The private encoder emits only these TPM 2.0 commands:
 | Operation | TPM command | Handles and parameters |
 | --- | --- | --- |
 | inspect | `TPM2_NV_ReadPublic` | exact production or probe index; no authorization |
+| confirm absence | `TPM2_GetCapability` | `TPM_CAP_HANDLES`, property = exact production or probe index, `propertyCount = 1`; no authorization; sent only after an exact HANDLE error from inspect |
 | read | `TPM2_NV_Read` | `authHandle = nvIndex`, exact same `nvIndex`, empty password session, `size = 8`, `offset = 0` |
 | define | `TPM2_NV_DefineSpace` | `authHandle = TPM_RH_OWNER`, owner password session, empty index auth, exact public area |
 | increment | `TPM2_NV_Increment` | `authHandle = TPM_RH_OWNER`, exact index, owner password session |
@@ -114,6 +123,23 @@ area, exact end of buffer, and absence of trailing bytes. ReadPublic also
 validates the exact index, SHA-256 name algorithm, fixed attributes (allowing
 only the TPM-managed `WRITTEN` bit to differ), empty policy, size 8, and the
 recomputed NV Name.
+
+TPM 2.0 permits `TPM_RC_HANDLE` without an argument-number modifier, and an NV
+handle check can return HANDLE both when the index is undefined and when an
+existing index belongs to a disabled hierarchy. Therefore neither `0x8B` nor
+`0x18B` is normalized directly to `Absent`. Only the fixed capability response
+may complete that classification:
+
+- empty handle list with `moreData = NO`: `Absent`
+- first returned NV handle greater than the exact index: `Absent`
+- returned exact index: `IndexConflict`
+- a lower or non-NV handle, count greater than one, wrong capability, malformed
+  length/tag, or empty list with `moreData = YES`: `TransportUnavailable`
+
+The raw HANDLE response remains attached to a confirmed `Absent` or
+`IndexConflict` result. A capability transport or TPM error is preserved and
+classified independently. No capability query is sent after successful
+ReadPublic, an unrelated TPM error, or a malformed error response.
 
 - unknown/malformed read response: `TransportUnavailable`
 - ownerAuth unavailable before submit: `TransportUnavailable`
@@ -168,9 +194,11 @@ production anchorの証明へ昇格しない。
 
 ## Evidence ceiling
 
-Injected source tests cover exact command shapes, opaque initial value, wrong
-index, response truncation, TPM error with TBS success, process crash, double
-increment prevention, and undefine ambiguity. They do not prove real TPM
+Injected source tests cover exact command shapes, HANDLE response
+disambiguation, hidden existing-index rejection, malformed capability
+responses, opaque initial value, wrong index, response truncation, TPM error
+with TBS success, process crash, double increment prevention, and undefine
+ambiguity. They do not prove real TPM
 availability, Windows command permission, retained ownerAuth, cross-process
 lease behavior, production key/trust/grant/claim, cleanup, or machine
 readiness. Those remain `NOT_EXECUTED` / `NOT_PROVEN`.

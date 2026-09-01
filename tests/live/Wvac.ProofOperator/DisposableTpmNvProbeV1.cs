@@ -36,6 +36,7 @@ internal sealed class DisposableTpmNvProbeCapabilityV1
 internal interface IFixedTpmNvProbeCommandChannelV1
 {
     TbsFixedCommandResultV1 ReadProbePublic();
+    TbsFixedCommandResultV1 ReadProbeHandleCapability();
     TbsFixedCommandResultV1 ReadProbeCounter();
     TbsFixedCommandResultV1 DefineProbeCounter(
         DisposableTpmNvProbeCapabilityV1 capability);
@@ -283,6 +284,7 @@ internal static class DisposableTpmNvProbeCoordinatorV1
         FixedTpmNvTransportV1.ReadCounter(
             FixedTpmNvPolicyV1.ProbeIndex,
             channel.ReadProbePublic,
+            channel.ReadProbeHandleCapability,
             channel.ReadProbeCounter);
 
     internal static DisposableTpmNvProbePreparationV1 Prepare(
@@ -881,6 +883,9 @@ internal sealed class WindowsTbsFixedTpmNvProbeCommandChannelV1 :
 
     public TbsFixedCommandResultV1 ReadProbePublic() =>
         _readOnly.ReadProbePublic();
+
+    public TbsFixedCommandResultV1 ReadProbeHandleCapability() =>
+        _readOnly.ReadProbeHandleCapability();
 
     public TbsFixedCommandResultV1 ReadProbeCounter() =>
         _readOnly.ReadProbeCounter();

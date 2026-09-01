@@ -36,11 +36,13 @@ internal sealed record TbsFixedCommandResultV1(
 internal interface IFixedTpmNvCommandChannelV1
 {
     TbsFixedCommandResultV1 ReadProductionPublic();
+    TbsFixedCommandResultV1 ReadProductionHandleCapability();
     TbsFixedCommandResultV1 ReadProductionCounter();
     TbsFixedCommandResultV1 DefineProductionCounter();
     TbsFixedCommandResultV1 IncrementProductionCounter();
 
     TbsFixedCommandResultV1 ReadProbePublic();
+    TbsFixedCommandResultV1 ReadProbeHandleCapability();
     TbsFixedCommandResultV1 ReadProbeCounter();
     TbsFixedCommandResultV1 DefineProbeCounter();
     TbsFixedCommandResultV1 IncrementProbeCounter();
@@ -93,6 +95,7 @@ internal sealed class FixedTpmNvTransportV1 : IFixedTpmNvTransportV1
     public FixedTpmNvResultV1 ReadProductionCounter() => ReadCounter(
         FixedTpmNvPolicyV1.ProductionIndex,
         _channel.ReadProductionPublic,
+        _channel.ReadProductionHandleCapability,
         _channel.ReadProductionCounter);
 
     public FixedTpmNvResultV1 DefineProductionCounter(
@@ -100,6 +103,7 @@ internal sealed class FixedTpmNvTransportV1 : IFixedTpmNvTransportV1
         IFixedTpmNvProductionMutationGuardV1 mutationGuard) => DefineCounter(
             FixedTpmNvPolicyV1.ProductionIndex,
             _channel.ReadProductionPublic,
+            _channel.ReadProductionHandleCapability,
             _channel.DefineProductionCounter,
             () => mutationGuard.IsHeldForExactPreparedRequest(request));
 
@@ -109,15 +113,17 @@ internal sealed class FixedTpmNvTransportV1 : IFixedTpmNvTransportV1
     public FixedTpmNvResultV1 ReadProbeCounter() => ReadCounter(
         FixedTpmNvPolicyV1.ProbeIndex,
         _channel.ReadProbePublic,
+        _channel.ReadProbeHandleCapability,
         _channel.ReadProbeCounter);
 
     internal static FixedTpmNvResultV1 ReadCounter(
         uint expectedIndex,
         Func<TbsFixedCommandResultV1> readPublic,
+        Func<TbsFixedCommandResultV1> readHandleCapability,
         Func<TbsFixedCommandResultV1> readCounter)
     {
         FixedTpmNvPublicResultV1 publicResult = ParsePublic(
-            readPublic(), expectedIndex);
+            readPublic(), expectedIndex, readHandleCapability);
         if (publicResult.Result.Status != FixedTpmNvStatusV1.Success)
         {
             return publicResult.Result;
@@ -135,10 +141,12 @@ internal sealed class FixedTpmNvTransportV1 : IFixedTpmNvTransportV1
     internal static FixedTpmNvResultV1 DefineCounter(
         uint expectedIndex,
         Func<TbsFixedCommandResultV1> readPublic,
+        Func<TbsFixedCommandResultV1> readHandleCapability,
         Func<TbsFixedCommandResultV1> define,
         Func<bool> canSubmit)
     {
-        FixedTpmNvPublicResultV1 before = ParsePublic(readPublic(), expectedIndex);
+        FixedTpmNvPublicResultV1 before = ParsePublic(
+            readPublic(), expectedIndex, readHandleCapability);
         if (before.Result.Status == FixedTpmNvStatusV1.Success)
         {
             return new FixedTpmNvResultV1(
@@ -159,7 +167,8 @@ internal sealed class FixedTpmNvTransportV1 : IFixedTpmNvTransportV1
 
     private static FixedTpmNvPublicResultV1 ParsePublic(
         TbsFixedCommandResultV1 call,
-        uint expectedIndex)
+        uint expectedIndex,
+        Func<TbsFixedCommandResultV1> readHandleCapability)
     {
         FixedTpmNvResultV1? transportFailure = ParseTransportFailure(call, mutation: false);
         if (transportFailure is not null)
@@ -178,11 +187,10 @@ internal sealed class FixedTpmNvTransportV1 : IFixedTpmNvTransportV1
             {
                 return new(Unknown(call, mutation: false), Written: false);
             }
-            if (responseCode == TpmV1.TPM_RC_HANDLE_1)
+            if (responseCode is TpmV1.TPM_RC_HANDLE or TpmV1.TPM_RC_HANDLE_1)
             {
-                return new(new FixedTpmNvResultV1(
-                    FixedTpmNvStatusV1.Absent, null, call.TbsResult, responseCode),
-                    Written: false);
+                return ConfirmHandleAbsence(
+                    readHandleCapability(), expectedIndex, responseCode);
             }
             return new(ClassifyTpmFailure(call, responseCode), Written: false);
         }
@@ -238,6 +246,67 @@ internal sealed class FixedTpmNvTransportV1 : IFixedTpmNvTransportV1
 
         return new(FixedTpmNvResultV1.Success(),
             (attributes & FixedTpmNvPolicyV1.TPMA_NV_WRITTEN) != 0);
+    }
+
+    private static FixedTpmNvPublicResultV1 ConfirmHandleAbsence(
+        TbsFixedCommandResultV1 call,
+        uint expectedIndex,
+        uint originalHandleResponseCode)
+    {
+        FixedTpmNvResultV1? transportFailure = ParseTransportFailure(
+            call, mutation: false);
+        if (transportFailure is not null)
+        {
+            return new(transportFailure, Written: false);
+        }
+
+        ReadOnlySpan<byte> response = call.Response;
+        if (!TryReadHeader(response, out ushort tag, out uint responseCode))
+        {
+            return new(Unknown(call, mutation: false), Written: false);
+        }
+        if (responseCode != TpmV1.TPM_RC_SUCCESS)
+        {
+            return !IsExactErrorResponse(tag, response)
+                ? new(Unknown(call, mutation: false), Written: false)
+                : new(ClassifyTpmFailure(call, responseCode), Written: false);
+        }
+        if (tag != TpmV1.TPM_ST_NO_SESSIONS || response.Length < 19)
+        {
+            return new(Unknown(call, mutation: false), Written: false);
+        }
+
+        int offset = 10;
+        byte moreData = response[offset++];
+        uint capability = ReadU32(response, ref offset);
+        uint count = ReadU32(response, ref offset);
+        if (moreData > 1 || capability != TpmV1.TPM_CAP_HANDLES || count > 1 ||
+            response.Length != 19 + checked((int)count * 4))
+        {
+            return new(Unknown(call, mutation: false), Written: false);
+        }
+        if (count == 0)
+        {
+            return moreData == 0
+                ? new(new FixedTpmNvResultV1(
+                    FixedTpmNvStatusV1.Absent, null,
+                    call.TbsResult, originalHandleResponseCode),
+                    Written: false)
+                : new(Unknown(call, mutation: false), Written: false);
+        }
+
+        uint firstHandle = ReadU32(response, ref offset);
+        if (offset != response.Length || (firstHandle >> 24) != 0x01 ||
+            firstHandle < expectedIndex)
+        {
+            return new(Unknown(call, mutation: false), Written: false);
+        }
+        FixedTpmNvStatusV1 status = firstHandle == expectedIndex
+            ? FixedTpmNvStatusV1.IndexConflict
+            : FixedTpmNvStatusV1.Absent;
+        return new(new FixedTpmNvResultV1(
+            status, null, call.TbsResult, originalHandleResponseCode),
+            Written: false);
     }
 
     private static FixedTpmNvResultV1 ParseCounter(TbsFixedCommandResultV1 call)
@@ -618,6 +687,7 @@ internal sealed class FixedTpmNvOwnedProbeMutationV1
             FixedTpmNvTransportV1.DefineCounter(
                 FixedTpmNvPolicyV1.ProbeIndex,
                 _channel.ReadProbePublic,
+                _channel.ReadProbeHandleCapability,
                 _channel.DefineProbeCounter,
                 () => _guard.IsHeldAndRunOwned(request)));
 
@@ -665,6 +735,8 @@ internal sealed class WindowsTbsFixedTpmNvCommandChannelV1 :
 {
     public TbsFixedCommandResultV1 ReadProductionPublic() =>
         SubmitReadOnly(FixedTpmNvCodecV1.ReadPublicProduction());
+    public TbsFixedCommandResultV1 ReadProductionHandleCapability() =>
+        SubmitReadOnly(FixedTpmNvCodecV1.ReadProductionHandleCapability());
     public TbsFixedCommandResultV1 ReadProductionCounter() =>
         SubmitReadOnly(FixedTpmNvCodecV1.ReadProduction());
     public TbsFixedCommandResultV1 DefineProductionCounter() =>
@@ -673,6 +745,8 @@ internal sealed class WindowsTbsFixedTpmNvCommandChannelV1 :
         SubmitOwnerMutation(FixedTpmNvCodecV1.IncrementProduction);
     public TbsFixedCommandResultV1 ReadProbePublic() =>
         SubmitReadOnly(FixedTpmNvCodecV1.ReadPublicProbe());
+    public TbsFixedCommandResultV1 ReadProbeHandleCapability() =>
+        SubmitReadOnly(FixedTpmNvCodecV1.ReadProbeHandleCapability());
     public TbsFixedCommandResultV1 ReadProbeCounter() =>
         SubmitReadOnly(FixedTpmNvCodecV1.ReadProbe());
     public TbsFixedCommandResultV1 DefineProbeCounter() =>
@@ -846,10 +920,14 @@ internal static class FixedTpmNvCodecV1
 {
     internal static byte[] ReadPublicProduction() =>
         ReadPublic(FixedTpmNvPolicyV1.ProductionIndex);
+    internal static byte[] ReadProductionHandleCapability() =>
+        ReadHandleCapability(FixedTpmNvPolicyV1.ProductionIndex);
     internal static byte[] ReadProduction() =>
         Read(FixedTpmNvPolicyV1.ProductionIndex);
     internal static byte[] ReadPublicProbe() =>
         ReadPublic(FixedTpmNvPolicyV1.ProbeIndex);
+    internal static byte[] ReadProbeHandleCapability() =>
+        ReadHandleCapability(FixedTpmNvPolicyV1.ProbeIndex);
     internal static byte[] ReadProbe() => Read(FixedTpmNvPolicyV1.ProbeIndex);
     internal static byte[] DefineProduction(ReadOnlySpan<byte> ownerAuthorization) =>
         Define(FixedTpmNvPolicyV1.ProductionIndex, ownerAuthorization);
@@ -868,6 +946,18 @@ internal static class FixedTpmNvCodecV1
         WriteHeader(command, TpmV1.TPM_ST_NO_SESSIONS,
             TpmV1.TPM_CC_NV_READ_PUBLIC);
         BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(10), index);
+        return command;
+    }
+
+    private static byte[] ReadHandleCapability(uint index)
+    {
+        byte[] command = new byte[22];
+        WriteHeader(command, TpmV1.TPM_ST_NO_SESSIONS,
+            TpmV1.TPM_CC_GET_CAPABILITY);
+        int offset = 10;
+        WriteU32(command, ref offset, TpmV1.TPM_CAP_HANDLES);
+        WriteU32(command, ref offset, index);
+        WriteU32(command, ref offset, 1);
         return command;
     }
 
@@ -991,8 +1081,11 @@ internal static class TpmV1
     internal const uint TPM_CC_NV_INCREMENT = 0x00000134;
     internal const uint TPM_CC_NV_READ = 0x0000014E;
     internal const uint TPM_CC_NV_READ_PUBLIC = 0x00000169;
+    internal const uint TPM_CC_GET_CAPABILITY = 0x0000017A;
+    internal const uint TPM_CAP_HANDLES = 0x00000001;
 
     internal const uint TPM_RC_SUCCESS = 0;
+    internal const uint TPM_RC_HANDLE = 0x0000008B;
     internal const uint TPM_RC_YIELDED = 0x00000908;
     internal const uint TPM_RC_RETRY = 0x00000922;
     internal const uint TPM_RC_NV_RATE = 0x00000920;

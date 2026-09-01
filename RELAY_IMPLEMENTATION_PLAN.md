@@ -324,6 +324,13 @@ production index、key、trustを一切使わず、後でOwnerがexact比較で�
   TPM mutation submit 0、submit直前driftは`SubmitAttempted=false`となるsource testを追加した。
 - packet生成はfresh state用のread-only `NV_ReadPublic`と条件付き`NV_Read`をsubmitし得る。
   embedded source pairは監査済みbuild-supplied pinであり、binary単独のGit provenance証明とは扱わない。
+- `NV_ReadPublic`のexact `0x0000008B`／`0x0000018B` HANDLE errorは単独で不在とみなさず、
+  fixed `GetCapability(TPM_CAP_HANDLES, exact index, 1)`でexact index非列挙を確認する。空一覧または
+  next-higher NV handleだけを`Absent`、exact indexを`IndexConflict`とし、malformed／lower／wrong
+  capabilityはfail-closedにする。packet inspectのread-only submit上限は2、mutation submitは0である。
+- 2026-09-01のOwner standing authorizationにより、independently reviewed・private-pushed・remote-readback
+  済みの新source revisionごとにfresh pinned buildからpacket commandを最大1回実行できる。同revision retry、
+  R4 execute／cleanup／mutationは含まず、成功packetまではR4 execute承認を求めない。
 - machine bindingはWindows install identityでありphysical TPM identityではない。cloned identityを
   区別する証拠には使わず、必要なら別のTPM hardware binding判断へ戻す。
 - production authorityは`Unavailable`、R4 mutationは`NOT_EXECUTED`、live permission／cleanup／
@@ -331,7 +338,8 @@ production index、key、trustを一切使わず、後でOwnerがexact比較で�
 
 ### R4 — 条件付きdisposable NV probe
 
-Ownerがfinal clean commit／treeから対象端末上でfresh生成したpacketを確認し、exact
+read-only packet生成は上記standing authorizationで自律実行する。Ownerがfinal clean commit／treeから
+対象端末上でfresh生成された成功packetを確認し、exact
 `requestSha256`、`runId`、source、machine／executor／capability binding、operation上限、
 不可逆riskを別承認した場合だけ開始する。Windows install identityのbindingをphysical TPM
 identityとみなさない。

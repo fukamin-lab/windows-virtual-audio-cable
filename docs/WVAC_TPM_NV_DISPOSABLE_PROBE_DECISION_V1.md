@@ -1,13 +1,16 @@
 # WVAC disposable TPM NV probe Owner decision v1
 
-Status: `R4_PACKET_PATH_SOURCE_COMPLETE / OWNER_DECISION_REQUIRED / NOT_EXECUTED / NOT_PROVEN`
+Status: `R4_PACKET_GENERATION_STANDING_AUTHORIZED / R4_EXECUTE_OWNER_DECISION_REQUIRED / NOT_EXECUTED / NOT_PROVEN`
 
 ## Decision required
 
-Ownerに決めてほしいことは1点だけである。R4で、対象端末のTPMに対して
+Ownerに決めてほしいことは1点だけである。成功packet生成後にR4 executeとして、対象端末のTPMに対して
 下記のexact disposable probeを1回だけ実行してよいかを判断する。
 R3と現在のR4 packet preparation sliceはsource、test、判断材料だけを作り、
 実TPMへmutation commandを送らない。
+
+review済みrevisionからのread-only packet生成は、後述のstanding authorizationにより
+毎回のOwner承認対象ではない。成功packetがない間はR4 execute承認を求めない。
 
 推奨は、現在のproduction authorityを`Unavailable維持`としたまま、対象端末と
 実行時刻をOwnerが確認した後に、このprobeだけを別承認することである。
@@ -29,7 +32,9 @@ Secure Boot、BitLocker、HVCI/KMCI、reboot、既定audioを変更しない。
 | increment | 2 | 1回目はTPMが選ぶopaque initial valueへ初期化し、2回目はその値をexact `+1`する |
 | undefine | 1 | exact disposable indexを削除する |
 
-実行前は`NV_ReadPublic`でexact indexの不在を確認する。実行中は各mutation直前に
+実行前は`NV_ReadPublic`に加え、HANDLE error時だけfixed
+`GetCapability(TPM_CAP_HANDLES, exact index, 1)`でexact indexが列挙されないことを確認する。
+実行中は各mutation直前に
 durableな`*_Started` recordを書き、global exclusive leaseとoperation-specificな
 one-use capabilityをTPM submit直前に消費する。run ledgerとは別のprotected
 never-delete operation-claimも各mutation前に`CreateNew`で消費し、run ledgerだけを古いsuffixへ戻しても
@@ -41,9 +46,30 @@ run-owned protected ledgerに結び付くexact indexだけをcleanup候補にす
 read-only packet生成commandであり、review済みbuildへ埋め込んだsource commit／tree、
 内部生成のfresh UUIDv4 `runId`、exact indexのfresh inspect、run-owned ledger不在を使う。
 packet生成はledger lease／record／operation claimを作らず、TPM mutation submitを0件に保つ。
-ただしfresh state確認のため、read-only `NV_ReadPublic`と、exact counterが存在する場合だけ
-read-only `NV_Read`をTBS経由でsubmitし得る。これらを「TPM command 0件」とは表現しない。
+ただしfresh state確認のため、read-only `NV_ReadPublic`と、HANDLE error時だけfixed
+`GetCapability(TPM_CAP_HANDLES, exact index, 1)`、exact counterが存在する場合だけ
+read-only `NV_Read`をTBS経由でsubmitし得る。1回のinspectは`NV_ReadPublic`に続く
+`GetCapability`または`NV_Read`の最大2 submitであり、これらを「TPM command 0件」とは表現しない。
 execute／cleanup compositionは内部surfaceのままproduction authorityへ未接続である。
+
+## Read-only packet-generation standing authorization
+
+2026-09-01のOwner指示により、次の全条件を満たすpacket生成は個別のOwner承認を再度求めず
+自律実行できる。
+
+- independently reviewed、committed、exact private canonical repositoryへpush済みで、local／remote
+  HEADとtreeをread-backした新しいsource revisionである
+- worktreeがcleanで、source commit／treeを埋め込んだfresh Release buildである
+- `prepare-disposable-tpm-nv-probe-approval`をそのreview済みrevisionにつき最大1回だけ実行する
+- TPMへ送信し得るcommandはfixed probe index `0x018ECDB7`へのread-only
+  `NV_ReadPublic`、上記条件付き`GetCapability`、上記条件付き`NV_Read`だけである
+- ledger lease／record／operation claimを作らず、TPM mutation submitは0件である
+- failure時は同じrevisionでmechanical retryせず、failure JSONを保存して原因をsource／testから
+  固定する
+
+このstanding authorizationはR4 execute、cleanup、define、increment、undefine、production index、
+任意TPM command、retry、TPM／Windows Security／driver／audio／ChappyJoinの変更を含まない。
+success packetが生成されるまではR4 executeの承認要求を出さない。
 
 packetとexecution requestは次を必須fieldとして持ち、state digest、plan digest、request
 digest、protected ledgerへ同じ値をbindする。

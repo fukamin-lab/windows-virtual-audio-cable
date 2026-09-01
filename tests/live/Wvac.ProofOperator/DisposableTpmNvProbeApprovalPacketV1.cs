@@ -134,6 +134,9 @@ internal sealed class DisposableTpmNvProbeReadOnlyTelemetryChannelV1(
     public TbsFixedCommandResultV1 ReadProbePublic() =>
         Record(_inner.ReadProbePublic());
 
+    public TbsFixedCommandResultV1 ReadProbeHandleCapability() =>
+        Record(_inner.ReadProbeHandleCapability());
+
     public TbsFixedCommandResultV1 ReadProbeCounter() =>
         Record(_inner.ReadProbeCounter());
 

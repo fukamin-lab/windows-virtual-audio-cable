@@ -60,6 +60,7 @@ test("probe coordinator fixes no-retry cleanup and stale-ledger rejection", asyn
   for (const evidence of [
     "SuccessfulProbeCleansUpAndRejectsOldLedger",
     "ApprovalPacketIsReadOnlyAndBindsStableRuntimeIdentity",
+    "BareHandlePacketRequiresCapabilityAbsenceProof",
     "UnstableRuntimeIdentityRejectsPacketWithoutWriting",
     "WrongMachineRejectsBeforeLedgerOrSubmit",
     "WrongExecutorRejectsBeforeLedgerOrSubmit",
@@ -105,6 +106,7 @@ test("R4 exposes read-only packet preparation without a mutation command", async
   assert.match(approvalPacket, /packetGenerationMutatedSystem/);
   assert.match(approvalPacket, /packetGenerationTpmMutationSubmitCount/);
   assert.match(approvalPacket, /NV_ReadPublic/);
+  assert.match(approvalPacket, /ReadProbeHandleCapability/);
   assert.match(approvalPacket, /failureStage/);
   assert.match(
     approvalPacket,
@@ -134,6 +136,9 @@ test("Owner decision packet states exact effects and evidence ceiling", async ()
   assert.match(decision, /完全なrollbackではない/);
   assert.match(decision, /production.*0x01B3D20F/is);
   assert.match(decision, /Unavailable維持/);
+  assert.match(decision, /GetCapability\(TPM_CAP_HANDLES/);
+  assert.match(decision, /standing authorization/i);
+  assert.match(decision, /R4 execute.*含まない/s);
   assert.match(decision, /NOT_EXECUTED/);
   assert.match(decision, /NOT_PROVEN/);
 });

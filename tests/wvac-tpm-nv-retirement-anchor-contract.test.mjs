@@ -26,6 +26,10 @@ test("fixed TPM NV retirement anchor has no generic command/index/auth surface",
   assert.match(source, /TBS_OWNERAUTH_TYPE_STORAGE_20/);
   assert.match(source, /Tbsip_Submit_Command/);
   assert.match(source, /TpmResponseCode/);
+  assert.match(source, /TPM_CC_GET_CAPABILITY/);
+  assert.match(source, /TPM_CAP_HANDLES/);
+  assert.match(source, /ReadProductionHandleCapability/);
+  assert.match(source, /ReadProbeHandleCapability/);
   assert.doesNotMatch(source, /public\s+.*(?:byte\[\]|ReadOnlySpan<byte>).*command/i);
   assert.doesNotMatch(source, /public\s+.*commandCode/i);
   assert.doesNotMatch(source, /public\s+.*(?:uint|int)\s+.*index/i);
@@ -41,6 +45,7 @@ test("synthetic transport proves strict response and no-retry crash semantics", 
     "TruncatedResponseIsUnknown",
     "TpmErrorIsSeparatedFromTbsSuccess",
     "MalformedTpmErrorsAreUnknown",
+    "HandleErrorsRequireCapabilityProof",
     "ProcessCrashDoesNotDoubleIncrement",
     "DoubleIncrementIsRejected",
     "MutationGuardIsRequired",
@@ -61,6 +66,8 @@ test("allocation and irreversible probe history are documented", async () => {
   assert.match(docs, /largest.*counter.*history/is);
   assert.match(docs, /完全.*rollback.*ではない/is);
   assert.match(docs, /TBS_SUCCESS.*TPM_RC_SUCCESS/s);
+  assert.match(docs, /0x0000008B.*0x0000018B/s);
+  assert.match(docs, /GetCapability\(TPM_CAP_HANDLES\)/);
   assert.match(docs, /Version 185/);
 }
 );

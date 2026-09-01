@@ -18,6 +18,7 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
         TruncatedResponseIsUnknown();
         TpmErrorIsSeparatedFromTbsSuccess();
         MalformedTpmErrorsAreUnknown();
+        HandleErrorsRequireCapabilityProof();
         ProcessCrashDoesNotDoubleIncrement();
         DoubleIncrementIsRejected();
         MutationGuardIsRequired();
@@ -33,6 +34,9 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
             RequireCommand(
                 FixedTpmNvCodecV1.ReadPublicProduction(),
                 "80010000000e0000016901b3d20f");
+            RequireCommand(
+                FixedTpmNvCodecV1.ReadProductionHandleCapability(),
+                "8001000000160000017a0000000101b3d20f00000001");
             RequireCommand(
                 FixedTpmNvCodecV1.ReadProduction(),
                 "8002000000230000014e01b3d20f01b3d20f00000009" +
@@ -53,6 +57,9 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
             RequireCommand(
                 FixedTpmNvCodecV1.ReadPublicProbe(),
                 "80010000000e00000169018ecdb7");
+            RequireCommand(
+                FixedTpmNvCodecV1.ReadProbeHandleCapability(),
+                "8001000000160000017a00000001018ecdb700000001");
             RequireCommand(
                 FixedTpmNvCodecV1.ReadProbe(),
                 "8002000000230000014e018ecdb7018ecdb700000009" +
@@ -160,6 +167,104 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
         channel.ProductionPublic = new(TpmV1.TBS_SUCCESS, wrongTag, true);
         Require(new FixedTpmNvTransportV1(channel)
             .ReadProductionCounter().Status == FixedTpmNvStatusV1.TransportUnavailable);
+    }
+
+    private static void HandleErrorsRequireCapabilityProof()
+    {
+        int capabilityCalls = 0;
+        int counterCalls = 0;
+        FixedTpmNvResultV1 absent = FixedTpmNvTransportV1.ReadCounter(
+            FixedTpmNvPolicyV1.ProbeIndex,
+            () => TpmError(TpmV1.TPM_RC_HANDLE),
+            () =>
+            {
+                capabilityCalls++;
+                return SuccessHandleCapability([]);
+            },
+            () =>
+            {
+                counterCalls++;
+                return SuccessCounter(1);
+            });
+        Require(absent.Status == FixedTpmNvStatusV1.Absent);
+        Require(absent.TpmResponseCode == TpmV1.TPM_RC_HANDLE);
+        Require(capabilityCalls == 1);
+        Require(counterCalls == 0);
+
+        FixedTpmNvResultV1 hiddenExisting = FixedTpmNvTransportV1.ReadCounter(
+            FixedTpmNvPolicyV1.ProbeIndex,
+            () => TpmError(TpmV1.TPM_RC_HANDLE_1),
+            () => SuccessHandleCapability([FixedTpmNvPolicyV1.ProbeIndex]),
+            () => SuccessCounter(1));
+        Require(hiddenExisting.Status == FixedTpmNvStatusV1.IndexConflict);
+        Require(hiddenExisting.TpmResponseCode == TpmV1.TPM_RC_HANDLE_1);
+
+        FixedTpmNvResultV1 nextHigher = FixedTpmNvTransportV1.ReadCounter(
+            FixedTpmNvPolicyV1.ProbeIndex,
+            () => TpmError(TpmV1.TPM_RC_HANDLE),
+            () => SuccessHandleCapability(
+                [FixedTpmNvPolicyV1.ProbeIndex + 1]),
+            () => SuccessCounter(1));
+        Require(nextHigher.Status == FixedTpmNvStatusV1.Absent);
+
+        FixedTpmNvResultV1 malformed = FixedTpmNvTransportV1.ReadCounter(
+            FixedTpmNvPolicyV1.ProbeIndex,
+            () => TpmError(TpmV1.TPM_RC_HANDLE),
+            () => SuccessHandleCapability([], moreData: 1),
+            () => SuccessCounter(1));
+        Require(malformed.Status == FixedTpmNvStatusV1.TransportUnavailable);
+
+        int unrelatedCapabilityCalls = 0;
+        FixedTpmNvResultV1 unrelatedError = FixedTpmNvTransportV1.ReadCounter(
+            FixedTpmNvPolicyV1.ProbeIndex,
+            () => TpmError(TpmV1.TPM_RC_NV_AUTHORIZATION),
+            () =>
+            {
+                unrelatedCapabilityCalls++;
+                return SuccessHandleCapability([]);
+            },
+            () => SuccessCounter(1));
+        Require(unrelatedError.Status == FixedTpmNvStatusV1.AuthorizationFailed);
+        Require(unrelatedCapabilityCalls == 0);
+
+        int successfulCapabilityCalls = 0;
+        FixedTpmNvResultV1 successfulPublic = FixedTpmNvTransportV1.ReadCounter(
+            FixedTpmNvPolicyV1.ProbeIndex,
+            () => SuccessPublic(
+                FixedTpmNvPolicyV1.ProbeIndex,
+                FixedTpmNvPolicyV1.RequiredAttributes |
+                    FixedTpmNvPolicyV1.TPMA_NV_WRITTEN),
+            () =>
+            {
+                successfulCapabilityCalls++;
+                return SuccessHandleCapability([]);
+            },
+            () => SuccessCounter(7));
+        Require(successfulPublic.Status == FixedTpmNvStatusV1.Success);
+        Require(successfulPublic.CounterValue == 7);
+        Require(successfulCapabilityCalls == 0);
+
+        int defineCalls = 0;
+        FixedTpmNvResultV1 hiddenDefine = FixedTpmNvTransportV1.DefineCounter(
+            FixedTpmNvPolicyV1.ProbeIndex,
+            () => TpmError(TpmV1.TPM_RC_HANDLE),
+            () => SuccessHandleCapability([FixedTpmNvPolicyV1.ProbeIndex]),
+            () =>
+            {
+                defineCalls++;
+                return SuccessMutation();
+            },
+            static () => true);
+        Require(hiddenDefine.Status == FixedTpmNvStatusV1.IndexConflict);
+        Require(defineCalls == 0);
+
+        FixedTpmNvResultV1 capabilityError = FixedTpmNvTransportV1.ReadCounter(
+            FixedTpmNvPolicyV1.ProbeIndex,
+            () => TpmError(TpmV1.TPM_RC_HANDLE),
+            () => TpmError(TpmV1.TPM_RC_NV_UNAVAILABLE),
+            () => SuccessCounter(1));
+        Require(capabilityError.Status == FixedTpmNvStatusV1.RetryForbidden);
+        Require(capabilityError.TpmResponseCode == TpmV1.TPM_RC_NV_UNAVAILABLE);
     }
 
     private static void ProcessCrashDoesNotDoubleIncrement()
@@ -330,6 +435,23 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
         return new(TpmV1.TBS_SUCCESS, response, SubmitAttempted: true);
     }
 
+    private static TbsFixedCommandResultV1 SuccessHandleCapability(
+        uint[] handles,
+        byte moreData = 0)
+    {
+        byte[] response = new byte[19 + checked(handles.Length * 4)];
+        WriteHeader(response, TpmV1.TPM_ST_NO_SESSIONS, TpmV1.TPM_RC_SUCCESS);
+        int offset = 10;
+        response[offset++] = moreData;
+        WriteU32(response, ref offset, TpmV1.TPM_CAP_HANDLES);
+        WriteU32(response, ref offset, checked((uint)handles.Length));
+        foreach (uint handle in handles)
+        {
+            WriteU32(response, ref offset, handle);
+        }
+        return new(TpmV1.TBS_SUCCESS, response, SubmitAttempted: true);
+    }
+
     private static TbsFixedCommandResultV1 SuccessMutation()
     {
         byte[] response = new byte[19];
@@ -482,6 +604,11 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
         public TbsFixedCommandResultV1 ReadProductionCounter() =>
             _written ? SuccessCounter(_value) : TpmError(0x0000014A);
 
+        public TbsFixedCommandResultV1 ReadProductionHandleCapability() =>
+            SuccessHandleCapability(_defined
+                ? [FixedTpmNvPolicyV1.ProductionIndex]
+                : []);
+
         public TbsFixedCommandResultV1 DefineProductionCounter()
         {
             if (_defined)
@@ -507,6 +634,8 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
 
         public TbsFixedCommandResultV1 ReadProbePublic() =>
             TpmError(TpmV1.TPM_RC_HANDLE_1);
+        public TbsFixedCommandResultV1 ReadProbeHandleCapability() =>
+            SuccessHandleCapability([]);
         public TbsFixedCommandResultV1 ReadProbeCounter() =>
             TpmError(TpmV1.TPM_RC_HANDLE_1);
         public TbsFixedCommandResultV1 DefineProbeCounter() => SuccessMutation();
@@ -518,18 +647,24 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
     {
         internal TbsFixedCommandResultV1 ProductionPublic { get; set; } =
             TpmError(TpmV1.TPM_RC_HANDLE_1);
+        internal TbsFixedCommandResultV1 ProductionHandleCapability { get; set; } =
+            SuccessHandleCapability([]);
         internal TbsFixedCommandResultV1 ProductionIncrement { get; set; } =
             SuccessMutation();
         internal TbsFixedCommandResultV1 ProbeUndefine { get; set; } =
             SuccessMutation();
         internal TbsFixedCommandResultV1 ProbePublic { get; set; } =
             TpmError(TpmV1.TPM_RC_HANDLE_1);
+        internal TbsFixedCommandResultV1 ProbeHandleCapability { get; set; } =
+            SuccessHandleCapability([]);
         internal int ProductionCounterCalls { get; private set; }
         internal int ProbeUndefineCalls { get; set; }
         internal int ProbeDefineCalls { get; private set; }
         internal Action? OnProbePublicRead { get; init; }
 
         public TbsFixedCommandResultV1 ReadProductionPublic() => ProductionPublic;
+        public TbsFixedCommandResultV1 ReadProductionHandleCapability() =>
+            ProductionHandleCapability;
         public TbsFixedCommandResultV1 ReadProductionCounter()
         {
             ProductionCounterCalls++;
@@ -544,6 +679,8 @@ internal static class FixedTpmNvRetirementAnchorV1SelfTests
             OnProbePublicRead?.Invoke();
             return result;
         }
+        public TbsFixedCommandResultV1 ReadProbeHandleCapability() =>
+            ProbeHandleCapability;
         public TbsFixedCommandResultV1 ReadProbeCounter() => SuccessCounter(1);
         public TbsFixedCommandResultV1 DefineProbeCounter()
         {

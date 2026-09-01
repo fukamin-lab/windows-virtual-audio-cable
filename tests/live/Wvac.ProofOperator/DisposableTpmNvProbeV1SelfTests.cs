@@ -22,6 +22,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
     internal static void Run()
     {
         ApprovalPacketIsReadOnlyAndBindsStableRuntimeIdentity();
+        BareHandlePacketRequiresCapabilityAbsenceProof();
         ApprovalFailureTelemetryProvesPreTpmFailureDidNotSubmit();
         ApprovalFailureTelemetryIdentifiesIdentityDrift();
         ApprovalFailureTelemetryCountsConditionalRead();
@@ -119,7 +120,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
         Require(failure.GetProperty("identityMismatchComponent").GetString() ==
             "machine-binding");
         Require(failure.GetProperty("readOnlyTpmCommandSubmitCount").GetInt32() ==
-            1);
+            2);
         Require(failure.GetProperty("readOnlyTpmCommandsMayHaveBeenSubmitted")
             .GetBoolean());
         string serialized = failure.GetRawText();
@@ -161,6 +162,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
         Require(failure.GetProperty("readOnlyTpmCommandSubmitCount").GetInt32() ==
             2);
         Require(channel.ReadPublicCalls == 1);
+        Require(channel.ReadHandleCapabilityCalls == 0);
         Require(channel.ReadCounterCalls == 1);
         Require(channel.TotalMutationSubmits == 0);
         Require(ledger.Records.Count == 0);
@@ -182,6 +184,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
         Require(ledger.AcquireCount == 0);
         Require(ledger.Records.Count == 0);
         Require(channel.ReadPublicCalls == 1);
+        Require(channel.ReadHandleCapabilityCalls == 1);
         Require(channel.ReadCounterCalls == 0);
         Require(channel.TotalMutationSubmits == 0);
         Require(packet.RunId == RunId);
@@ -194,6 +197,49 @@ internal static class DisposableTpmNvProbeV1SelfTests
         Require(packet.RequestSha256 == packet.ExecutionRequest.RequestSha256());
         Require(!packet.PacketGenerationMutatedSystem);
         Require(packet.OwnerDecisionRequired);
+    }
+
+    private static void BareHandlePacketRequiresCapabilityAbsenceProof()
+    {
+        var absentChannel = new FakeChannel
+        {
+            AbsentPublicResponseCode = TpmV1.TPM_RC_HANDLE,
+        };
+        DisposableTpmNvProbeApprovalPacketV1 packet =
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                absentChannel,
+                new FakeLedger(),
+                static () => RunId);
+        Require(packet.RunId == RunId);
+        Require(absentChannel.ReadPublicCalls == 1);
+        Require(absentChannel.ReadHandleCapabilityCalls == 1);
+        Require(absentChannel.ReadCounterCalls == 0);
+        Require(absentChannel.TotalMutationSubmits == 0);
+
+        var hiddenIndexChannel = new FakeChannel
+        {
+            AbsentPublicResponseCode = TpmV1.TPM_RC_HANDLE,
+            EnumerateHiddenExistingIndex = true,
+        };
+        var diagnostics = new DisposableTpmNvProbeApprovalDiagnosticsV1();
+        ExpectApprovalRequired(() =>
+            DisposableTpmNvProbeApprovalPacketFactoryV1.Prepare(
+                StableIdentitySource(),
+                hiddenIndexChannel,
+                new FakeLedger(),
+                static () => RunId,
+                diagnostics: diagnostics));
+        JsonElement failure =
+            DisposableTpmNvProbeApprovalPacketHostV1.Failure(
+                OperatorReason.ApprovalRequired,
+                diagnostics);
+        Require(failure.GetProperty("observedState").GetString() ==
+            "foreign-index");
+        Require(failure.GetProperty("tpmResponseCode").GetString() ==
+            $"0x{TpmV1.TPM_RC_HANDLE:X8}");
+        Require(hiddenIndexChannel.ReadHandleCapabilityCalls == 1);
+        Require(hiddenIndexChannel.TotalMutationSubmits == 0);
     }
 
     private static void UnstableRuntimeIdentityRejectsPacketWithoutWriting()
@@ -213,6 +259,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
         Require(ledger.AcquireCount == 0);
         Require(ledger.Records.Count == 0);
         Require(channel.ReadPublicCalls == 1);
+        Require(channel.ReadHandleCapabilityCalls == 1);
         Require(channel.ReadCounterCalls == 0);
         Require(channel.TotalMutationSubmits == 0);
     }
@@ -251,6 +298,7 @@ internal static class DisposableTpmNvProbeV1SelfTests
         Require(ledger.AcquireCount == 0);
         Require(ledger.Records.Count == 0);
         Require(channel.ReadPublicCalls == 2);
+        Require(channel.ReadHandleCapabilityCalls == 2);
         Require(channel.ReadCounterCalls == 0);
         Require(channel.TotalMutationSubmits == 0);
     }
@@ -1076,6 +1124,9 @@ internal static class DisposableTpmNvProbeV1SelfTests
         private ulong _counter;
 
         internal bool ForeignIndex { get; set; }
+        internal uint AbsentPublicResponseCode { get; set; } =
+            TpmV1.TPM_RC_HANDLE_1;
+        internal bool EnumerateHiddenExistingIndex { get; set; }
         internal bool DenyCapability { get; set; }
         internal bool CrashAfterDefine { get; set; }
         internal bool CrashAfterInitialize { get; set; }
@@ -1086,9 +1137,10 @@ internal static class DisposableTpmNvProbeV1SelfTests
         internal int IncrementSubmits { get; private set; }
         internal int UndefineSubmits { get; private set; }
         internal int ReadPublicCalls { get; private set; }
+        internal int ReadHandleCapabilityCalls { get; private set; }
         internal int ReadCounterCalls { get; private set; }
         internal int TotalReadOnlySubmits =>
-            ReadPublicCalls + ReadCounterCalls;
+            ReadPublicCalls + ReadHandleCapabilityCalls + ReadCounterCalls;
         internal int TotalMutationSubmits =>
             DefineSubmits + IncrementSubmits + UndefineSubmits;
 
@@ -1114,13 +1166,21 @@ internal static class DisposableTpmNvProbeV1SelfTests
                     FixedTpmNvPolicyV1.RequiredAttributes ^ 1U);
             }
             return _state == ProbeState.Absent
-                ? TpmError(TpmV1.TPM_RC_HANDLE_1)
+                ? TpmError(AbsentPublicResponseCode)
                 : SuccessPublic(
                     FixedTpmNvPolicyV1.ProbeIndex,
                     FixedTpmNvPolicyV1.RequiredAttributes |
                     (_state == ProbeState.Written
                         ? FixedTpmNvPolicyV1.TPMA_NV_WRITTEN
                         : 0U));
+        }
+
+        public TbsFixedCommandResultV1 ReadProbeHandleCapability()
+        {
+            ReadHandleCapabilityCalls++;
+            return SuccessHandleCapability(EnumerateHiddenExistingIndex
+                ? [FixedTpmNvPolicyV1.ProbeIndex]
+                : []);
         }
 
         public TbsFixedCommandResultV1 ReadProbeCounter()
@@ -1238,6 +1298,23 @@ internal static class DisposableTpmNvProbeV1SelfTests
         BinaryPrimitives.WriteUInt64BigEndian(response.AsSpan(offset), value);
         offset += 8;
         WriteEmptyAuthResponse(response, ref offset);
+        return new(TpmV1.TBS_SUCCESS, response, SubmitAttempted: true);
+    }
+
+    private static TbsFixedCommandResultV1 SuccessHandleCapability(
+        uint[] handles,
+        byte moreData = 0)
+    {
+        byte[] response = new byte[19 + checked(handles.Length * 4)];
+        WriteHeader(response, TpmV1.TPM_ST_NO_SESSIONS, TpmV1.TPM_RC_SUCCESS);
+        int offset = 10;
+        response[offset++] = moreData;
+        WriteU32(response, ref offset, TpmV1.TPM_CAP_HANDLES);
+        WriteU32(response, ref offset, checked((uint)handles.Length));
+        foreach (uint handle in handles)
+        {
+            WriteU32(response, ref offset, handle);
+        }
         return new(TpmV1.TBS_SUCCESS, response, SubmitAttempted: true);
     }
 
