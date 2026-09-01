@@ -197,6 +197,18 @@ internal static class DisposableTpmNvProbeV1SelfTests
         Require(packet.RequestSha256 == packet.ExecutionRequest.RequestSha256());
         Require(!packet.PacketGenerationMutatedSystem);
         Require(packet.OwnerDecisionRequired);
+        JsonElement packetJson = packet.ToJson();
+        Require(packetJson.GetProperty("readOnlyTpmCommandSubmitCount")
+            .GetInt32() == 2);
+        string[] submitted = packetJson
+            .GetProperty("readOnlyTpmCommandsSubmitted")
+            .EnumerateArray()
+            .Select(static item => item.GetString() ?? string.Empty)
+            .ToArray();
+        Require(submitted.SequenceEqual([
+            "NV_ReadPublic exact probe index",
+            "GetCapability TPM_CAP_HANDLES exact probe index count 1",
+        ], StringComparer.Ordinal));
     }
 
     private static void BareHandlePacketRequiresCapabilityAbsenceProof()

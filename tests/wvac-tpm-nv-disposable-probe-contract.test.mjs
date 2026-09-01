@@ -107,6 +107,18 @@ test("R4 exposes read-only packet preparation without a mutation command", async
   assert.match(approvalPacket, /packetGenerationTpmMutationSubmitCount/);
   assert.match(approvalPacket, /NV_ReadPublic/);
   assert.match(approvalPacket, /ReadProbeHandleCapability/);
+  assert.match(
+    approvalPacket,
+    /readOnlyTpmCommandSubmitCount"\]\s*=\s*2/,
+  );
+  assert.match(
+    approvalPacket,
+    /GetCapability TPM_CAP_HANDLES exact probe index count 1/,
+  );
+  assert.doesNotMatch(
+    approvalPacket,
+    /NV_Read only when the exact counter is present/,
+  );
   assert.match(approvalPacket, /failureStage/);
   assert.match(
     approvalPacket,

@@ -245,10 +245,11 @@ internal sealed record DisposableTpmNvProbeApprovalPacketV1(
             ["packetGenerationMutatedSystem"] =
                 PacketGenerationMutatedSystem,
             ["packetGenerationTpmMutationSubmitCount"] = 0,
+            ["readOnlyTpmCommandSubmitCount"] = 2,
             ["readOnlyTpmCommandsSubmitted"] = new[]
             {
-                "NV_ReadPublic",
-                "NV_Read only when the exact counter is present",
+                "NV_ReadPublic exact probe index",
+                "GetCapability TPM_CAP_HANDLES exact probe index count 1",
             },
             ["ownerDecisionRequired"] = OwnerDecisionRequired,
             ["executionStatus"] = "NOT_EXECUTED",

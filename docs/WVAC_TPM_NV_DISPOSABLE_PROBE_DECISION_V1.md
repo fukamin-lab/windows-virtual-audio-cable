@@ -115,6 +115,12 @@ dotnet build tests/live/Wvac.ProofOperator/Wvac.ProofOperator.csproj `
 このcommandが返すのは成功packetまたは`NOT_EXECUTED`のfailure JSONだけである。failure時や
 権限昇格／security confirmationが必要な場合は`Unavailable`として止め、execute／cleanupへ進まない。
 
+成功packetの`readOnlyTpmCommandSubmitCount`は2で、
+`readOnlyTpmCommandsSubmitted`は実際の成功経路に一致するexact
+`NV_ReadPublic`と`GetCapability(TPM_CAP_HANDLES, exact index, 1)`だけを列挙する。
+条件付き`NV_Read`はindex-presentのfailure経路でのみ起こり得るため、成功packetの実送信一覧へ
+混在させない。
+
 failure JSONは`WVAC_OWNER_TRUST_NV_PROBE_APPROVAL_PACKET_FAILURE_V2`とし、同じinvocationで
 確定した範囲だけをprivacy-safeに返す。`failureStage`、`observedState`、`fixedTpmStatus`、
 `tbsResult`、`tpmResponseCode`、`identityMismatchComponent`、

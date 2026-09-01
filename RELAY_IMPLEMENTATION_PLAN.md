@@ -331,6 +331,9 @@ production index、key、trustを一切使わず、後でOwnerがexact比較で�
 - 2026-09-01のOwner standing authorizationにより、independently reviewed・private-pushed・remote-readback
   済みの新source revisionごとにfresh pinned buildからpacket commandを最大1回実行できる。同revision retry、
   R4 execute／cleanup／mutationは含まず、成功packetまではR4 execute承認を求めない。
+- `438d3530`の最初のabsent packetは成功JSONのactual read-only command一覧が不完全だったため無効扱いとし、
+  同revisionをretryしていない。valid success packetはsubmit count 2と、実送信したexact `NV_ReadPublic`＋
+  fixed `GetCapability`だけを列挙し、failure path限定の`NV_Read`をactual一覧へ混在させない。
 - machine bindingはWindows install identityでありphysical TPM identityではない。cloned identityを
   区別する証拠には使わず、必要なら別のTPM hardware binding判断へ戻す。
 - production authorityは`Unavailable`、R4 mutationは`NOT_EXECUTED`、live permission／cleanup／
