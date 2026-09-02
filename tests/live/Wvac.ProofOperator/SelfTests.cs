@@ -35,6 +35,7 @@ internal static class SelfTests
             WindowsSignedAssetsCreationPortPureTests();
             ProductionReceiptIndexDriverIntegrationTests();
             ProductionJournalAbortDriverIntegrationTests();
+            ProductionAssetInvariantAbortDriverIntegrationTests();
             ProductionRootDeviceRollbackDriverIntegrationTests();
             ProductionDriverPackageRollbackDriverIntegrationTests();
             ProductionCertificateRollbackDriverIntegrationTests();
@@ -5461,6 +5462,500 @@ internal static class SelfTests
             Require(scope.RecordCount > recordCountBefore);
             Require(ProductionProofWorkflowDispatch.Select(after).Action ==
                 ProductionProofWorkflowAction.RollbackRootDevice);
+        }
+    }
+
+    private static void ProductionAssetInvariantAbortDriverIntegrationTests()
+    {
+        static void VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture fixture,
+            ProductionReceiptStoreStepExecutor executor,
+            string? expectedForward,
+            ProductionProofWorkflowAction expectedNext,
+            Action<ReceiptOperatorFacade>? verifyTypedReadback = null)
+        {
+            using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+                Wvac.ProtectedReceipts.SelfTests
+                    .CreateAssetInvariantAbortStoreForOperatorSelfTest(fixture);
+            ProductionProofWorkflowDriver driver = new(executor);
+            RecoverySnapshot before = scope.Facade.Verify();
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                ProductionProofWorkflowAction.RecordAssetInvariantAbort);
+            verifyTypedReadback?.Invoke(scope.Facade);
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            Require(result.Stop == ProductionProofAdvanceStop.FirstFailure);
+
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(scope.RecordCount == recordCountBefore + 2);
+            Require(!after.ForwardAllowed && after.RestorationRequired);
+            Require(after.Phase == nameof(ProductionProofWorkflowPhase.Rollback));
+            Require(after.DigestKeyAssetState == "absent" &&
+                !after.DigestKeyAssetPresent);
+            if (expectedForward is null)
+            {
+                Require(after.Aborted && !after.FailureRecorded);
+                Require(after.ActiveMutationIds.Count == 0);
+            }
+            else
+            {
+                Require(!after.Aborted && after.FailureRecorded);
+                RecoveryMutationSnapshot mutation = after.Mutations.Single(candidate =>
+                    string.Equals(
+                        candidate.ForwardId,
+                        expectedForward,
+                        StringComparison.Ordinal));
+                Require(mutation.Active && mutation.SelectorPresent);
+                Require(mutation.SelectorSha256 is not null &&
+                    ContractPatterns.IsSha256(mutation.SelectorSha256));
+                Require(!mutation.RollbackAttempted &&
+                    !mutation.RollbackAttemptPending);
+                Require(after.PendingRollbackOrder.Contains(
+                    mutation.InverseId,
+                    StringComparer.Ordinal));
+            }
+            ProductionProofWorkflowAction immediateNext = expectedForward is null
+                ? expectedNext
+                : ProductionProofWorkflowAction.RecordFailureAbort;
+            Require(ProductionProofWorkflowDispatch.Select(after).Action == immediateNext);
+
+            int recordCountAfter = scope.RecordCount;
+            ProductionProofExecutionOutcome repeated = executor.ExecuteAsync(
+                scope.Facade,
+                ProductionProofWorkflowAction.RecordAssetInvariantAbort,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!repeated.Succeeded);
+            Require(repeated.Reason == OperatorReason.StateUnavailable);
+            Require(repeated.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(scope.RecordCount == recordCountAfter);
+
+            if (expectedForward is not null)
+            {
+                WorkflowStepResult aborted = driver.AdvanceAsync(
+                    scope.Facade,
+                    after,
+                    CancellationToken.None).GetAwaiter().GetResult();
+                Require(!aborted.Succeeded);
+                Require(aborted.Reason == OperatorReason.EvidenceGateFailed);
+                Require(aborted.Stop == ProductionProofAdvanceStop.FirstFailure);
+
+                RecoverySnapshot afterAbort = scope.Facade.Verify();
+                Require(scope.RecordCount == recordCountAfter + 1);
+                Require(afterAbort.Aborted && afterAbort.FailureRecorded);
+                RecoveryMutationSnapshot preserved = afterAbort.Mutations.Single(candidate =>
+                    string.Equals(
+                        candidate.ForwardId,
+                        expectedForward,
+                        StringComparison.Ordinal));
+                Require(preserved.Active && preserved.SelectorPresent);
+                Require(preserved.SelectorSha256 is not null &&
+                    ContractPatterns.IsSha256(preserved.SelectorSha256));
+                Require(!preserved.RollbackAttempted &&
+                    !preserved.RollbackAttemptPending);
+                Require(ProductionProofWorkflowDispatch.Select(afterAbort).Action ==
+                    expectedNext);
+            }
+        }
+
+        static string CanonicalPayloadSha256(JsonElement payload)
+        {
+            byte[] canonical = StrictJson.Canonicalize(payload);
+            try
+            {
+                return StrictJson.Sha256Hex(canonical);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(canonical);
+            }
+        }
+
+        static void VerifyUnavailableReadback(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture fixture,
+            Func<
+                Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope,
+                (ProductionReceiptStoreStepExecutor Executor, Action VerifyCalls)>
+                createExecutor)
+        {
+            using Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+                Wvac.ProtectedReceipts.SelfTests
+                    .CreateAssetInvariantAbortStoreForOperatorSelfTest(fixture);
+            (ProductionReceiptStoreStepExecutor executor, Action verifyCalls) =
+                createExecutor(scope);
+            ProductionProofWorkflowDriver driver = new(executor);
+            RecoverySnapshot before = scope.Facade.Verify();
+            Require(ProductionProofWorkflowDispatch.Select(before).Action ==
+                ProductionProofWorkflowAction.RecordAssetInvariantAbort);
+            int recordCountBefore = scope.RecordCount;
+
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.StateUnavailable);
+            Require(result.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(scope.RecordCount == recordCountBefore);
+            Require(after.Phase == before.Phase &&
+                after.ForwardAllowed == before.ForwardAllowed &&
+                after.RestorationRequired == before.RestorationRequired &&
+                !after.Aborted && !after.FailureRecorded);
+            Require(after.ActiveMutationIds.SequenceEqual(
+                before.ActiveMutationIds,
+                StringComparer.Ordinal));
+            Require(after.Mutations.SequenceEqual(before.Mutations));
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RecordAssetInvariantAbort);
+            verifyCalls();
+        }
+
+        FakeCertificateCreationPort beforeMutationPort = new(
+            CompleteCertificateCreationObservation());
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture
+                .BeforeMutation,
+            new ProductionReceiptStoreStepExecutor(beforeMutationPort),
+            expectedForward: null,
+            ProductionProofWorkflowAction.RecordFinalRestoration);
+        Require(beforeMutationPort.CreateCallCount == 0 &&
+            beforeMutationPort.ReadCallCount == 0);
+
+        FakeCertificateCreationPort certificatePort = new(
+            CompleteCertificateCreationObservation());
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.Certificate,
+            new ProductionReceiptStoreStepExecutor(certificatePort),
+            "create-test-certificate",
+            ProductionProofWorkflowAction.RollbackCertificate);
+        Require(certificatePort.CreateCallCount == 0 &&
+            certificatePort.ReadCallCount == 1);
+
+        FakeCertificateCreationPort signedAssetsPort = new(
+            CompleteCertificateCreationObservation());
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.SignedAssets,
+            new ProductionReceiptStoreStepExecutor(signedAssetsPort),
+            "create-signed-assets",
+            ProductionProofWorkflowAction.RollbackCertificate);
+        Require(signedAssetsPort.CreateCallCount == 0 &&
+            signedAssetsPort.ReadCallCount == 0);
+
+        FakeBitLockerSuspensionPort bitLockerPort = new(
+            readback: new BitLockerSuspensionReadback(
+                BitLockerSuspensionReadbackState.ProtectionOff,
+                new string('b', 64)));
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.BitLocker,
+            new ProductionReceiptStoreStepExecutor(bitLockerPort),
+            "suspend-bitlocker",
+            ProductionProofWorkflowAction.RollbackCertificate);
+        Require(bitLockerPort.SuspendCount == 0 &&
+            bitLockerPort.ReadbackCount == 1);
+
+        FakeSecurityRestorationPort secureBootPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('c', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests
+                    .SecurityReadbackForOperatorSelfTest(phase)));
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.SecureBoot,
+            new ProductionReceiptStoreStepExecutor(secureBootPort),
+            "disable-secure-boot",
+            ProductionProofWorkflowAction.RollbackCertificate);
+        Require(secureBootPort.ReadbackCount == 1 &&
+            secureBootPort.RestoreCount == 0 &&
+            secureBootPort.BitLockerRestoreCount == 0 &&
+            secureBootPort.TestSigningPrepareCount == 0 &&
+            secureBootPort.TestSigningExecuteCount == 0);
+
+        FakeSecurityRestorationPort testSigningPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('d', 64)),
+            readbackFactory: phase => new SecurityRestorationReadback(
+                true,
+                Wvac.ProtectedReceipts.SelfTests
+                    .SecurityReadbackForOperatorSelfTest(phase)));
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.TestSigning,
+            new ProductionReceiptStoreStepExecutor(testSigningPort),
+            "enable-testsigning",
+            ProductionProofWorkflowAction.RollbackCertificate);
+        Require(testSigningPort.ReadbackCount == 1 &&
+            testSigningPort.RestoreCount == 0 &&
+            testSigningPort.BitLockerRestoreCount == 0 &&
+            testSigningPort.TestSigningPrepareCount == 0 &&
+            testSigningPort.TestSigningExecuteCount == 0);
+
+        JsonElement secureBootPendingReadback =
+            Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                "secure-boot-off",
+                secureBootOverride: true);
+        FakeSecurityRestorationPort secureBootPendingPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('e', 64)),
+            readback: new SecurityRestorationReadback(
+                true,
+                secureBootPendingReadback));
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.SecureBoot,
+            new ProductionReceiptStoreStepExecutor(secureBootPendingPort),
+            "disable-secure-boot",
+            ProductionProofWorkflowAction.RollbackCertificate,
+            facade => Require(
+                facade.ClassifySecureBootDisableReconciliation(
+                    secureBootPendingReadback,
+                    CanonicalPayloadSha256(secureBootPendingReadback)) ==
+                SecureBootDisableReconciliationStatus.PhysicalActionPending));
+        Require(secureBootPendingPort.ReadbackCount == 1 &&
+            secureBootPendingPort.RestoreCount == 0 &&
+            secureBootPendingPort.BitLockerRestoreCount == 0 &&
+            secureBootPendingPort.TestSigningPrepareCount == 0 &&
+            secureBootPendingPort.TestSigningExecuteCount == 0);
+
+        JsonElement testSigningRebootPendingReadback =
+            Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                "testsigning-on",
+                bootTimeOverride: "2026-08-22T00:01:00Z",
+                testSigningConfiguredWithoutRuntime: true);
+        FakeSecurityRestorationPort testSigningRebootPendingPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('f', 64)),
+            readback: new SecurityRestorationReadback(
+                true,
+                testSigningRebootPendingReadback));
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.TestSigning,
+            new ProductionReceiptStoreStepExecutor(testSigningRebootPendingPort),
+            "enable-testsigning",
+            ProductionProofWorkflowAction.RollbackCertificate,
+            facade => Require(
+                facade.ClassifyTestSigningEnablementReconciliation(
+                    testSigningRebootPendingReadback,
+                    CanonicalPayloadSha256(testSigningRebootPendingReadback)) ==
+                TestSigningEnablementReconciliationStatus.RebootPending));
+        Require(testSigningRebootPendingPort.ReadbackCount == 1 &&
+            testSigningRebootPendingPort.RestoreCount == 0 &&
+            testSigningRebootPendingPort.BitLockerRestoreCount == 0 &&
+            testSigningRebootPendingPort.TestSigningPrepareCount == 0 &&
+            testSigningRebootPendingPort.TestSigningExecuteCount == 0);
+
+        JsonElement testSigningNotAppliedReadback =
+            Wvac.ProtectedReceipts.SelfTests.SecurityReadbackForOperatorSelfTest(
+                "testsigning-on",
+                bootTimeOverride: "2026-08-22T00:01:00Z",
+                testSigningNotApplied: true);
+        FakeSecurityRestorationPort testSigningNotAppliedPort = new(
+            new TestSigningRestorationObservation(
+                TestSigningRestorationInvocation.Succeeded,
+                0,
+                new string('1', 64)),
+            readback: new SecurityRestorationReadback(
+                true,
+                testSigningNotAppliedReadback));
+        VerifyCase(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.TestSigning,
+            new ProductionReceiptStoreStepExecutor(testSigningNotAppliedPort),
+            "enable-testsigning",
+            ProductionProofWorkflowAction.RollbackCertificate,
+            facade => Require(
+                facade.ClassifyTestSigningEnablementReconciliation(
+                    testSigningNotAppliedReadback,
+                    CanonicalPayloadSha256(testSigningNotAppliedReadback)) ==
+                TestSigningEnablementReconciliationStatus.NotApplied));
+        Require(testSigningNotAppliedPort.ReadbackCount == 1 &&
+            testSigningNotAppliedPort.RestoreCount == 0 &&
+            testSigningNotAppliedPort.BitLockerRestoreCount == 0 &&
+            testSigningNotAppliedPort.TestSigningPrepareCount == 0 &&
+            testSigningNotAppliedPort.TestSigningExecuteCount == 0);
+
+        VerifyUnavailableReadback(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.BitLocker,
+            _ =>
+            {
+                FakeBitLockerSuspensionPort port = new(
+                    readback: BitLockerSuspensionReadback.Unknown);
+                return (
+                    new ProductionReceiptStoreStepExecutor(port),
+                    () => Require(port.SuspendCount == 0 && port.ReadbackCount == 1));
+            });
+
+        VerifyUnavailableReadback(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.SecureBoot,
+            _ =>
+            {
+                FakeSecurityRestorationPort port = new(
+                    new TestSigningRestorationObservation(
+                        TestSigningRestorationInvocation.Succeeded,
+                        0,
+                        new string('2', 64)),
+                    readback: SecurityRestorationReadback.Unknown);
+                return (
+                    new ProductionReceiptStoreStepExecutor(port),
+                    () => Require(port.ReadbackCount == 1 &&
+                        port.RestoreCount == 0 &&
+                        port.BitLockerRestoreCount == 0 &&
+                        port.TestSigningPrepareCount == 0 &&
+                        port.TestSigningExecuteCount == 0));
+            });
+
+        VerifyUnavailableReadback(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.SecureBoot,
+            scope =>
+            {
+                FakeSecurityRestorationPort port = new(
+                    new TestSigningRestorationObservation(
+                        TestSigningRestorationInvocation.Succeeded,
+                        0,
+                        new string('3', 64)),
+                    readback: new SecurityRestorationReadback(
+                        true,
+                        Wvac.ProtectedReceipts.SelfTests
+                            .SecurityReadbackForOperatorSelfTest(
+                                "secure-boot-off",
+                                manifest: scope.Facade.ReadManifest(),
+                                bitLockerVolumeIdentitySha256: new string('0', 64))));
+                return (
+                    new ProductionReceiptStoreStepExecutor(port),
+                    () => Require(port.ReadbackCount == 1 &&
+                        port.RestoreCount == 0 &&
+                        port.BitLockerRestoreCount == 0 &&
+                        port.TestSigningPrepareCount == 0 &&
+                        port.TestSigningExecuteCount == 0));
+            });
+
+        VerifyUnavailableReadback(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.TestSigning,
+            _ =>
+            {
+                FakeSecurityRestorationPort port = new(
+                    new TestSigningRestorationObservation(
+                        TestSigningRestorationInvocation.Succeeded,
+                        0,
+                        new string('4', 64)),
+                    readback: SecurityRestorationReadback.Unknown);
+                return (
+                    new ProductionReceiptStoreStepExecutor(port),
+                    () => Require(port.ReadbackCount == 1 &&
+                        port.RestoreCount == 0 &&
+                        port.BitLockerRestoreCount == 0 &&
+                        port.TestSigningPrepareCount == 0 &&
+                        port.TestSigningExecuteCount == 0));
+            });
+
+        VerifyUnavailableReadback(
+            Wvac.ProtectedReceipts.SelfTests.OperatorAssetInvariantAbortFixture.TestSigning,
+            scope =>
+            {
+                FakeSecurityRestorationPort port = new(
+                    new TestSigningRestorationObservation(
+                        TestSigningRestorationInvocation.Succeeded,
+                        0,
+                        new string('5', 64)),
+                    readback: new SecurityRestorationReadback(
+                        true,
+                        Wvac.ProtectedReceipts.SelfTests
+                            .SecurityReadbackForOperatorSelfTest(
+                                "testsigning-on",
+                                manifest: scope.Facade.ReadManifest(),
+                                bitLockerVolumeIdentitySha256: new string('0', 64))));
+                return (
+                    new ProductionReceiptStoreStepExecutor(port),
+                    () => Require(port.ReadbackCount == 1 &&
+                        port.RestoreCount == 0 &&
+                        port.BitLockerRestoreCount == 0 &&
+                        port.TestSigningPrepareCount == 0 &&
+                        port.TestSigningExecuteCount == 0));
+            });
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateAssetInvariantAbortStoreForOperatorSelfTest(
+                       Wvac.ProtectedReceipts.SelfTests
+                           .OperatorAssetInvariantAbortFixture.Certificate))
+        {
+            FakeCertificateCreationPort unknownPort = new(
+                UnknownCertificateCreationObservation());
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(unknownPort));
+            RecoverySnapshot before = scope.Facade.Verify();
+            int recordCountBefore = scope.RecordCount;
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.StateUnavailable);
+            Require(result.Stop == ProductionProofAdvanceStop.AppendFailureNoRetry);
+            Require(scope.RecordCount == recordCountBefore);
+            Require(after.Phase == before.Phase &&
+                !after.Aborted && !after.FailureRecorded);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RecordAssetInvariantAbort);
+            Require(unknownPort.CreateCallCount == 0 && unknownPort.ReadCallCount == 1);
+        }
+
+        using (Wvac.ProtectedReceipts.SelfTests.OperatorJournalAbortStoreScope scope =
+               Wvac.ProtectedReceipts.SelfTests
+                   .CreateAssetInvariantAbortStoreForOperatorSelfTest(
+                       Wvac.ProtectedReceipts.SelfTests
+                           .OperatorAssetInvariantAbortFixture.Certificate))
+        {
+            FakeCertificateCreationPort committedPort = new(
+                CompleteCertificateCreationObservation());
+            ProductionProofWorkflowDriver driver = new(
+                new ProductionReceiptStoreStepExecutor(committedPort));
+            RecoverySnapshot before = scope.Facade.Verify();
+            scope.Store.CrashPoint = AtomicWriteCrashPoint.AfterCommitAtomicRename;
+            WorkflowStepResult result = driver.AdvanceAsync(
+                scope.Facade,
+                before,
+                CancellationToken.None).GetAwaiter().GetResult();
+            RecoverySnapshot after = scope.Facade.Verify();
+            Require(!result.Succeeded);
+            Require(result.Reason == OperatorReason.EvidenceGateFailed);
+            Require(result.Stop == ProductionProofAdvanceStop.FirstFailure);
+            Require(!after.Aborted && after.FailureRecorded);
+            RecoveryMutationSnapshot mutation = after.Mutations.Single(candidate =>
+                string.Equals(
+                    candidate.ForwardId,
+                    "create-test-certificate",
+                    StringComparison.Ordinal));
+            Require(mutation.Active && mutation.SelectorPresent);
+            Require(ProductionProofWorkflowDispatch.Select(after).Action ==
+                ProductionProofWorkflowAction.RecordFailureAbort);
+            Require(committedPort.CreateCallCount == 0 &&
+                committedPort.ReadCallCount == 1);
+
+            WorkflowStepResult aborted = driver.AdvanceAsync(
+                scope.Facade,
+                after,
+                CancellationToken.None).GetAwaiter().GetResult();
+            Require(!aborted.Succeeded);
+            Require(aborted.Reason == OperatorReason.EvidenceGateFailed);
+            Require(aborted.Stop == ProductionProofAdvanceStop.FirstFailure);
+            RecoverySnapshot replayed = scope.Facade.Verify();
+            Require(replayed.Aborted && replayed.FailureRecorded);
+            Require(ProductionProofWorkflowDispatch.Select(replayed).Action ==
+                ProductionProofWorkflowAction.RollbackCertificate);
         }
     }
 

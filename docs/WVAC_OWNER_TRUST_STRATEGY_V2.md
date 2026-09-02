@@ -112,6 +112,8 @@ capability consume結果不明、legacy V1 residualを含む。
 - R4 packet／execute commandのproduction `Program` dispatchを削除する。
 - `Unavailable`、`ManagedLocal`、`RawTpmNvResearch` profileを型で分離し、全profileをproduction disabledに保つ。
 - future raw-NV V2 pure recovery modelとfault-injection selftestsを追加する。
+- `RecordAssetInvariantAbort`を、部分mutationのexact selectorを保持するproduction
+  failure／abort経路へ専用接続する。
 - plan、seed、README、旧R4 docsをこの境界へ同期する。
 
 実TPM、current ledger、Windows Security、driver、device、audioへ触れない。実Platform key／
@@ -120,12 +122,14 @@ Ownerのexact-scope承認を求める。
 
 ## Next WVAC core lane
 
-current sourceの最初のTPM非依存gapは`RecordAssetInvariantAbort`のproduction実行経路である。
-dispatcherとpostconditionはasset不変違反を認識するが、executorとpayload builderが未接続で
-`ExecutionUnavailable`へ落ちる。次のsource-only sliceはselectorを保ったdurable abort／failure
-recordを実装し、fake portとtemp journalだけで既定順rollbackへ進むことを固定する。
+最初のTPM非依存gapだった`RecordAssetInvariantAbort`はsource-onlyで閉じた。未完了mutationが
+なければ固定abort、certificate／signed assets／BitLocker／Secure Boot／TESTSIGNINGの部分
+mutationでは既存typed readbackとfacadeによりselector付きfailureを記録する。unknown readbackは
+record不変で停止し、commit後例外はfresh exact replayだけを受理する。既存のfailure abortを経ても
+selectorを保持して既定順rollbackへ進む。fake portとtemp protected journalだけの証明であり、
+live状態のPASSではない。
 
-その後にFirst Sound source-validationを続ける。
+次はFirst Sound source-validationを続ける。
 
 1. `shared/CableRingCore.h`／`driver/transport/*`のA/B分離とfault semantics。
 2. `driver/sysvad/*`／`driver/Package/VirtualAudioCable.inx`の4-role topology、never-default、package closure。

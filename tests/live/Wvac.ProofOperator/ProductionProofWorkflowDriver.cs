@@ -339,6 +339,8 @@ internal sealed class UnavailableCertificateRollbackPort : ICertificateRollbackP
 internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepExecutor
 {
     private const string JournalAbortEvidenceDomain = "WVAC_PRODUCTION_JOURNAL_ABORT_V1";
+    private const string AssetInvariantFailureEvidenceDomain =
+        "WVAC_PRODUCTION_ASSET_INVARIANT_FAILURE_V1";
     private const string OrdinaryRollbackAmbiguityEvidenceDomain =
         "WVAC_PRODUCTION_ORDINARY_ROLLBACK_AMBIGUITY_V1";
     private const string RootDeviceRollbackEvidenceDomain =
@@ -818,6 +820,10 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RunOneTrial =>
                 await ExecuteOneTrialAsync(
+                    receiptAuthority,
+                    cancellationToken).ConfigureAwait(false),
+            ProductionProofWorkflowAction.RecordAssetInvariantAbort =>
+                await ExecuteAssetInvariantAbortAsync(
                     receiptAuthority,
                     cancellationToken).ConfigureAwait(false),
             ProductionProofWorkflowAction.RecordFailureAbort or
@@ -2687,6 +2693,283 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
             OperatorReason.EvidenceGateFailed);
     }
 
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteAssetInvariantAbortAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            CancellationToken cancellationToken)
+    {
+        RecoverySnapshot before;
+        try
+        {
+            before = receiptAuthority.Verify();
+            if (ProductionProofWorkflowDispatch.Select(before).Action !=
+                ProductionProofWorkflowAction.RecordAssetInvariantAbort)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        string? incomplete = ProductionProofWorkflowDispatch
+            .IncompleteMutationForPhase(before.Phase);
+        if (incomplete is null)
+        {
+            return AppendAssetInvariantFailure(
+                receiptAuthority,
+                before,
+                () => receiptAuthority.Append(
+                    "abort",
+                    CreateAbortPayload(
+                        ProductionProofWorkflowAction.RecordAssetInvariantAbort)));
+        }
+
+        return incomplete switch
+        {
+            CertificateForwardId => ExecuteCertificateAssetInvariantFailure(
+                receiptAuthority,
+                before),
+            SignedAssetsForwardId => ExecuteSignedAssetsAssetInvariantFailure(
+                receiptAuthority,
+                before),
+            BitLockerForwardId =>
+                await ExecuteBitLockerAssetInvariantFailureAsync(
+                    receiptAuthority,
+                    before,
+                    cancellationToken).ConfigureAwait(false),
+            SecureBootForwardId or TestSigningForwardId =>
+                await ExecuteSecurityAssetInvariantFailureAsync(
+                    receiptAuthority,
+                    before,
+                    incomplete,
+                    cancellationToken).ConfigureAwait(false),
+            _ => ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable),
+        };
+    }
+
+    private ProductionProofExecutionOutcome
+        ExecuteCertificateAssetInvariantFailure(
+            ReceiptOperatorFacade receiptAuthority,
+            RecoverySnapshot before)
+    {
+        CertificateCreationObservation observation;
+        try
+        {
+            observation = _certificateCreationPort.ReadBack(
+                receiptAuthority.ReadManifest());
+        }
+        catch (OperatorException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        if (!Enum.IsDefined(observation.State) ||
+            observation.State == CertificateCreationReadbackState.Unknown ||
+            !ContractPatterns.IsSha256(observation.EvidenceSha256))
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        return AppendAssetInvariantFailure(
+            receiptAuthority,
+            before,
+            () => receiptAuthority.RecordPartialCertificateMutationFailure(
+                observation.Realization,
+                observation.EvidenceSha256));
+    }
+
+    private static ProductionProofExecutionOutcome
+        ExecuteSignedAssetsAssetInvariantFailure(
+            ReceiptOperatorFacade receiptAuthority,
+            RecoverySnapshot before)
+    {
+        string evidenceSha256 = BindingDigests.Utf8(
+            $"{AssetInvariantFailureEvidenceDomain}\0{before.RunId}\0" +
+            SignedAssetsForwardId);
+        return AppendAssetInvariantFailure(
+            receiptAuthority,
+            before,
+            () => receiptAuthority.RecordPartialSignedAssetsMutationFailure(
+                evidenceSha256));
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteBitLockerAssetInvariantFailureAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            RecoverySnapshot before,
+            CancellationToken cancellationToken)
+    {
+        ExactBitLockerForwardBinding binding;
+        string expectedPinSetSha256;
+        try
+        {
+            binding = receiptAuthority.ReadExactBitLockerForwardBinding();
+            expectedPinSetSha256 = receiptAuthority.ReadManifest()
+                .ApprovedPinSetSha256;
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        BitLockerSuspensionReadback readback;
+        try
+        {
+            readback = await _bitLockerSuspensionPort.ReadBackAsync(
+                binding,
+                expectedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        if (!Enum.IsDefined(readback.State) ||
+            readback.State == BitLockerSuspensionReadbackState.Unknown ||
+            !ContractPatterns.IsSha256(readback.EvidenceSha256))
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        return AppendAssetInvariantFailure(
+            receiptAuthority,
+            before,
+            () => receiptAuthority.RecordBitLockerMutationComplete(
+                readback.EvidenceSha256,
+                pass: false));
+    }
+
+    private async ValueTask<ProductionProofExecutionOutcome>
+        ExecuteSecurityAssetInvariantFailureAsync(
+            ReceiptOperatorFacade receiptAuthority,
+            RecoverySnapshot before,
+            string incomplete,
+            CancellationToken cancellationToken)
+    {
+        string phase = incomplete switch
+        {
+            SecureBootForwardId => "secure-boot-off",
+            TestSigningForwardId => "testsigning-on",
+            _ => throw new ArgumentOutOfRangeException(nameof(incomplete)),
+        };
+        SecurityRestorationReadback readback;
+        try
+        {
+            readback = await _securityRestorationPort.CollectReadbackAsync(
+                phase,
+                before.ApprovedPinSetSha256,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+        if (!readback.Valid || readback.Payload is null)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        System.Text.Json.JsonElement payload = readback.Payload.Value;
+        string evidenceSha256 = CanonicalSha256(payload);
+        try
+        {
+            bool valid = incomplete switch
+            {
+                SecureBootForwardId => receiptAuthority
+                    .ClassifySecureBootDisableReconciliation(
+                        payload,
+                        evidenceSha256) !=
+                    SecureBootDisableReconciliationStatus.Invalid,
+                TestSigningForwardId => receiptAuthority
+                    .ClassifyTestSigningEnablementReconciliation(
+                        payload,
+                        evidenceSha256) !=
+                    TestSigningEnablementReconciliationStatus.Invalid,
+                _ => false,
+            };
+            if (!valid)
+            {
+                return ProductionProofExecutionOutcome.AppendFailure(
+                    OperatorReason.StateUnavailable);
+            }
+        }
+        catch (ReceiptException)
+        {
+            return ProductionProofExecutionOutcome.AppendFailure(
+                OperatorReason.StateUnavailable);
+        }
+
+        return AppendAssetInvariantFailure(
+            receiptAuthority,
+            before,
+            () =>
+            {
+                if (string.Equals(
+                        incomplete,
+                        SecureBootForwardId,
+                        StringComparison.Ordinal))
+                {
+                    _ = receiptAuthority.RecordSecureBootDisableMutationFailure(
+                        evidenceSha256);
+                }
+                else
+                {
+                    _ = receiptAuthority.RecordTestSigningMutationComplete(
+                        evidenceSha256,
+                        pass: false);
+                }
+            });
+    }
+
+    private static ProductionProofExecutionOutcome AppendAssetInvariantFailure(
+        ReceiptOperatorFacade receiptAuthority,
+        RecoverySnapshot before,
+        Action append)
+    {
+        ProductionProofExecutionOutcome intended =
+            ProductionProofExecutionOutcome.FirstFailure(
+                OperatorReason.EvidenceGateFailed);
+        try
+        {
+            append();
+            return intended;
+        }
+        catch (ReceiptException)
+        {
+            return RecoverAppendFailure(
+                receiptAuthority,
+                ProductionProofWorkflowAction.RecordAssetInvariantAbort,
+                before,
+                intended);
+        }
+    }
+
     private ProductionProofExecutionOutcome ExecuteRootDeviceRollback(
         ReceiptOperatorFacade receiptAuthority)
     {
@@ -4179,6 +4462,8 @@ internal sealed class ProductionReceiptStoreStepExecutor : IProductionProofStepE
                 "record-interrupted-install-window-abort",
             ProductionProofWorkflowAction.RecordInterruptedTrialAbort =>
                 "record-interrupted-trial-abort",
+            ProductionProofWorkflowAction.RecordAssetInvariantAbort =>
+                "record-asset-invariant-abort",
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
         byte[] evidenceBytes = System.Text.Encoding.UTF8.GetBytes(
@@ -5101,7 +5386,7 @@ internal static class ProductionProofWorkflowDispatch
         return ids.ToHashSet(StringComparer.Ordinal);
     }
 
-    private static string? IncompleteMutationForPhase(string phase) => phase switch
+    internal static string? IncompleteMutationForPhase(string phase) => phase switch
     {
         nameof(ProductionProofWorkflowPhase.CertificateCompleted) =>
             CreateTestCertificate,

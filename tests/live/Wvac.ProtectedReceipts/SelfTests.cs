@@ -6747,6 +6747,136 @@ internal static class SelfTests
         InterruptedTrial,
     }
 
+    internal enum OperatorAssetInvariantAbortFixture
+    {
+        BeforeMutation,
+        Certificate,
+        SignedAssets,
+        BitLocker,
+        SecureBoot,
+        TestSigning,
+    }
+
+    internal static OperatorJournalAbortStoreScope
+        CreateAssetInvariantAbortStoreForOperatorSelfTest(
+            OperatorAssetInvariantAbortFixture fixture)
+    {
+        TempStoreScope scope = new();
+        try
+        {
+            byte[] privacyKey = Enumerable.Range(192, 32)
+                .Select(static value => (byte)value).ToArray();
+            StoreOutcome initialized;
+            try
+            {
+                initialized = scope.Store.InitializeWithDigestKey(
+                    TestManifestInput(),
+                    privacyKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(privacyKey);
+            }
+
+            JournalState state = initialized.State;
+            StoredManifest manifest = state.Manifest;
+            string manifestSha256 = state.ManifestSha256;
+            ReceiptOperatorFacade facade = ReceiptOperatorFacade.CreateForSelfTest(scope.Store);
+            void Append(string kind, JsonElement payload)
+            {
+                state = scope.Store.Append(new AppendRequest(TestRunId, kind, payload)).State;
+            }
+            void StartMutation(string forward, string inverse)
+            {
+                Append(
+                    "mutation-started",
+                    MutationStartedPayload(
+                        forward,
+                        inverse,
+                        $"operator-asset-invariant-{forward}-started"));
+            }
+            void CompleteMutation(string forward, string inverse)
+            {
+                StartMutation(forward, inverse);
+                Append(
+                    "mutation-complete",
+                    MutationCompletedPayload(
+                        forward,
+                        inverse,
+                        $"operator-asset-invariant-{forward}-complete",
+                        pass: true,
+                        manifest,
+                        manifestSha256));
+            }
+            void CompleteCertificate()
+            {
+                CompleteMutation("create-test-certificate", "remove-test-certificate");
+            }
+            void CompleteSignedAssets()
+            {
+                CompleteCertificate();
+                CompleteMutation("create-signed-assets", "remove-signed-assets");
+                CreatePartialPackageDirectoryForSelfTest(scope, "package", fileCount: 3);
+                Append("signed-assets", SignedAssetsPayload(manifest));
+            }
+            void CompleteBitLocker()
+            {
+                CompleteSignedAssets();
+                Append("security-readback", SecurityPayload("pre-security", manifest: manifest));
+                CompleteMutation("suspend-bitlocker", "resume-bitlocker");
+                Append(
+                    "security-readback",
+                    SecurityPayload("bitlocker-suspended", manifest: manifest));
+            }
+            void CompleteSecureBoot()
+            {
+                CompleteBitLocker();
+                CompleteMutation("disable-secure-boot", "enable-secure-boot");
+                Append(
+                    "security-readback",
+                    SecurityPayload("secure-boot-off", manifest: manifest));
+            }
+
+            switch (fixture)
+            {
+                case OperatorAssetInvariantAbortFixture.BeforeMutation:
+                    break;
+                case OperatorAssetInvariantAbortFixture.Certificate:
+                    StartMutation("create-test-certificate", "remove-test-certificate");
+                    break;
+                case OperatorAssetInvariantAbortFixture.SignedAssets:
+                    CompleteCertificate();
+                    StartMutation("create-signed-assets", "remove-signed-assets");
+                    break;
+                case OperatorAssetInvariantAbortFixture.BitLocker:
+                    CompleteSignedAssets();
+                    Append(
+                        "security-readback",
+                        SecurityPayload("pre-security", manifest: manifest));
+                    StartMutation("suspend-bitlocker", "resume-bitlocker");
+                    break;
+                case OperatorAssetInvariantAbortFixture.SecureBoot:
+                    CompleteBitLocker();
+                    StartMutation("disable-secure-boot", "enable-secure-boot");
+                    break;
+                case OperatorAssetInvariantAbortFixture.TestSigning:
+                    CompleteSecureBoot();
+                    StartMutation("enable-testsigning", "restore-testsigning");
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(fixture));
+            }
+
+            facade.DeleteDigestKey();
+            return new OperatorJournalAbortStoreScope(scope, facade);
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
     internal static OperatorJournalAbortStoreScope
         CreateJournalAbortStoreForOperatorSelfTest(OperatorJournalAbortFixture fixture)
     {

@@ -1,6 +1,6 @@
 # WVAC Goal継続リレー実装計画 V2
 
-- Status: `WVAC_CORE_CONTINUES / R4_FROZEN_RESIDUAL_INCIDENT / MANAGED_LOCAL_CANDIDATE / RAW_NV_RESEARCH_ONLY`
+- Status: `C1_SOURCE_GATE_CLOSED / C2_FIRST_SOUND_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / MANAGED_LOCAL_CANDIDATE / RAW_NV_RESEARCH_ONLY`
 - Rebased at: `2026-09-01`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Strategy authority: `docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`
@@ -85,19 +85,21 @@ run固有markerのTPM public-area encodingは未確定であり、source model�
 - current incident、将来設計、3案比較、security ceiling、Owner境界をdocsへ同期する。
 - targeted／full tests、Release build、独立review、private push／read-backを完了する。
 
-### C1: product invariant-abort source gate（次のWVAC本体lane）
+### C1: product invariant-abort source gate（完了）
 
-current sourceのfirst-failは`RecordAssetInvariantAbort`のproduction実行経路である。
-dispatcherとpostconditionはasset不変違反を認識する一方、production executorとpayload
-builderが未接続で`ExecutionUnavailable`へ落ちる。次のtaskは
-`ProductionProofWorkflowDriver.cs`と近接selftestだけをtest-firstで閉じる。
+`RecordAssetInvariantAbort`をproduction executorへ専用接続した。fresh authenticated replayで
+actionを再照合し、未完了mutationがなければ固定payloadのdurable abortを記録する。certificate、
+signed assets、BitLocker、Secure Boot、TESTSIGNINGの部分mutationでは、既存typed readback／
+facadeだけを使って`pass=false`のcompletion selectorと`FailureRecorded`をdurable化する。
+その後の既存`RecordFailureAbort`を経てもselectorを保持し、既定順rollbackへ進む。
 
-- mutation前はdurable abortからRollbackへ進む。
-- 部分mutation後は既存selectorを失わずFailureRecordedから既定順rollbackへ進む。
-- generic abortへの機械的統合でrollback selectorを捨てない。
-- fake typed portとtemp journalだけで検証し、OS／driver／audioを呼ばない。
+- unknown／invalid readbackはrecordを増やさず`AppendFailureNoRetry`で停止する。
+- append commit後の例外はfresh replayがexact postconditionを示す場合だけ受理し、再appendしない。
+- fake typed portとtemp protected journalで、6状態、selector保持、既定順rollback、
+  unknown readback、commit-after-throwを固定した。
+- OS／driver／audio／TPM／Windows Securityの実操作は行っていない。
 
-### C2: First Sound source-validation
+### C2: First Sound source-validation（次のWVAC本体lane）
 
 1. `shared/CableRingCore.h`と`driver/transport/*`のA/B分離、overflow／underrun／resetを再確認する。
 2. `driver/sysvad/*`と`driver/Package/VirtualAudioCable.inx`の4-role topology、

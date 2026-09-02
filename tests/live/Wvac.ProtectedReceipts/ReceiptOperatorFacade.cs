@@ -1334,6 +1334,21 @@ internal sealed class ReceiptOperatorFacade
             pass: true);
     }
 
+    internal RecoverySnapshot RecordSecureBootDisableMutationFailure(
+        string evidenceSha256)
+    {
+        StoredManifest manifest = _store.ReadRecoveryManifest();
+        JsonElement selectorData = SecureBootDisableSelectorData(manifest);
+        return AppendCompletedMutation(
+            manifest,
+            "disable-secure-boot",
+            "enable-secure-boot",
+            "secure-boot",
+            selectorData,
+            evidenceSha256,
+            pass: false);
+    }
+
     internal RecoverySnapshot RecordBitLockerMutationComplete(
         string evidenceSha256,
         bool pass)
