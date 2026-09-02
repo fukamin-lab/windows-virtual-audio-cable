@@ -1,14 +1,26 @@
-# WVAC Goal継続リレー実装計画 V2
+# WVAC Goal継続リレー実装計画 V3
 
-- Status: `C1_SOURCE_GATE_CLOSED / C2_FIRST_SOUND_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / MANAGED_LOCAL_CANDIDATE / RAW_NV_RESEARCH_ONLY`
-- Rebased at: `2026-09-01`
+- Plan status: `OWNER_REVIEW_PENDING / IMPLEMENTATION_NOT_STARTED`
+- Implementation trigger: Ownerがこの計画を確認して「それで実装して」と明示すること
+- Product status: `C1_SOURCE_GATE_CLOSED / C2_FIRST_SOUND_SOURCE_VALIDATION_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / PRODUCTION_AUTHORITY_UNAVAILABLE`
+- Baseline branch: `main`
+- Baseline commit: `e6b19e6212e2b061d5f23cc65b1ab7a2dc126a28`
+- Baseline tree: `010b07c4f32b6566a8a8b49c13fd34b9310fa2bd`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
-- Strategy authority: `docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`
+- Prepared at: `2026-09-02`
+- Canonical authorities: `PROJECT_SEED.md`、`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`、`X64_FRESH_PROOF_RUNBOOK.md`
 
 この計画は、WVAC製品本体の完成とOwner approvalの追加hardeningを分離する。
 旧計画がR4 PASSをproduction proof全体の前提にした依存は廃止する。現在のR4
 残留incidentは凍結し、driver、package、rollback、endpoint attestation、LiveAudio、
 18 trialの本体Goalを止めない。
+
+このplanning taskではproduct sourceの実装も新task作成も行わない。Ownerが
+「それで実装して」と伝えたとき、現在taskはplanとlive `main`を再照合し、このplanを
+private `main`へ固定してcleanにした後、既存handoff機構の`Create and continue` modeで
+次のユーザー所有taskを1つだけ作る。新taskは`main`から開始し、最初の仕事を
+`C2-T1 Transport contract closure`とする。新taskが継続可能とread-backできた後、
+outgoing taskはwriterを放棄する。
 
 ## 1. 長期Goalとクリティカルパス
 
@@ -24,7 +36,99 @@ raw TPM NVは上記製品条件ではない。raw NVが担当するのは、Owne
 stateとclaimをvolume／imageごと古い状態へ戻す攻撃に対するhardware monotonic
 hardeningである。そのためR4はWVAC製品critical pathから外し、別の研究laneとする。
 
-## 2. 分離する4 track
+完了と見なさないもの:
+
+- mock／pure selftest／buildだけ、またはendpoint列挙だけ。
+- First Soundの10秒shared Cable Aだけ。これは固定18 trialの第1 trialであり、独立した完了runではない。
+- selector-free diagnosticやtarget-absent smokeをWVAC endpoint／audio PASSへ昇格すること。
+- managed-local profileをraw TPM NVと同じfull-volume／image rollback耐性と呼ぶこと。
+
+V1はWindows 11 x64専用である。macOS、Darwin、OSX、Apple platform、Linux、ARM64、
+旧Windowsはsupport対象ではない。macOS互換維持、CI、package、実装を追加する場合は
+Ownerの新しい明示判断を必要とする。`DriverTargetPlatform=Universal`はUniversal Windows
+Driverを意味し、cross-OS supportを意味しない。
+
+## 2. 判断、前提、実装裁量
+
+### Ownerが確定した判断
+
+- 次の実装はprivate `main`の上に新しいユーザー所有taskを作り、relay形式で継続する。
+- このtaskでは計画だけを作る。「それで実装して」が実装開始と新task作成のtriggerである。
+- C2はcurrent source／first-failから始め、再現しないsource defectを推測修正しない。
+- Windows 11 x64だけを対象とし、macOS対応を持ち込まない。
+- R4 residual incidentは凍結し、retry、追加TPM inspect、manual cleanup、undefine、別index probeを行わない。
+- 実key／trust、certificate store、Windows Security、BCD、Secure Boot、BitLocker、reboot、
+  driver/device/audio操作は、exact scopeを提示した別のOwner承認まで実行しない。
+- live runはexact one install／one runである。最初のhard failureで残りtrialを止め、
+  同じtaskがrollbackとsecurity/default restorationまで所有する。retryやsecond installは行わない。
+
+### Planning assumptions
+
+- 次に着手するのはWVAC coreの`C2 First Sound source-validation`であり、managed-local trustやraw NV研究ではない。
+- baselineではtransport、4-role topology、LiveAudio、production install/trial compositionは既に存在する。
+- 現時点で再現済みdriver defectはない。確定している修正対象はREADMEの古いdigest-key transport説明である。
+- C2 source-only checkpointはOwner承認不要であり、C2完了はlive installの承認ではない。
+- 1つのtaskが複数の小checkpointを完了してよい。task数を増やすためだけに分割しない。
+
+### Implementation discretion
+
+次taskは同じ受入意味を保つ範囲で、focused test harness、internal helper名、fixture配置、
+checkpointのまとめ方を決めてよい。次は裁量に含まれない。
+
+- public generic command/path/selector、fallback、retry surfaceを追加すること。
+- driver topology、INF、format、threshold、trial matrixを再現failureなしに変更すること。
+- current R4 source／ledger／indexをmigration、fixture、cleanup対象にすること。
+- `PASS / FAIL / SKIP / NOT_EXECUTED / NOT_PROVEN / NOT_CONFIGURED`を読み替えること。
+
+### 後段で別に必要なOwner判断
+
+1. managed-local profileの実Platform key／trustを作成するか。
+2. provisioning read-backとproduction wiring完了後、real signed grant、security変更、certificate、
+   single install、18 trial、rollbackを一つのlive actionとして実行するか。
+3. 永続Platform key／trustを将来rotate、destroy、reprovisionするか。
+4. release、tag、binary/package配布、repository Public化を行うか。
+
+10秒shared Cable Aだけを独立live runとして正常rollbackして終える案は、現在の18-trial
+state machineと異なる要件である。希望する場合は既存runを流用せず、先に計画を改訂する。
+
+## 3. Current baseline
+
+### Gitとverification
+
+- plan作成時、`main`、`origin/main`、direct remoteはbaseline commit／treeで一致し、worktreeはcleanだった。
+- C1 `RecordAssetInvariantAbort` source gateはprivate `main`へ統合済みである。
+- baselineの`npm test`はcore 143/143、native PASS、C# Release selftest 3/3である。
+- C1独立reviewはblocking finding 0である。
+- GitHub Actions workflowは0件で、CIは`NOT_CONFIGURED`である。
+- 上記はWDK Release package、実driver、実endpoint、実音声のPASSではない。
+
+### 既に存在するsource contract
+
+- `CableRingCore`はframe整列、250 ms ring、oldest-frame overflow、underrun zero-fill、reset/generationを持つ。
+- kernel transportはA/Bに別のlock、storage、coreを持ち、mini-pairはA/B Playback/Recordingを別Cableへ固定する。
+- topology/wave table/INFは4 role、48 kHz／16-bit／stereo、never-default、package closureを持つ。
+- `Wvac.LiveAudio`はtarget-absent smoke、attested probe、selector-bound verify、strict defaults、
+  A/B integrity/isolation、10秒から1,800秒のbounded verifierを持つ。
+- production `RunInstallWindow`はroot/packageと4 Active endpointを、`RunOneTrial`は
+  authenticated `TrialIndex`の1件をREADY→verify→observer finalの順で閉じる。
+- `TrialMatrix.All[0]`は`short-shared-a`、shared、Cable A、10秒、observer 60秒である。
+
+### 確認済みgapと未証明事項
+
+- READMEの直接実行例はlegacy `WVAC_DEFAULT_DIGEST_KEY`環境変数を要求するが、現runtimeは
+  それを拒否し、`WVAC_DEFAULT_DIGEST_KEY_PIPE_HANDLE`のanonymous binary pipeだけを受理する。
+- target-absent smokeのexit 4／`root_not_found`がWVAC PASSではない点をREADMEへ同期する必要がある。
+- portable native testはkernel wrapperのspinlock、block reason、status mapping、`Get(A/B)`を実行しない。
+- WaveRT position→frame displacement→DMA wrapとRUN／STOP paired-stream resetの実行testがない。
+- EOS write positionのframe alignment前提はtestで未固定である。first-failなしにsourceを変更しない。
+- capture analysis processor永久停止時のin-process cancellationとproduction Job containmentの境界は未証明である。
+- current HEADのRelease WDK package／provenanceは`NOT_PROVEN`である。旧build証拠は代替にならない。
+- build adapterのINF/SYS/CAT存在だけでは不十分で、provenance `generate -> verify -> verify-evidence`が必要である。
+- current binaryのtarget-absent smoke、4 Active attestation、never-default runtime、10秒shared Aは未実行である。
+- 全security profileは`ProductionEnabled=false`で、Programは
+  `UnavailableOwnerTrustAdmissionSourceV1`へ固定されている。Ownerの口頭承認だけでは有効化されない。
+
+## 4. 分離する4 track
 
 ### Track I: current residual incident
 
@@ -45,16 +149,18 @@ source defectが再現されない限りdriverを推測修正せず、次の未�
 
 Windowsのmanaged keyを使う別profileを、raw NV profileと型・文書で分離する。
 
-- strict detached V4 signed grant
-- CurrentUser Microsoft Platform Crypto Providerのnon-exportable P-256 key
-- irreversible `CreateNew` one-use claim
-- authenticated protected journalとfail-closed `OutcomeUnknown`
-- exact source／run／scope／preflight binding
+- 既存strict detached V4 verifier、one-use `CreateNew` claim、protected journal、
+  production signer、exact source／run／scope／preflight bindingを再利用する。
+- CurrentUser Microsoft Platform Crypto Providerのnon-exportable P-256 keyとprotected trustを使う。
+- managed-local専用admission snapshot／lease／provisioning portを作り、TPM retirement anchor、
+  TBS、NV index、current R4 ledgerを型・port・testから参照しない。
+- authenticated failureとfail-closed `OutcomeUnknown`を維持する。
 
 このprofileはlocal protected stateの範囲だけを主張し、local administratorによる
 full-volume／image rollback耐性を主張しない。silent fallbackではなく別profileである。
-実key／trust作成とproduction enableは未実装・未承認のため、Programは引き続き
-`UnavailableOwnerTrustAdmissionSourceV1`へ固定する。
+`fullVolumeOrImageRollbackResistance=false`をsource／test／public evidenceで固定する。
+実key／trust作成とproduction wiringは未実装・未承認のため、現時点のProgramは引き続き
+`UnavailableOwnerTrustAdmissionSourceV1`へ固定されている。
 
 ### Track H: raw TPM NV hardening research
 
@@ -75,75 +181,265 @@ TCG仕様review、隔離環境だけで継続する。live復帰には次の全�
 run固有markerのTPM public-area encodingは未確定であり、source modelの存在をlive安全性へ
 昇格しない。
 
-## 3. Relay順序
+## 5. Relay checkpoints
 
-### C0: strategy boundary（このcheckpoint）
+依存順は次で固定する。
 
-- R4のpublic packet／execute dispatchを製品Programから外す。
-- `ManagedLocal`、`RawTpmNvResearch`、`Unavailable`を別security profileとして固定する。
-- future raw NV V2のpure recovery decision modelとfault injectionを追加する。
-- current incident、将来設計、3案比較、security ceiling、Owner境界をdocsへ同期する。
-- targeted／full tests、Release build、独立review、private push／read-backを完了する。
+`C2-T0 -> C2-T1 -> C2-T2 -> C2-T3 -> C2-T4 -> M1 -> M2 -> G0-A -> P1 -> M3 -> G0-B -> L1/L2`
 
-### C1: product invariant-abort source gate（完了）
+H1は別研究laneであり、上記critical pathへ割り込ませない。各source checkpointは、
+受入条件を満たしてprivate `main`へpushし、remote read-backとclean worktreeまで揃った時だけ
+次taskへrelayする。小さな修正だけなら同じtaskで次checkpointも続けてよいが、未完成差分の
+途中ではhandoffしない。
 
-`RecordAssetInvariantAbort`をproduction executorへ専用接続した。fresh authenticated replayで
-actionを再照合し、未完了mutationがなければ固定payloadのdurable abortを記録する。certificate、
-signed assets、BitLocker、Secure Boot、TESTSIGNINGの部分mutationでは、既存typed readback／
-facadeだけを使って`pass=false`のcompletion selectorと`FailureRecorded`をdurable化する。
-その後の既存`RecordFailureAbort`を経てもselectorを保持し、既定順rollbackへ進む。
+### C0/C1: 完了済みbaseline
 
-- unknown／invalid readbackはrecordを増やさず`AppendFailureNoRetry`で停止する。
-- append commit後の例外はfresh replayがexact postconditionを示す場合だけ受理し、再appendしない。
-- fake typed portとtemp protected journalで、6状態、selector保持、既定順rollback、
-  unknown readback、commit-after-throwを固定した。
-- OS／driver／audio／TPM／Windows Securityの実操作は行っていない。
+- C0はR4 residual incidentを製品critical pathから分離し、security profileを型で分けた。
+- C1は`RecordAssetInvariantAbort`をproduction executorへ接続し、unknown read-back、
+  commit-after-throw、selector保持、既定順rollbackをsource／testで固定した。
+- C1までのOS／driver／audio／TPM／Windows Security実操作は`NOT_EXECUTED`である。
 
-### C2: First Sound source-validation（次のWVAC本体lane）
+### C2-T0: incoming continuity preflight
 
-1. `shared/CableRingCore.h`と`driver/transport/*`のA/B分離、overflow／underrun／resetを再確認する。
-2. `driver/sysvad/*`と`driver/Package/VirtualAudioCable.inx`の4-role topology、
-   never-default、package closureを確認する。
-3. `Wvac.LiveAudio`のtarget-absent smoke、endpoint attestation、10秒shared Cable Aの
-   exact first-live gateをsource／test／runbookで一致させる。
-4. core、native、C#、Release package、provenanceを検証し、source defectがなければ
-   live install直前で止める。
+次の新taskが最初に行うread-only checkpointであり、独立した完了relayにはしない。
 
-source-only C1/C2はOwner承認不要である。test signing、certificate作成、Secure Boot／
-BitLocker／BCD変更、reboot、driver install、endpoint／audio live検証は別のexact-scope
-Owner承認直前まで実行しない。一般利用者向けinstaller完成は現時点で`NOT_PROVEN`であり、
-存在するのはdriver packageと対象限定rollback sourceである。
+- canonical private repository、`main`、local／origin／direct remoteのHEADとtree、worktree clean、
+  workspace／Project identity、secondary authorityをcurrent read-backで照合する。
+- `PROJECT_SEED.md`、本plan、Owner trust strategy、x64 runbook、current testsを正本として再読する。
+- R4 frozen incident、production authority unavailable、Windows 11 x64 only、no active mutation／
+  pending rollback／temporary audio-security stateを確認する。
+- baselineにdriftがあれば古い候補を実装せず、current sourceからfirst-failを取り直す。
 
-### M1: managed-local admission source
+### C2-T1: Transport contract closure
 
-C1/C2と独立して、別型のmanaged admission snapshot、shared lease、trust／live SPKI read-back、
-key-loss recovery、security-profile出力をtest-firstで実装する。既存TPM-backed
-`OwnerTrustAdmissionV1`のboolean条件を削除・偽装して流用しない。production enable、
-実key／trust作成、実grant発行は別checkpoint・別Owner承認である。
+目的は、実driverを入れる前にA/B transportとWaveRT接続の未証明境界を最小の実行testで
+狭めることである。driver sourceを先に書き換えず、失敗するfocused testから始める。
 
-### H1: offline raw-NV V2
+- kernel wrapperの`Get(A/B)`、Cableごとのlock/storage、block reason、status mappingを
+  test seamまたはhost-side harnessで実行し、A/B混線とstatus誤変換を検出可能にする。
+- WaveRT positionからframe displacement、DMA buffer wrap、RUN／STOP時のpaired-stream reset、
+  generation transitionをfocused testで固定する。
+- EOS write positionのframe alignment前提をtestで明示する。現行sourceが契約を満たすなら
+  sourceは変更せず、失敗が再現した箇所だけ最小修正する。
+- portable core/native testsと影響するRelease compileを通し、driver/device/audio live結果は
+  `NOT_EXECUTED`のままにする。
+
+受入条件:
+
+- 追加したtestが意図した旧gapを検出し、current candidateでPASSする。
+- A/B、format、250 ms ring、oldest-frame overflow、underrun zero-fillのpublic契約を変えない。
+- blocking review finding 0、必要なfull suite PASS、private main push/read-back、clean worktree。
+
+### C2-T2: Four-role topology and LiveAudio contract closure
+
+目的は、4 endpointからfixed first trialまでのsource／test／operator説明を一致させることである。
+
+- topology、wave table、INF、endpoint metadataを4 role、48 kHz／16-bit／stereo、Cable A/B分離、
+  never-defaultとしてcontract testで固定し、macOSその他platform条件を追加しない。
+- READMEのlegacy `WVAC_DEFAULT_DIGEST_KEY`例を削除し、現行のanonymous binary pipe
+  `WVAC_DEFAULT_DIGEST_KEY_PIPE_HANDLE`だけを記載する。
+- target-absent smokeのexit 4、`endpoint_attestation_failure`／`root_not_found`、defaults不変を
+  diagnostic結果として記載し、endpoint／audio PASSではないことを固定する。
+- positive attestationのexact 4 Active endpoint、二つのbyte-identical HMAC、selector-bound verify、
+  first trial `short-shared-a`（shared／Cable A／10秒／observer 60秒）をsource／test／runbookで一致させる。
+- capture analysisの永久停止時cancellationとouter Job containmentをdeterministic testで確認する。
+  再現failureがなければ推測hardeningは追加せず、live境界を`NOT_PROVEN`として残す。
+
+受入条件:
+
+- docsとruntimeにdigest-key transportの矛盾がなく、legacy環境変数は再導入されない。
+- target-absent、wrong endpoint count、HMAC mismatch、selector mismatch、defaults mutationが
+  fail closedとなるfocused contract testがPASSする。
+- blocking review finding 0、必要なfull suite PASS、private main push/read-back、clean worktree。
+
+### C2-T3: Current Release package and provenance closure
+
+目的は、current HEADから作ったunsigned/test candidateがsource treeと再現可能に対応することを
+software-onlyで証明することである。旧commitのbuild証拠を流用しない。
+
+- current `main`からx64 Release WDK buildを行い、INF/SYS/CAT、4-role package closure、
+  forbidden/unexpected payload、license/source inventoryを検査する。
+- clean snapshot Aでprovenanceを`generate -> verify -> verify-evidence`し、別clean snapshot Bで
+  独立再計算してtree、source、artifact digest、evidence bindingを比較する。
+- build adapterの「fileが存在する」結果だけをpackage PASSとしない。
+- generated binary、signed package、machine固有値、raw log、secretをGitへ入れない。
+- local WDK/toolchain不足やbuild不能は`NOT_PROVEN`または具体的FAILとして止め、古い証拠で補完しない。
+
+受入条件:
+
+- current exact SHAにbindしたRelease build、package contract、provenance A/B再計算がPASSする。
+- 実署名、driver install、endpoint、audio、HVCI acceptanceは`NOT_EXECUTED`のままである。
+- blocking review finding 0、private main push/read-back、clean worktree。
+
+### C2-T4: Read-only preapproval boundary
+
+目的は、source candidateを固定し、実key/trustとOS mutationを始めずにOwnerが比較できる
+一括action cardを作ることである。
+
+- current exact SHA/package digest、test/build/provenance結果、CI `NOT_CONFIGURED`、残る
+  `NOT_PROVEN`をread-backする。
+- exact read-onlyで可能ならcurrent binaryのtarget-absent smokeを実行する。exit 4／
+  `root_not_found`はexpected diagnosticであり、4 endpoint/audio/HVCI PASSへ昇格しない。
+- Secure Boot、BitLocker、configured/runtime TESTSIGNING、HVCI/KMCI、pending reboot、
+  target residue、既定Playback/Recordingをmachine固有値を保存せずread-only確認する。
+- production authorityが依然 unavailableならlive承認を求めず、先にM1/M2へ進む。
+- source、package、runbook、rollback、first-fail、single-install、no-retryを含むlive候補を固定する。
+
+受入条件:
+
+- source candidateとread-only machine baselineが再実行可能な形で要約される。
+- active mutation、run-owned key/certificate/package、pending cleanupがない。
+- 次のblockerが`production authority unavailable`または具体的なsource/build failureに一意化される。
+
+### M1: Managed-local admission model
+
+first-failを「現行のUnavailable sourceから、TPM非依存のmanaged-local production admissionへ
+安全に到達できないgap」に置き、raw TPM NVとは別型のprofileを実装する。
+
+- 既存V4 verifier、trust-root parser、one-use claim、protected journal、production signerを
+  再実装せず、現在のfail-closed契約を再利用する。
+- 既存`OwnerTrustAdministrationV1`／`OwnerTrustAdmissionV1`はretirement anchorをready条件に
+  含むため、managed-localとして流用・条件削除・偽装しない。
+- managed-local専用のadmission snapshot、shared lease、trust/live SPKI read-backを作り、
+  retirement epoch、TBS、NV index、current R4 ledgerを型・port・fixtureから排除する。
+- missing/invalid trust、key mismatch/loss、lease競合、claim/journal corruption、`OutcomeUnknown`を
+  fake providerとprotected temp stateで検証する。
+- `fullVolumeOrImageRollbackResistance=false`とprotected-local-only ceilingをsource、test、
+  privacy-safe public evidenceで固定し、silent fallbackを作らない。
+- このcheckpointでは実key、実trust、実grantを作らず、product Programも
+  `UnavailableOwnerTrustAdmissionSourceV1`のままにする。
+
+受入条件:
+
+- managed-localのsecurity ceiling、TPM非依存性、failure semanticsがsource、test、docsで一致する。
+- fake/selftest PASSをreal key/trust/provider PASSへ昇格しない。
+- blocking security review finding 0、full suite PASS、private main push/read-back、clean worktree。
+
+### M2: Disabled managed-local provisioner boundary
+
+Owner承認後にだけ使えるTPM非依存のmanaged-local provisioner、preview、recovery手順を作り、
+実key/trustを作る直前で停止する。署名は既存production signerを再利用し、別signerを作らない。
+
+- provisionerはexact profile、key purpose、provider、trust path、expected current trust digest/revision、
+  operation/capabilityをpreviewでき、defaultでmutationしない。run/source/package bindingは
+  persistent trustへ焼き込まず、既存V4 signerが後段の個別grantへbindする。
+- non-exportable `CreateNew` key、protected trust write、live SPKI read-back、trust mismatch、
+  partial creation、key loss、commit-after-throwをfake providerで固定する。
+- 既存TPM-backed administration port、retirement anchor、current residual ledgerを呼ばないことを
+  source-contract testで固定する。
+- provision、rotate、destroy、signを別command／capabilityとし、暗黙fallbackや自動retryを禁止する。
+- product Programへのproduction enableは行わず、実provider/storeへの呼出しも行わない。
+
+受入条件:
+
+- source-only/fake testとsecurity reviewがPASSし、実操作action cardとrollbackが具体化される。
+- trust root、real private key、real signed grantは不在で、`ProductionEnabled=false`を維持する。
+- private main push/read-back、clean worktreeでOwner decision boundaryに到達する。
+
+### G0-A: Owner decision for persistent trust provisioning
+
+ここで初めて、managed-localの実Platform P-256 keyとprotected trustを作るかOwnerへ判断を求める。
+live proof、grant署名、certificate、driver、security、audioはこの判断に含めない。
+
+action cardはexact command、provider/path、永続化する状態、変更しない状態、partial failure、
+read-back、risk、rollback、destroy/reprovisionが別承認であることを含める。承認がなければ
+M2 safe checkpointで停止する。
+
+### P1: One approved provisioning operation and read-back
+
+G0-Aでexact scopeが承認された場合だけ、M2の固定provisionerで一度だけ実Platform key／trustを
+作成する。同じtaskがpartial failureのclosureとread-backまで所有し、途中handoffしない。
+
+- keyがnon-exportable P-256か、provider/key purpose、trust document、live SPKI、ACL、local fixed
+  volume、no-reparse、key/trust一致をread-onlyで再確認する。
+- mismatch、partial creation、結果不明では自動retry、alternate key、silent fallbackを行わない。
+- real signed grant、consumed claim、production receipt、driver/security/audio mutationを作らない。
+- 完了したPlatform key／trustはOwnerの永続trust assetであり、task終了時に削除しない。
+
+### M3: Production managed-local admission wiring
+
+P1のread-back後、現行ProgramのUnavailable固定をmanaged-local production sourceへ置き換える。
+このsource checkpointは実key/trustを変更せず、read-only admissionとbuildだけを行う。
+
+- `ProductionOwnerApprovalAuthorityV4`の既存V4 verifier、claim、journal、signerは維持し、
+  M1のmanaged-local admission lease/sourceを注入する。
+- managed-local profileだけをproduction-enabled candidateにし、raw TPM NV researchはdisabled、
+  current R4 index/ledgerは参照不能のままにする。
+- trust/key欠落、SPKI/ACL/path mismatch、lease競合、unknown stateではgrant consumeやsystem mutation前に
+  fail closedとなることをfocused/integration testで固定する。
+- `fullVolumeOrImageRollbackResistance=false`をproduction receipt/evidenceまで保持する。
+- current exact sourceでRelease build、full tests、security review、package/provenance A/B再計算、
+  pin-set/preapproval source bindingを更新し、private mainへpush/read-backする。
+- driver install、certificate、grant署名、consumed claim、audioは`NOT_EXECUTED`のままにする。
+
+受入条件:
+
+- fresh Programがreal managed-local trustをread-only admissionでき、invalid/absent stateでは
+  irreversible claim前にfail closedとなる。
+- current exact SHA/package/provenance/pinが一致し、blocking security review finding 0、clean worktree。
+
+### G0-B: Owner decision for one contiguous live proof
+
+P1とM3の結果をread-backした後、現実に変わるlive scopeを一つのaction cardとして提示する。
+
+この一括scopeはexact signed V4 grant、run-owned code-signing certificate/key、必要なsecurity変更、
+single driver install、4 endpoint attestation、固定18 trial、対象限定rollback、security/default
+restoration、見積所要時間を含む。exact command、対象、変更／維持状態、risk、rollback、
+first-fail、no-retry、承認後の自律継続範囲を示す。承認がなければM3 safe checkpointで停止する。
+口頭承認だけでsource guardを迂回しない。
+
+### L1/L2: One contiguous live proof and restoration
+
+これはOwnerがexact scopeを承認した場合だけ実施する。L1開始からL2 restoration完了までは
+同じtaskが所有し、task relay、writer交代、別trial taskへの分割をしない。
+
+- bounded preflight後にexact signed grantを一度だけ発行し、security変更、run-owned certificate、
+  driver installを一度だけ行う。
+- 4 Active endpoint、byte-identical attestation、never-defaultを確認し、固定matrixの第1 trial
+  `short-shared-a`から開始する。
+- 第1 trial PASS後は同一install/runで残り17 trialを順に続ける。10秒shared Aだけで正常終了しない。
+- 最初のhard failureでは未実行trialを`NOT_EXECUTED`として止め、retry／second installを行わない。
+- 成否にかかわらず、private run directory、run-owned HMAC envelopes、signed package copy、
+  run-owned RSA-3072 code-signing certificate/private key、対象device/packageを対象限定で削除する。
+- managed-local Platform P-256 Owner key/trustとirreversible consumed grant claimは監査／replay
+  barrierとして維持し、live rollbackや通常cleanupで削除しない。rotate、destroy、reprovisionは
+  別のOwner判断とする。
+- 既定audio、TESTSIGNING、HVCI/KMCI、Secure Boot／BitLocker、pending rebootをread-backして
+  restorationを証明する。
+- restoration不能、通常device影響、不明security状態はincidentとして同taskでfail closedに扱う。
+
+完了条件:
+
+- 18 trialがすべてexact candidateでPASSし、A/B integrity/isolation、HVCI、never-default、
+  rollback/security restorationが実機証拠でPASSする。または、first-failと全restorationを
+  誤昇格なく記録したclean failure checkpointになる。
+- release/tag/publicationは依然別判断であり、自動実行しない。
+
+### H1: Offline raw-NV V2（critical path外）
 
 `FutureTpmNvRecoveryProtocolV2`をactual TBS encoderへ未接続のまま、TCG仕様に基づく
 ownership primitive候補、durable record schema、全crash boundaryをreviewする。
 current residual ledger／indexをfixture、migration source、recovery targetにしない。
 
-## 4. 検証順序
+## 6. Verification order
 
-各source relayは変更箇所に近いfirst-failから始める。
+各source relayは変更箇所に近いfirst-failから始める。実行不能をPASSへ読み替えない。
 
-1. focused negative／fault-injection test
-2. affected C# selftests
-3. relevant Node contract tests
-4. `npm run test:core`
-5. `npm run test:csharp`
-6. affected native／Release build
-7. auth、untrusted input、crash ordering、security claimを対象とする独立review
+1. focused negative／fault-injection／contract test
+2. affected nativeまたはC# selftest
+3. relevant Node source-contract tests
+4. affected x64 Release compile／WDK build
+5. `npm run test:core`と`npm run test:csharp`
+6. package/provenance checkpointではclean snapshot A/Bの独立verification
+7. auth、untrusted input、crash ordering、driver contract、security claimを対象とする独立review
 8. blocking finding修正後の必要なfull `npm test`
+9. commit前diff／secret／artifact監査、push後remote HEAD/tree read-back
 
 `PASS / FAIL / SKIP / NOT_EXECUTED / NOT_PROVEN / NOT_CONFIGURED`を区別する。
-source-only PASSをTPM、driver、endpoint、audio、Owner acceptanceのPASSへ昇格しない。
+source-only PASSをTPM、driver、endpoint、audio、HVCI、Owner acceptanceのPASSへ昇格しない。
+CI workflow 0件は`NOT_CONFIGURED`であり、CI PASSではない。
 
-## 5. Owner境界
+## 7. Owner boundaries
 
 次の直前だけexact scopeを提示してOwner承認を求める。
 
@@ -151,17 +447,52 @@ source-only PASSをTPM、driver、endpoint、audio、Owner acceptanceのPASSへ�
 - live TPM command、現在residual indexへのいかなる操作
 - certificate／private key／store、Windows Security、BCD、Secure Boot、BitLocker、reboot
 - driver install／uninstall、device、通常／既定audioへの作用、実音声trial
-- release、tag、package、Public化、外部公開
+- release、tag、package配布、Public化、外部公開
 
-read-only source／Git／docs確認、source／test／diagnostic編集、build、local commit、
-監査済みexact private canonical push／read-backは既存standing authorizationで継続する。
+read-only source／Git／docs／machine-state確認、source／test／diagnostic／documentation編集、build、
+local commit、監査済みexact private canonical push／read-backは既存standing authorizationで継続する。
+ただしC2-T4ではlive承認を求めずM1/M2を先に閉じる。G0-Aは永続trust provisioningだけ、
+G0-BはM3完了後の一括live proofだけを対象とする。
 
-## 6. Safe checkpointとhandoff
+## 8. Relay execution contract
 
-- one writer、clean worktree、targeted/full test、必要なbuild、blocking review 0を要求する。
-- task-owned commitをexact private canonical repositoryへ通常pushし、local／remote HEADとtreeを照合する。
-- current residual ledger、raw machine identity、private evidence、generated binary、signed packageをcommitしない。
-- active mutation、rollback、cleanup、reboot、temporary security/audio stateではhandoffしない。
-- safe checkpoint後は既存handoff skillで次のユーザー所有taskを1つ作り、outgoing writerは放棄する。
+- 同じworktreeのwriterは常に1人にする。review agentはread-onlyとする。
+- 各relayはtask-owned diff、targeted/full test、必要なbuild、blocking review 0、docs同期、commit、
+  exact private canonical push、local／origin／direct remote HEAD/tree一致、clean worktreeを要求する。
+- current residual ledger、raw machine identity、private evidence、generated binary、signed package、
+  certificate/private keyをcommit／task packetへ入れない。
+- active install/uninstall、mutation、rollback、cleanup、reboot、temporary security/audio state、
+  run-owned assetがある間はhandoffしない。L1/L2は必ず同一taskで閉じる。
+- incoming taskはhandoff proseだけを信じず、live remoteとcanonical filesをread-only再照合する。
+- safe checkpoint後は既存handoff skillの`Create and continue` modeで次のユーザー所有taskを
+  1つだけ作る。新taskの存在と着手をread-backした後、outgoing writerは放棄する。
+- task作成がqueuedだけ、identity不一致、start未確認なら重複作成せず、同じhandoffを検証する。
+
+## 9. Stop conditions
+
+次のいずれかでfail closedに停止し、状態を誤昇格しない。
+
+- canonical repository／branch／SHA／tree／workspace identityが一致しない。
+- unrelated dirty/untracked work、複数writer、secret、private raw evidence、generated signed assetを検出した。
+- first-failが計画前提と異なり、driver topology、format、trial matrix、security modelの変更を要する。
+- current exact SHAのRelease build/provenanceを証明できない。
+- 実key/trust、OS/security、driver/device/audio mutationが必要だがexact Owner承認がない。
+- current R4 residual incidentへの操作、retry、別index probeが必要になった。
+- active live runでhard failure、rollback不明、通常device影響、不明security状態が発生した。
+- blocking independent-review findingが残る。
+
+## 10. 次回開始packet
+
+Ownerがこのplanを確認して「それで実装して」と伝えた場合、現在taskは次だけを行う。
+
+1. live `main`、remote、worktree、plan diffを再照合する。
+2. Ownerが確認したplanだけがexpected diffならcommitし、private `main`へ通常pushする。
+3. push後のlocal／origin／direct remote HEAD/treeとclean worktreeをread-backする。
+4. Codex Projectをlive一覧から特定し、Git Projectの`main`から新しいworktree taskを1つ作る。
+5. 新taskへ本plan、exact commit/tree、C2-T0 preflight、C2-T1 scope、Windows-only、R4 frozen、
+   no live mutation、verification、stop/handoff条件を渡す。
+6. 新taskが存在しC2-T0/C2-T1へ着手できたことをread-backする。確認後、このtaskはwriterを放棄する。
+
+このplanning turnでは上記1〜6、product implementation、commit、push、新task作成を実行しない。
 
 > このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。
