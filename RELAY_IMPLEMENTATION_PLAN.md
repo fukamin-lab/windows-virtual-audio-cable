@@ -1,11 +1,11 @@
 # WVAC Goal継続リレー実装計画 V3
 
-- Plan status: `OWNER_REVIEW_PENDING / IMPLEMENTATION_NOT_STARTED`
-- Implementation trigger: Ownerがこの計画を確認して「それで実装して」と明示すること
-- Product status: `C1_SOURCE_GATE_CLOSED / C2_FIRST_SOUND_SOURCE_VALIDATION_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / PRODUCTION_AUTHORITY_UNAVAILABLE`
+- Plan status: `OWNER_APPROVED / C2_T1_SOURCE_CHECKPOINT_COMPLETE / C2_T2_NEXT`
+- Implementation trigger: `CONSUMED`（Ownerの実装指示を2026-09-02に受領）
+- Product status: `C2_T1_TRANSPORT_CONTRACT_CLOSED / C2_T2_FOUR_ROLE_LIVEAUDIO_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / PRODUCTION_AUTHORITY_UNAVAILABLE`
 - Baseline branch: `main`
-- Baseline commit: `e6b19e6212e2b061d5f23cc65b1ab7a2dc126a28`
-- Baseline tree: `010b07c4f32b6566a8a8b49c13fd34b9310fa2bd`
+- C2-T1 input commit: `78c8a90673882b27c710759498659f75a7175094`
+- C2-T1 input tree: `0d1e301d534e84569c1983707427d0c3463302f0`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Prepared at: `2026-09-02`
 - Canonical authorities: `PROJECT_SEED.md`、`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`、`X64_FRESH_PROOF_RUNBOOK.md`
@@ -15,12 +15,10 @@
 残留incidentは凍結し、driver、package、rollback、endpoint attestation、LiveAudio、
 18 trialの本体Goalを止めない。
 
-このplanning taskではproduct sourceの実装も新task作成も行わない。Ownerが
-「それで実装して」と伝えたとき、現在taskはplanとlive `main`を再照合し、このplanを
-private `main`へ固定してcleanにした後、既存handoff機構の`Create and continue` modeで
-次のユーザー所有taskを1つだけ作る。新taskは`main`から開始し、最初の仕事を
-`C2-T1 Transport contract closure`とする。新taskが継続可能とread-backできた後、
-outgoing taskはwriterを放棄する。
+Ownerの実装指示後、C2-T0 continuity preflightとC2-T1をcurrent sourceから実行した。
+C2-T1をprivate `main`へ固定してcleanにした後、既存handoff機構の
+`Create and continue` modeでC2-T2用のユーザー所有taskを1つだけ作る。新taskが継続可能と
+read-backできた後、outgoing taskはwriterを放棄する。
 
 ## 1. 長期Goalとクリティカルパス
 
@@ -118,11 +116,12 @@ state machineと異なる要件である。希望する場合は既存runを流�
 - READMEの直接実行例はlegacy `WVAC_DEFAULT_DIGEST_KEY`環境変数を要求するが、現runtimeは
   それを拒否し、`WVAC_DEFAULT_DIGEST_KEY_PIPE_HANDLE`のanonymous binary pipeだけを受理する。
 - target-absent smokeのexit 4／`root_not_found`がWVAC PASSではない点をREADMEへ同期する必要がある。
-- portable native testはkernel wrapperのspinlock、block reason、status mapping、`Get(A/B)`を実行しない。
-- WaveRT position→frame displacement→DMA wrapとRUN／STOP paired-stream resetの実行testがない。
-- EOS write positionのframe alignment前提はtestで未固定である。first-failなしにsourceを変更しない。
+- portable native testはactual kernel wrapperのspinlock、block reason、status mapping、`Get(A/B)`を実行する。
+- WaveRT position→frame displacement→DMA wrapとRUN／STOP paired-stream resetをportable helper経由で実行する。
+- EOS write positionのframe alignment欠落をfirst-failで再現し、非整列positionをfail closedにした。
 - capture analysis processor永久停止時のin-process cancellationとproduction Job containmentの境界は未証明である。
-- current HEADのRelease WDK package／provenanceは`NOT_PROVEN`である。旧build証拠は代替にならない。
+- current candidateのRelease WDK compile／package構造はPASSしたが、final commitへbindした
+  provenanceは`NOT_PROVEN`である。旧build証拠は代替にならない。
 - build adapterのINF/SYS/CAT存在だけでは不十分で、provenance `generate -> verify -> verify-evidence`が必要である。
 - current binaryのtarget-absent smoke、4 Active attestation、never-default runtime、10秒shared Aは未実行である。
 - 全security profileは`ProductionEnabled=false`で、Programは
@@ -229,6 +228,17 @@ H1は別研究laneであり、上記critical pathへ割り込ませない。各s
 - 追加したtestが意図した旧gapを検出し、current candidateでPASSする。
 - A/B、format、250 ms ring、oldest-frame overflow、underrun zero-fillのpublic契約を変えない。
 - blocking review finding 0、必要なfull suite PASS、private main push/read-back、clean worktree。
+
+2026-09-02実装結果:
+
+- non-frame-aligned EOS/write positionを拒否しないgapをfocused testで再現し、その箇所だけを最小修正した。
+- actual `VirtualCableTransport.cpp`をhost-side kernel shimと組み合わせ、A/B分離、per-cable lock、
+  block reason、status mapping、capacity/counterを実行testで固定した。
+- WaveRT frame advance、fractional carry、clamp、DMA wrap、paired RUN／STOP resetとgenerationを
+  production streamが使うportable helperへ抽出し、production wiringを静的契約でも固定した。
+- x64 Release packageはwarning 0／error 0、full suiteはcore 145/145、native 3/3、
+  C# Release selftest 3/3でPASSした。driver install、device、endpoint、audio、TPM、security、
+  rebootは`NOT_EXECUTED`、live acceptanceは`NOT_PROVEN`、GitHub Actionsは`NOT_CONFIGURED`である。
 
 ### C2-T2: Four-role topology and LiveAudio contract closure
 

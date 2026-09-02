@@ -4,6 +4,7 @@
 #include "simple.h"
 #include "minwavert.h"
 #include "minwavertstream.h"
+#include "../../../shared/WaveRtTransportCore.h"
 #include "UnittestData.h"
 #include "AudioModuleHelper.h"
 #define MINWAVERTSTREAM_POOLTAG 'SRWM'
@@ -1077,7 +1078,7 @@ NTSTATUS CMiniportWaveRTStream::SetState
 
             KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
 
-            if (m_pCable != NULL)
+            if (m_pCable != NULL && wvac::wavert::ShouldResetCableOnStop())
             {
                 m_pCable->Reset();
             }
@@ -1176,7 +1177,8 @@ NTSTATUS CMiniportWaveRTStream::SetState
 
         case KSSTATE_RUN:
 
-            if (m_KsState != KSSTATE_RUN && m_pCable != NULL)
+            if (m_pCable != NULL &&
+                wvac::wavert::ShouldResetCableOnRun(m_KsState == KSSTATE_RUN))
             {
                 // Never replay audio queued before a start or resume boundary.
                 m_pCable->Reset();
@@ -1281,37 +1283,24 @@ VOID CMiniportWaveRTStream::UpdatePosition
         return;
     }
 
-    constexpr ULONGLONG hnsPerSecond = 10000000ULL;
     const ULONGLONG frameRate = m_ulDmaMovementRate / wvac::kFrameBytes;
     const ULONGLONG elapsedHns = hnsCurrentTime - m_ullDmaTimeStamp;
-    ULONGLONG framesDisplaced = 0;
-
-    if (elapsedHns > (MAXULONGLONG - m_byteDisplacementCarryForward) / frameRate)
+    const wvac::wavert::FrameAdvance advance = wvac::wavert::ComputeFrameAdvance(
+        elapsedHns,
+        frameRate,
+        m_byteDisplacementCarryForward,
+        m_ulDmaBufferSize,
+        wvac::kFrameBytes);
+    m_byteDisplacementCarryForward = advance.Carry;
+    if (advance.Clamped)
     {
-        framesDisplaced = (m_ulDmaBufferSize / wvac::kFrameBytes) + 1ULL;
-        m_byteDisplacementCarryForward = 0;
-    }
-    else
-    {
-        const ULONGLONG frameNumerator =
-            elapsedHns * frameRate + m_byteDisplacementCarryForward;
-        framesDisplaced = frameNumerator / hnsPerSecond;
-        m_byteDisplacementCarryForward = frameNumerator % hnsPerSecond;
-    }
-
-    const ULONGLONG maximumFrames = m_ulDmaBufferSize / wvac::kFrameBytes;
-    if (framesDisplaced > maximumFrames)
-    {
-        framesDisplaced = maximumFrames;
-        m_byteDisplacementCarryForward = 0;
         if (m_ullTransferGlitches != MAXULONGLONG)
         {
             ++m_ullTransferGlitches;
         }
     }
 
-    ULONG ByteDisplacement =
-        static_cast<ULONG>(framesDisplaced * wvac::kFrameBytes);
+    ULONG ByteDisplacement = static_cast<ULONG>(advance.ByteDisplacement);
     m_hnsElapsedTimeCarryForward = frameRate == 0
         ? 0
         : m_byteDisplacementCarryForward / frameRate;
@@ -1393,10 +1382,20 @@ VOID CMiniportWaveRTStream::TransferCableBytes
         return;
     }
 
-    ULONG bufferOffset = static_cast<ULONG>(m_ullWritePosition % m_ulDmaBufferSize);
-    while (ByteDisplacement > 0)
+    const wvac::wavert::DmaSegments segments = wvac::wavert::ComputeDmaSegments(
+        static_cast<size_t>(m_ullWritePosition),
+        ByteDisplacement,
+        m_ulDmaBufferSize);
+    for (ULONG index = 0; index < 2; ++index)
     {
-        const ULONG runBytes = min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset);
+        const ULONG bufferOffset = static_cast<ULONG>(
+            index == 0 ? segments.FirstOffset : segments.SecondOffset);
+        const ULONG runBytes = static_cast<ULONG>(
+            index == 0 ? segments.FirstBytes : segments.SecondBytes);
+        if (runBytes == 0)
+        {
+            continue;
+        }
         BYTE* const dmaSegment = m_pDmaBuffer + bufferOffset;
         if (m_bCapture)
         {
@@ -1410,9 +1409,6 @@ VOID CMiniportWaveRTStream::TransferCableBytes
         {
             (void)m_pCable->Write(dmaSegment, runBytes);
         }
-
-        bufferOffset = (bufferOffset + runBytes) % m_ulDmaBufferSize;
-        ByteDisplacement -= runBytes;
     }
 }
 

@@ -129,12 +129,17 @@ record不変で停止し、commit後例外はfresh exact replayだけを受理�
 selectorを保持して既定順rollbackへ進む。fake portとtemp protected journalだけの証明であり、
 live状態のPASSではない。
 
-次はFirst Sound source-validationを続ける。
+Transport contract closureはsource-onlyで完了した。actual kernel wrapperのA/B分離、lock、
+block reason、status mappingと、WaveRTのframe advance、DMA wrap、paired RUN／STOP resetを
+portable native testで固定した。EOS/write positionのframe alignment欠落はfirst-failで再現した
+箇所だけを修正した。これはdriver、endpoint、audioのlive PASSではない。
 
-1. `shared/CableRingCore.h`／`driver/transport/*`のA/B分離とfault semantics。
-2. `driver/sysvad/*`／`driver/Package/VirtualAudioCable.inx`の4-role topology、never-default、package closure。
+次はFour-role topology and LiveAudio contract closureを続ける。
+
+1. `driver/sysvad/*`／`driver/Package/VirtualAudioCable.inx`の4-role topology、never-default、package closure。
+2. READMEのdigest-key transportをanonymous binary pipeだけへ同期する。
 3. `Wvac.LiveAudio`のtarget-absent smoke、endpoint attestation、最初の10秒shared Cable A gate。
-4. core／native／C#／Release package／provenance／runbookの同期。
+4. capture analysis cancellationとouter Job containmentをdeterministic testで確認する。
 
 source defectが再現されなければ推測修正せず、test signing、security change、driver install、
 live endpoint/audioのexact scopeを提示する直前で止める。

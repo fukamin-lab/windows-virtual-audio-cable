@@ -19,15 +19,44 @@ if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) {
 
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $outputDirectory = Join-Path $projectRoot 'out\native'
-$sourcePath = Join-Path $projectRoot 'tests\native\cable_ring_core_test.cpp'
-$outputPath = Join-Path $outputDirectory 'cable_ring_core_test.exe'
-$objectPath = Join-Path $outputDirectory 'cable_ring_core_test.obj'
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 
-$commandLine = 'call "{0}" >nul && cl.exe /nologo /std:c++17 /EHsc /W4 /WX "{1}" /Fo:"{3}" /Fe:"{2}" && "{2}"' -f $vcvars, $sourcePath, $outputPath, $objectPath
-& $env:ComSpec /d /s /c $commandLine
-if ($LASTEXITCODE -ne 0) {
-    throw 'The portable native cable test failed.'
+$nativeTests = @(
+    [pscustomobject]@{
+        Name = 'cable_ring_core_test'
+        Sources = @((Join-Path $projectRoot 'tests\native\cable_ring_core_test.cpp'))
+        Include = $null
+    },
+    [pscustomobject]@{
+        Name = 'virtual_cable_transport_test'
+        Sources = @(
+            (Join-Path $projectRoot 'tests\native\virtual_cable_transport_test.cpp'),
+            (Join-Path $projectRoot 'driver\transport\VirtualCableTransport.cpp')
+        )
+        Include = Join-Path $projectRoot 'tests\native\kernel_shim'
+    },
+    [pscustomobject]@{
+        Name = 'wavert_transport_core_test'
+        Sources = @((Join-Path $projectRoot 'tests\native\wavert_transport_core_test.cpp'))
+        Include = $null
+    }
+)
+
+foreach ($nativeTest in $nativeTests) {
+    $outputPath = Join-Path $outputDirectory ($nativeTest.Name + '.exe')
+    $sourceArguments = @($nativeTest.Sources | ForEach-Object { '"{0}"' -f $_ }) -join ' '
+    $includeArgument = if ([string]::IsNullOrWhiteSpace($nativeTest.Include)) {
+        ''
+    }
+    else {
+        ' /I"{0}"' -f $nativeTest.Include
+    }
+    $commandLine = 'call "{0}" >nul && cl.exe /nologo /std:c++17 /EHsc /W4 /WX{1} {2} /Fo:"{4}\\" /Fe:"{3}" && "{3}"' -f `
+        $vcvars, $includeArgument, $sourceArguments, $outputPath, $outputDirectory
+    & $env:ComSpec /d /s /c $commandLine
+    if ($LASTEXITCODE -ne 0) {
+        throw ('Portable native test failed: {0}' -f $nativeTest.Name)
+    }
 }
 
-Write-Output 'Portable native cable test passed.'
+Write-Output ('Portable native tests passed: {0}' -f $nativeTests.Count)

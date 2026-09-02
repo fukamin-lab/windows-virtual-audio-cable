@@ -409,10 +409,56 @@ test("kernel wrapper and native test share the portable C++ core", async () => {
     new URL("./native/cable_ring_core_test.cpp", import.meta.url),
     "utf8",
   );
+  const wrapperTest = await readFile(
+    new URL("./native/virtual_cable_transport_test.cpp", import.meta.url),
+    "utf8",
+  );
+  const nativeRunner = await readFile(
+    new URL("./run-native-test.ps1", import.meta.url),
+    "utf8",
+  );
   assert.match(core, /class CableRingCore final/);
   assert.match(core, /ProtectedDropBytes/);
   assert.doesNotMatch(core, /ntddk|windows\.h|std::vector|std::mutex/i);
   assert.match(nativeTest, /shared\/CableRingCore\.h/);
   assert.match(nativeTest, /CableRingCore cableA/);
   assert.match(nativeTest, /CableRingCore cableB/);
+  assert.match(wrapperTest, /driver\/transport\/VirtualCableTransport\.h/);
+  assert.match(wrapperTest, /VirtualCableTransport transport/);
+  assert.match(nativeRunner, /driver\\transport\\VirtualCableTransport\.cpp/);
+  assert.match(nativeRunner, /tests\\native\\kernel_shim/);
+});
+
+test("WaveRT portable helpers remain wired into the production stream", async () => {
+  const stream = await readFile(
+    new URL("../driver/sysvad/EndpointsCommon/minwavertstream.cpp", import.meta.url),
+    "utf8",
+  );
+  const nativeTest = await readFile(
+    new URL("./native/wavert_transport_core_test.cpp", import.meta.url),
+    "utf8",
+  );
+  assert.match(stream, /shared\/WaveRtTransportCore\.h/);
+  assert.match(stream, /wvac::wavert::ComputeFrameAdvance\(/);
+  assert.match(stream, /wvac::wavert::ComputeDmaSegments\(/);
+  assert.match(stream, /wvac::wavert::ShouldResetCableOnRun\(/);
+  assert.match(stream, /wvac::wavert::ShouldResetCableOnStop\(/);
+  assert.match(nativeTest, /shared\/WaveRtTransportCore\.h/);
+  assert.match(nativeTest, /ComputeFrameAdvance\(/);
+  assert.match(nativeTest, /ComputeDmaSegments\(/);
+  assert.match(nativeTest, /IsValidWritePosition\(/);
+});
+
+test("WaveRT rejects non-frame-aligned write and EOS positions", async () => {
+  const streamNode = await readFile(
+    new URL(
+      "../driver/sysvad/EndpointsCommon/MiniportStreamAudioEngineNode.cpp",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    streamNode,
+    /wvac::wavert::IsValidWritePosition\([\s\S]*?_ulCurrentWritePosition,[\s\S]*?m_ulDmaBufferSize,[\s\S]*?wvac::kFrameBytes/u,
+  );
 });

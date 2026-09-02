@@ -16,6 +16,7 @@ Abstract:
 #include "simple.h"
 #include "minwavert.h"
 #include "minwavertstream.h"
+#include "../../../shared/WaveRtTransportCore.h"
 #include "UnittestData.h"
 #define MINWAVERTSTREAM_POOLTAG 'SRWM'
 #define HNSTIME_PER_MILLISECOND 10000
@@ -814,7 +815,10 @@ NTSTATUS CMiniportWaveRTStream::SetCurrentWritePositionInternal(_In_  ULONG _ulC
         return STATUS_INVALID_DEVICE_REQUEST;
     }
 
-    if (_ulCurrentWritePosition > m_ulDmaBufferSize)
+    if (!wvac::wavert::IsValidWritePosition(
+            _ulCurrentWritePosition,
+            m_ulDmaBufferSize,
+            wvac::kFrameBytes))
     {
         return STATUS_INVALID_DEVICE_REQUEST;
     }
