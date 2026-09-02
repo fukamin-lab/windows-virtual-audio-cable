@@ -580,7 +580,8 @@ internal sealed class PlaybackSession : IDisposable
     }
 }
 
-internal delegate void PcmBlockProcessor(ReadOnlySpan<byte> pcm);
+internal delegate void PcmBlockProcessor(ReadOnlySpan<byte> pcm,
+    CancellationToken cancellationToken);
 
 internal interface IPcmBufferPool
 {
@@ -604,11 +605,14 @@ internal sealed class PooledCapturePipeline : IDisposable
     private readonly Channel<CapturedBlock> _queue;
     private readonly BoundedPcmQueueGuard _queueGuard;
     private readonly CaptureSequenceGuard _sequenceGuard = new();
+    private readonly CancellationTokenSource _processorCancellation = new();
+    private readonly object _processorCancellationGate = new();
     private readonly Task _consumer;
     private readonly TimeSpan _disposeTimeout;
     private long _nextSequence;
     private int _failed;
     private int _completionStarted;
+    private bool _processorCancellationDisposed;
     private bool _disposed;
 
     public PooledCapturePipeline(PcmBlockProcessor processor, int maximumItems,
@@ -699,7 +703,18 @@ internal sealed class PooledCapturePipeline : IDisposable
     public async Task CompleteAsync(CancellationToken cancellationToken)
     {
         CompleteWriter();
+        using var registration = cancellationToken.UnsafeRegister(
+            static state => ((PooledCapturePipeline)state!).CancelProcessing(), this);
         await _consumer.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal void CancelProcessing()
+    {
+        lock (_processorCancellationGate)
+        {
+            if (!_processorCancellationDisposed)
+                _processorCancellation.Cancel();
+        }
     }
 
     private void CompleteWriter()
@@ -721,7 +736,8 @@ internal sealed class PooledCapturePipeline : IDisposable
                         MarkFailed();
                         continue;
                     }
-                    _processor(block.Buffer.AsSpan(0, block.Count));
+                    _processor(block.Buffer.AsSpan(0, block.Count),
+                        _processorCancellation.Token);
                 }
                 catch { MarkFailed(); }
                 finally
@@ -746,10 +762,28 @@ internal sealed class PooledCapturePipeline : IDisposable
 
     private void MarkFailed() => Interlocked.Exchange(ref _failed, 1);
 
+    private void DisposeProcessorCancellation()
+    {
+        lock (_processorCancellationGate)
+        {
+            if (_processorCancellationDisposed) return;
+            _processorCancellation.Dispose();
+            _processorCancellationDisposed = true;
+        }
+    }
+
+    private async Task DisposeProcessorCancellationWhenCompleteAsync()
+    {
+        try { await _consumer.ConfigureAwait(false); }
+        catch { }
+        DisposeProcessorCancellation();
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        CancelProcessing();
         CompleteWriter();
         try
         {
@@ -760,6 +794,11 @@ internal sealed class PooledCapturePipeline : IDisposable
             }
         }
         catch { MarkFailed(); }
+        finally
+        {
+            if (_consumer.IsCompleted) DisposeProcessorCancellation();
+            else _ = DisposeProcessorCancellationWhenCompleteAsync();
+        }
     }
 
     private sealed record CapturedBlock(byte[] Buffer, int Count, long Sequence);
@@ -829,6 +868,7 @@ internal sealed class CaptureSession : IDisposable
         }
         catch (TimeoutException)
         {
+            _pipeline.CancelProcessing();
             MarkFailed();
             throw;
         }

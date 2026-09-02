@@ -20,6 +20,12 @@ const runnerSource = fs.readFileSync(path.join(project, 'LiveAudioRunner.cs'), '
 const endpointSource = fs.readFileSync(path.join(project, 'EndpointSet.cs'), 'utf8');
 const streamingSource = fs.readFileSync(path.join(project, 'StreamingSignalAnalysis.cs'), 'utf8');
 const signalSource = fs.readFileSync(path.join(project, 'SignalAnalysis.cs'), 'utf8');
+const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+const proofOperator = path.join(root, 'tests', 'live', 'Wvac.ProofOperator');
+const fixedProcessSource = fs.readFileSync(
+  path.join(proofOperator, 'FixedProcessRunner.cs'), 'utf8');
+const nativeProcessSmokeSource = fs.readFileSync(
+  path.join(proofOperator, 'NativeProcessSmoke.cs'), 'utf8');
 
 test('live harness pins net10 x64 and direct NAudio packages', () => {
   assert.match(csproj, /net10\.0-windows10\.0\.26100\.0/);
@@ -134,6 +140,81 @@ test('digest key transport is a cleared inherited binary pipe and fails closed',
     'binary_bounded_no_text_decode', 'virtual_source_not_production_pipe',
   ]) assert.match(digestKeySource, new RegExp(check));
   assert.match(programSource, /DigestKeyChannelSelfTests\.Run\(\)/);
+});
+
+test('operator docs expose only the anonymous binary digest-key pipe', () => {
+  assert.match(readme, /anonymous binary pipe[\s\S]*WVAC_DEFAULT_DIGEST_KEY_PIPE_HANDLE/iu);
+  assert.doesNotMatch(readme, /\bWVAC_DEFAULT_DIGEST_KEY\b/u);
+  assert.match(
+    readme,
+    /target-absent[\s\S]*exit 4[\s\S]*endpoint_attestation_failure[\s\S]*root_not_found/iu,
+  );
+  assert.match(
+    readme,
+    /defaults[^\n]*unchanged[^\n]*diagnostic[^\n]*(?:endpoint|audio)[^\n]*PASS/iu,
+  );
+});
+
+test('capture analysis cancellation is cooperative with outer Job containment', () => {
+  assert.match(
+    runnerSource,
+    /delegate void PcmBlockProcessor\(ReadOnlySpan<byte> pcm,\s*CancellationToken cancellationToken\)/u,
+  );
+  assert.match(runnerSource, /CancellationTokenSource _processorCancellation/u);
+  assert.match(
+    runnerSource,
+    /_processor\(block\.Buffer\.AsSpan\(0, block\.Count\),\s*_processorCancellation\.Token\)/u,
+  );
+  assert.match(runnerSource, /CancelProcessing\(\)/u);
+  assert.match(
+    streamingSource,
+    /Process\(ReadOnlySpan<byte> pcm, CancellationToken cancellationToken\)/u,
+  );
+  assert.match(streamingSource, /RunAnalysisCancellation\(\)/u);
+  assert.match(streamingSource, /streaming_pipeline_analysis_cancellation_drained/u);
+  assert.match(
+    streamingSource,
+    /RunAnalysisCancellation\(\)[\s\S]*?analysis\.Process\(pcm, cancellationToken\)[\s\S]*?OperationCanceledException/u,
+  );
+
+  assert.match(
+    fixedProcessSource,
+    /FixedProcessOperation\.LiveAudioTrialVerify,[\s\S]*FixedExecutable\.LiveAudio/u,
+  );
+  assert.match(
+    fixedProcessSource,
+    /LimitFlags = NativeMethods\.JobObjectLimitKillOnJobClose/u,
+  );
+  assert.match(nativeProcessSmokeSource, /FixedProcessOperation\.NativeSmokeCancellation/u);
+  assert.match(
+    nativeProcessSmokeSource,
+    /!result\.ProcessMayBeAlive[\s\S]*!result\.ExitDrainUncertain/u,
+  );
+  assert.match(
+    fixedProcessSource,
+    /RunNativeSmokeCancellationWithReadySignalAsync[\s\S]*FixedProcessOperation\.NativeSmokeCancellation/u,
+  );
+  assert.match(nativeProcessSmokeSource, /NativeSmokeCancellationReadyLine/u);
+  assert.match(
+    nativeProcessSmokeSource,
+    /void CancelOnReady\(ReadOnlyMemory<byte> firstLine\)[\s\S]*local\.Cancel\(\)/u,
+  );
+  assert.match(nativeProcessSmokeSource, /RunNativeSmokeCancellationWithReadySignalAsync/u);
+  assert.match(nativeProcessSmokeSource, /WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_NAME/u);
+  assert.match(nativeProcessSmokeSource, /CompareObjectHandles/u);
+  assert.match(nativeProcessSmokeSource, /ErrorNotSameObject\s*=\s*1656/u);
+  assert.match(
+    nativeProcessSmokeSource,
+    /LastTerminationObservedActiveProcesses[\s\S]*?before\.ActiveProcesses > 0/u,
+  );
+  assert.match(
+    nativeProcessSmokeSource,
+    /readySignalCount == 1 &&\s*jobs\.LastTerminationObservedActiveProcesses/u,
+  );
+  assert.doesNotMatch(
+    nativeProcessSmokeSource,
+    /CancelAfter\(TimeSpan\.FromMilliseconds\(300\)\)/u,
+  );
 });
 
 test('snapshot digest has a canonical privacy-safe full inventory contract', () => {

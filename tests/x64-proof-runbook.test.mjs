@@ -265,6 +265,14 @@ test("runbook fixes all 18 case-specific real trials in short to 5m to 30m order
   assert.match(runbook, /`order`, `id`, `stageOrder`, `stage`, `mode`, `case`, `seconds`, `observerDurationMilliseconds`, `verifyReceiptId` and `observerReceiptId`/u);
   assert.match(runbook, /828c7da9273fca8bbf276c95f7555bd29de85b4ddf127866e80df752f91229b6/u);
   assert.match(runbook, /trialMatrixSha256/u);
+  assert.match(
+    runbook,
+    /fixed first trial is exactly `short-shared-a`.*order 1.*shared mode.*Cable A.*10 seconds.*60,000 ms observer/isu,
+  );
+  assert.match(
+    runbook,
+    /streaming_pipeline_analysis_cancellation_drained=true.*without a manual release.*zeroized and drained[\s\S]*kill-on-close Job.*native cancellation smoke.*child tree is empty/isu,
+  );
 });
 
 test("every real trial has a distinct observer and receipt bound to real elapsed proof", () => {

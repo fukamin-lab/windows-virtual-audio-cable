@@ -1016,7 +1016,11 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.NativeSmokeRoundTrip or
             FixedProcessOperation.NativeSmokeTimeout or
             FixedProcessOperation.NativeSmokeCancellation =>
-                ["DOTNET_ROOT_X64", "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_HANDLE"],
+                [
+                    "DOTNET_ROOT_X64",
+                    "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_HANDLE",
+                    "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_NAME",
+                ],
             _ => throw new OperatorException(OperatorReason.ProcessRejected),
         };
 
@@ -1036,6 +1040,9 @@ internal static class FixedProcessCatalog
         return name.StartsWith("WVAC_", StringComparison.OrdinalIgnoreCase) &&
             !name.Equals(
                 "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_HANDLE",
+                StringComparison.OrdinalIgnoreCase) &&
+            !name.Equals(
+                "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_NAME",
                 StringComparison.OrdinalIgnoreCase);
     }
 
@@ -1416,6 +1423,31 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
         if (request.Operation is not (
                 FixedProcessOperation.ChappyInstallObserver or
                 FixedProcessOperation.ChappyTrialObserver))
+        {
+            CryptographicOperations.ZeroMemory(request.Stdin);
+            CryptographicOperations.ZeroMemory(request.Secret);
+            return Empty(ProcessExecutionStatus.Rejected);
+        }
+        try
+        {
+            return await RunCoreAsync(request, cancellationToken, onFirstStdoutLine)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(request.Stdin);
+            CryptographicOperations.ZeroMemory(request.Secret);
+        }
+    }
+
+    internal async ValueTask<ProcessExecutionResult>
+        RunNativeSmokeCancellationWithReadySignalAsync(
+            FixedProcessRequest request,
+            Action<ReadOnlyMemory<byte>> onFirstStdoutLine,
+            CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(onFirstStdoutLine);
+        if (request.Operation != FixedProcessOperation.NativeSmokeCancellation)
         {
             CryptographicOperations.ZeroMemory(request.Stdin);
             CryptographicOperations.ZeroMemory(request.Secret);

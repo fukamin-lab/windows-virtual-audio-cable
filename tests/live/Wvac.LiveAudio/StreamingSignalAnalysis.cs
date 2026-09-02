@@ -692,8 +692,11 @@ internal sealed class StreamingSignalAnalysis : IDisposable
 
     public long PeakRetainedPcmBytes => _peakRetainedBytes;
 
-    public void Process(ReadOnlySpan<byte> pcm)
+    public void Process(ReadOnlySpan<byte> pcm) => Process(pcm, CancellationToken.None);
+
+    public void Process(ReadOnlySpan<byte> pcm, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_failed || pcm.Length == 0)
         {
@@ -710,7 +713,7 @@ internal sealed class StreamingSignalAnalysis : IDisposable
             pcm.Length / EndpointSet.BytesPerFrame);
         if (_expectedCable is null)
         {
-            AccumulateSilence(pcm);
+            AccumulateSilence(pcm, cancellationToken);
             return;
         }
 
@@ -724,14 +727,15 @@ internal sealed class StreamingSignalAnalysis : IDisposable
             consumedBytes = copy;
             if (_alignmentBytes == alignment.Length)
             {
-                EstablishAlignment();
+                EstablishAlignment(cancellationToken);
             }
         }
 
         if (_alignmentEstablished && consumedBytes < pcm.Length)
         {
             ProcessAligned(pcm[consumedBytes..],
-                chunkStartFrame + consumedBytes / EndpointSet.BytesPerFrame);
+                chunkStartFrame + consumedBytes / EndpointSet.BytesPerFrame,
+                cancellationToken);
         }
     }
 
@@ -816,15 +820,16 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         return buffer;
     }
 
-    private void EstablishAlignment()
+    private void EstablishAlignment(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (_alignmentEstablished || _expectedCable is null || _alignmentBuffer is null)
         {
             return;
         }
         var available = _alignmentBuffer.AsSpan(0, _alignmentBytes);
         var alignment = FindAlignment(available, _expectedCable.Value,
-            _maximumAlignmentFrames, _signalProfile);
+            _maximumAlignmentFrames, _signalProfile, cancellationToken);
         if (alignment < SearchRadiusFrames)
         {
             _failed = true;
@@ -836,15 +841,18 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         _leadingFrames = alignment;
         _leadingSilence = SignalAnalyzer.MeasureSilence(
             available[..(alignment * EndpointSet.BytesPerFrame)]);
+        cancellationToken.ThrowIfCancellationRequested();
         _windowCaptureStart = alignment - SearchRadiusFrames;
-        ProcessAligned(available, 0);
+        ProcessAligned(available, 0, cancellationToken);
         CryptographicOperations.ZeroMemory(_alignmentBuffer);
         _currentRetainedBytes -= _alignmentBuffer.Length;
         _alignmentBuffer = null;
     }
 
-    private void ProcessAligned(ReadOnlySpan<byte> pcm, long absoluteStartFrame)
+    private void ProcessAligned(ReadOnlySpan<byte> pcm, long absoluteStartFrame,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (_failed || pcm.IsEmpty)
         {
             return;
@@ -862,6 +870,7 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         var remaining = pcm;
         while (!remaining.IsEmpty && _nextWindow < ExpectedWindowCount)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var bufferedFrames = _windowCaptureBytes / EndpointSet.BytesPerFrame;
             var bufferEnd = _windowCaptureStart + bufferedFrames;
             if (sourceFrame < _windowCaptureStart)
@@ -896,7 +905,7 @@ internal sealed class StreamingSignalAnalysis : IDisposable
             }
             if (sourceFrame == requiredEnd)
             {
-                EvaluateCurrentWindow();
+                EvaluateCurrentWindow(cancellationToken);
                 PrepareNextWindow();
             }
         }
@@ -912,19 +921,21 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         return checked(_alignmentFrames + expectedStart + count + SearchRadiusFrames);
     }
 
-    private void EvaluateAvailableWindows()
+    private void EvaluateAvailableWindows(CancellationToken cancellationToken = default)
     {
         while (!_failed && _nextWindow < ExpectedWindowCount &&
                _windowCaptureStart + _windowCaptureBytes / EndpointSet.BytesPerFrame >=
                RequiredWindowEnd(_nextWindow))
         {
-            EvaluateCurrentWindow();
+            cancellationToken.ThrowIfCancellationRequested();
+            EvaluateCurrentWindow(cancellationToken);
             PrepareNextWindow();
         }
     }
 
-    private void EvaluateCurrentWindow()
+    private void EvaluateCurrentWindow(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var expectedStart = (long)_nextWindow * _windowFrames;
         var frames = checked((int)Math.Min((long)_windowFrames,
             _expectedFrames - expectedStart));
@@ -933,11 +944,12 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         try
         {
             DeterministicSignal.Fill(_expectedCable!.Value, expectedStart, own, _signalProfile);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            var lag = FindWindowLag(_windowCapture!, own, frames);
+            var lag = FindWindowLag(_windowCapture!, own, frames, cancellationToken);
             var capturedOffset = checked((SearchRadiusFrames + lag) * EndpointSet.BytesPerFrame);
             var captured = _windowCapture.AsSpan(capturedOffset, ownBytes);
-            var statistics = MetricAccumulator.Measure(captured, own);
+            var statistics = MetricAccumulator.Measure(captured, own, cancellationToken);
             var exact = captured.SequenceEqual(own);
             _global.Add(statistics);
             _minimumWindowCorrelation = Math.Min(_minimumWindowCorrelation,
@@ -959,7 +971,8 @@ internal sealed class StreamingSignalAnalysis : IDisposable
 
             if (_oppositeCable is not null)
             {
-                var leak = AnalyzeOppositeLeak(captured, frames, expectedStart);
+                var leak = AnalyzeOppositeLeak(captured, frames, expectedStart,
+                    cancellationToken);
                 _windowsIsolationPass &= leak.Passed;
                 _windowsIntegrityPass &= leak.GenericIntegrityPass;
                 if (double.IsFinite(leak.MaximumAbsoluteOppositeCoefficient))
@@ -981,7 +994,7 @@ internal sealed class StreamingSignalAnalysis : IDisposable
     }
 
     private static int FindWindowLag(byte[] capturedWindow, ReadOnlySpan<byte> expected,
-        int frames)
+        int frames, CancellationToken cancellationToken = default)
     {
         var markerFrames = Math.Min(MarkerFrames, frames);
         var markerBytes = markerFrames * EndpointSet.BytesPerFrame;
@@ -989,9 +1002,11 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         var bestLag = 0;
         for (var lag = -SearchRadiusFrames; lag <= SearchRadiusFrames; lag++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var offset = (SearchRadiusFrames + lag) * EndpointSet.BytesPerFrame;
             var candidate = capturedWindow.AsSpan(offset, markerBytes);
-            var correlation = MetricAccumulator.Measure(candidate, expected[..markerBytes]).Correlation;
+            var correlation = MetricAccumulator.Measure(candidate, expected[..markerBytes],
+                cancellationToken).Correlation;
             if (correlation > bestCorrelation)
             {
                 bestCorrelation = correlation;
@@ -1005,7 +1020,7 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         double MaximumAbsoluteOppositeCoefficient, bool Passed, bool GenericIntegrityPass);
 
     private OppositeLeakAnalysis AnalyzeOppositeLeak(ReadOnlySpan<byte> captured, int frames,
-        long expectedStart)
+        long expectedStart, CancellationToken cancellationToken = default)
     {
         var maximum = 0d;
         var isolationPass = true;
@@ -1013,6 +1028,7 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         var blockCount = (frames + OppositeLeakBlockFrames - 1) / OppositeLeakBlockFrames;
         for (var block = 0; block < blockCount; block++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var blockStart = block * OppositeLeakBlockFrames;
             var blockFrames = Math.Min(OppositeLeakBlockFrames, frames - blockStart);
             var offset = blockStart * EndpointSet.BytesPerFrame;
@@ -1045,7 +1061,8 @@ internal sealed class StreamingSignalAnalysis : IDisposable
             isolationPass &= blockLeak.Valid;
 
             var own = _ownScratch!.AsSpan(offset, bytes);
-            var blockIntegrity = MetricAccumulator.Measure(captured.Slice(offset, bytes), own);
+            var blockIntegrity = MetricAccumulator.Measure(captured.Slice(offset, bytes), own,
+                cancellationToken);
             genericIntegrityPass &= PassesWindow(blockIntegrity,
                 captured.Slice(offset, bytes).SequenceEqual(own), lag: 0,
                 exclusive: _exclusive);
@@ -1156,7 +1173,8 @@ internal sealed class StreamingSignalAnalysis : IDisposable
     }
 
     private static int FindAlignment(ReadOnlySpan<byte> captured, int cable,
-        int maximumAlignmentFrames, SignalProfile signalProfile)
+        int maximumAlignmentFrames, SignalProfile signalProfile,
+        CancellationToken cancellationToken = default)
     {
         var capturedFrames = captured.Length / EndpointSet.BytesPerFrame;
         var maximum = Math.Min(maximumAlignmentFrames, capturedFrames - MarkerFrames);
@@ -1174,16 +1192,17 @@ internal sealed class StreamingSignalAnalysis : IDisposable
             var bestCorrelation = double.NegativeInfinity;
             for (var lag = 0; lag <= maximum; lag++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var candidate = captured.Slice(lag * EndpointSet.BytesPerFrame, coarseBytes);
-                var coarse = MetricAccumulator.Measure(candidate, marker.AsSpan(0, coarseBytes))
-                    .Correlation;
+                var coarse = MetricAccumulator.Measure(candidate, marker.AsSpan(0, coarseBytes),
+                    cancellationToken).Correlation;
                 if (coarse < 0.70)
                 {
                     continue;
                 }
                 var full = MetricAccumulator.Measure(
-                    captured.Slice(lag * EndpointSet.BytesPerFrame, marker.Length), marker)
-                    .Correlation;
+                    captured.Slice(lag * EndpointSet.BytesPerFrame, marker.Length), marker,
+                    cancellationToken).Correlation;
                 if (full > bestCorrelation)
                 {
                     bestCorrelation = full;
@@ -1198,10 +1217,13 @@ internal sealed class StreamingSignalAnalysis : IDisposable
         }
     }
 
-    private void AccumulateSilence(ReadOnlySpan<byte> pcm)
+    private void AccumulateSilence(ReadOnlySpan<byte> pcm,
+        CancellationToken cancellationToken = default)
     {
         for (var offset = 0; offset < pcm.Length; offset += 2)
         {
+            if ((offset & 0x0fff) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
             var sample = BinaryPrimitives.ReadInt16LittleEndian(pcm[offset..]);
             _silencePeak = Math.Max(_silencePeak, Math.Abs((int)sample));
             _silenceEnergy += (double)sample * sample;
@@ -1292,12 +1314,14 @@ internal sealed class StreamingSignalAnalysis : IDisposable
             double.IsFinite(Rmse) && double.IsFinite(SnrDb);
 
         public static MetricAccumulator Measure(ReadOnlySpan<byte> captured,
-            ReadOnlySpan<byte> expected)
+            ReadOnlySpan<byte> expected, CancellationToken cancellationToken = default)
         {
             var result = new MetricAccumulator();
             var bytes = Math.Min(captured.Length, expected.Length);
             for (var offset = 0; offset + 1 < bytes; offset += 2)
             {
+                if ((offset & 0x0fff) == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
                 var actual = BinaryPrimitives.ReadInt16LittleEndian(captured[offset..]);
                 var wanted = BinaryPrimitives.ReadInt16LittleEndian(expected[offset..]);
                 result.Dot += (double)actual * wanted;
@@ -1759,6 +1783,8 @@ internal static class StreamingSelfTests
                 pipeline.ProductionConstantsDrained,
             streaming_pipeline_sequence_exact_once = pipeline.SequenceExactOnce,
             streaming_pipeline_buffers_zeroized = pipeline.BuffersZeroized,
+            streaming_pipeline_analysis_cancellation_drained =
+                pipeline.AnalysisCancellationDrained,
             streaming_pipeline_dispose_bounded = pipeline.DisposeBounded,
             streaming_playback_timeout_typed_and_bounded = playbackDeadlineBounded,
             streaming_retained_bound = retainedBound,
@@ -1805,7 +1831,8 @@ internal static class StreamingSelfTests
         bool ItemOverflowDrained, bool ByteOverflowDrained,
         bool WriterCompletionRaceDrained, bool AnalysisThrowDrained,
         bool CompletionFirstRejected, bool ProductionConstantsDrained,
-        bool SequenceExactOnce, bool BuffersZeroized, bool DisposeBounded);
+        bool SequenceExactOnce, bool BuffersZeroized,
+        bool AnalysisCancellationDrained, bool DisposeBounded);
 
     private static bool TestPlaybackDeadline()
     {
@@ -1841,17 +1868,69 @@ internal static class StreamingSelfTests
         var throwing = RunAnalysisThrowDrain();
         var completionFirst = RunCompletionFirstRejection();
         var production = RunProductionConstantsPipeline();
+        var analysisCancellation = RunAnalysisCancellation();
         var disposeBounded = RunBoundedDispose();
         var zeroized = item.BuffersZeroized && bytes.BuffersZeroized &&
             writer.BuffersZeroized && throwing.BuffersZeroized &&
             completionFirst.BuffersZeroized && production.BuffersZeroized;
         var passed = item.Passed && bytes.Passed && writer.Passed && throwing.Passed &&
             completionFirst.Passed && production.Passed && throwing.SequenceExactOnce &&
-            production.SequenceExactOnce && zeroized && disposeBounded;
+            production.SequenceExactOnce && zeroized && analysisCancellation &&
+            disposeBounded;
         return new PipelineSelfTestResult(passed, item.Passed, bytes.Passed, writer.Passed,
             throwing.Passed, completionFirst.Passed, production.Passed,
             throwing.SequenceExactOnce && production.SequenceExactOnce, zeroized,
-            disposeBounded);
+            analysisCancellation, disposeBounded);
+    }
+
+    private static bool RunAnalysisCancellation()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var analysis = new StreamingSignalAnalysis(
+            expectedCable: null,
+            oppositeCable: null,
+            expectedFrames: 2,
+            exclusive: false);
+        var pool = new InspectablePcmBufferPool();
+        var cancellationObserved = 0;
+        var pipeline = new PooledCapturePipeline((pcm, cancellationToken) =>
+        {
+            entered.Set();
+            cancellationToken.WaitHandle.WaitOne();
+            try
+            {
+                analysis.Process(pcm, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                Interlocked.Exchange(ref cancellationObserved, 1);
+                throw;
+            }
+        }, maximumItems: 2, maximumQueuedBytes: 16, maximumBlockBytes: 8, pool,
+            disposeTimeout: TimeSpan.FromSeconds(2));
+        var source = new byte[8];
+        source.AsSpan().Fill(0x7b);
+        try
+        {
+            if (!pipeline.TrySubmit(source, source.Length) ||
+                !entered.Wait(TimeSpan.FromSeconds(2)))
+            {
+                return false;
+            }
+            var started = Stopwatch.GetTimestamp();
+            pipeline.Dispose();
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            return elapsed < TimeSpan.FromSeconds(1) &&
+                Volatile.Read(ref cancellationObserved) == 1 &&
+                !pipeline.DisposeTimedOut && pipeline.Failed &&
+                pipeline.OutstandingBytes == 0 && pipeline.OutstandingItems == 0 &&
+                pool.AllReturnedZero && pool.RentedCount == pool.ReturnedCount;
+        }
+        finally
+        {
+            pipeline.Dispose();
+            CryptographicOperations.ZeroMemory(source);
+        }
     }
 
     private static bool RunBoundedDispose()
@@ -1859,7 +1938,7 @@ internal static class StreamingSelfTests
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var pool = new InspectablePcmBufferPool();
-        var pipeline = new PooledCapturePipeline(_ =>
+        var pipeline = new PooledCapturePipeline((_, _) =>
         {
             entered.Set();
             release.Wait();
@@ -1902,7 +1981,7 @@ internal static class StreamingSelfTests
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var pool = new InspectablePcmBufferPool();
-        using var pipeline = new PooledCapturePipeline(_ =>
+        using var pipeline = new PooledCapturePipeline((_, _) =>
         {
             entered.Set();
             if (!release.Wait(TimeSpan.FromSeconds(5)))
@@ -1935,7 +2014,8 @@ internal static class StreamingSelfTests
     {
         var pool = new InspectablePcmBufferPool();
         var processed = 0;
-        using var pipeline = new PooledCapturePipeline(_ => Interlocked.Increment(ref processed),
+        using var pipeline = new PooledCapturePipeline((_, _) =>
+            Interlocked.Increment(ref processed),
             maximumItems: 2,
             maximumQueuedBytes: 16, maximumBlockBytes: 8, pool);
         using var start = new ManualResetEventSlim();
@@ -1971,7 +2051,7 @@ internal static class StreamingSelfTests
     private static PipelineFixtureResult RunCompletionFirstRejection()
     {
         var pool = new InspectablePcmBufferPool();
-        using var pipeline = new PooledCapturePipeline(_ =>
+        using var pipeline = new PooledCapturePipeline((_, _) =>
             throw new InvalidOperationException("completed writer must not dispatch"),
             maximumItems: 2, maximumQueuedBytes: 16, maximumBlockBytes: 8, pool);
         var source = new byte[8];
@@ -1996,7 +2076,7 @@ internal static class StreamingSelfTests
         var pool = new InspectablePcmBufferPool();
         var processedBytes = 0;
         var values = new List<short>();
-        using var pipeline = new PooledCapturePipeline(pcm =>
+        using var pipeline = new PooledCapturePipeline((pcm, _) =>
         {
             Interlocked.Add(ref processedBytes, pcm.Length);
             lock (values) values.Add(BinaryPrimitives.ReadInt16LittleEndian(pcm));
@@ -2034,7 +2114,7 @@ internal static class StreamingSelfTests
         var pool = new InspectablePcmBufferPool();
         var values = new List<short>();
         var calls = 0;
-        using var pipeline = new PooledCapturePipeline(pcm =>
+        using var pipeline = new PooledCapturePipeline((pcm, _) =>
         {
             var value = BinaryPrimitives.ReadInt16LittleEndian(pcm);
             lock (values) values.Add(value);

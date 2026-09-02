@@ -297,6 +297,8 @@ Only after the exact four-role gate passes, wait for the install-window observer
 & $liveHarness selftest
 ```
 
+The self-test must report `streaming_pipeline_analysis_cancellation_drained=true`: the capture pipeline owns the processor cancellation token, and after cancellation the real `StreamingSignalAnalysis.Process` exits through `OperationCanceledException` without a manual release while queued PCM is zeroized and drained. This proves the production analysis callback receives cancellation; it does not claim timing proof for every inner loop during real-device capture. It also retains the uncooperative-stall bound. Every production LiveAudio trial is launched by the same fixed runner inside a kill-on-close Job; the deterministic native cancellation smoke must observe at least one active process immediately before terminating that Job, then prove the cancelled child tree is empty with no process or exit-drain uncertainty. In-process cancellation failure or uncertain outer Job containment aborts before a PASS receipt.
+
 The real trial matrix is fixed below. `Payload total` is real analyzer payload time; each row also has its own observer window and receipt overhead.
 
 | Stage order | Stage | Trial orders | Seconds per trial | Observer ms per trial | Payload total | Observer-window total |
@@ -312,6 +314,8 @@ For every row below, first start a fresh ChappyJoin observer in a separate proce
 ```
 
 Capture the observer READY JSON synchronously into that trial's private observer receipt and wait for READY before starting the corresponding verify command. For every command, `$selectorPath` resolves to the same protected private selector captured from this install; `Get-Content` is piped only to the child stdin and is never separately emitted. Run exactly these 18 commands, once each and in this order. Each command uses one case and `--selector-stdin`; `--case all` is rejected by the attested path. Selector-free `verify` is diagnostic-only and can return only `diagnostic_verify_pass`, never the required proof status:
+
+The fixed first trial is exactly `short-shared-a`: order 1, shared mode, Cable A case, 10 seconds, with its own 60,000 ms observer. No other row may start first or substitute for it.
 
 ```powershell
 # Stage 1: short, trials 1-6

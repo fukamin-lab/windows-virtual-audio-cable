@@ -20,6 +20,18 @@ internal static class NativeProcessSmoke
     private const string InternalDescendant = "--internal-native-smoke-descendant";
     private const string DescendantSchema = "WVAC_PROOF_OPERATOR_NATIVE_SMOKE_DESCENDANT_V1";
     private const string FixedStderr = "wvac-native-smoke-stderr-v1\n";
+    private const string NativeSmokeCancellationReadyLine =
+        "WVAC_PROOF_OPERATOR_NATIVE_SMOKE_CANCELLATION_READY_V1\n";
+    private const string SentinelHandleEnvironment =
+        "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_HANDLE";
+    private const string SentinelNameEnvironment =
+        "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_NAME";
+    private const string SentinelNamePrefix =
+        @"Local\WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_";
+    private const int ErrorInvalidHandle = 6;
+    private const int ErrorAlreadyExists = 183;
+    private const int ErrorNotSameObject = 1656;
+    private const uint Synchronize = 0x00100000;
 
     internal static bool IsOptInCommand(string[] args) =>
         args.AsSpan().SequenceEqual([PublicCommand, PublicOptIn]);
@@ -58,8 +70,10 @@ internal static class NativeProcessSmoke
         string evidence = StrictJson.Sha256Hex([]);
         try
         {
-            using SafeKernelObjectHandle sentinel = CreateInheritableSentinel();
-            NativeSmokeLocationResolver locations = new(sentinel.DangerousGetHandle());
+            using NativeSmokeSentinel sentinel = CreateInheritableSentinel();
+            NativeSmokeLocationResolver locations = new(
+                sentinel.Handle.DangerousGetHandle(),
+                sentinel.Name);
             NativeSmokeBindingVerifier bindings = new(locations.ExecutablePath);
             RecordingJobFactory jobs = new();
             FixedProcessRunner runner = new(
@@ -117,10 +131,11 @@ internal static class NativeProcessSmoke
     private static int RunChild(string[] args)
     {
         bool roundTrip = IsExactRoundTripArguments(args);
-        bool terminal = args.AsSpan().SequenceEqual(
-                [InternalChild, FixedProcessCatalog.NativeSmokeChildSchema, "timeout"]) ||
-            args.AsSpan().SequenceEqual(
-                [InternalChild, FixedProcessCatalog.NativeSmokeChildSchema, "cancellation"]);
+        bool timeoutTerminal = args.AsSpan().SequenceEqual(
+            [InternalChild, FixedProcessCatalog.NativeSmokeChildSchema, "timeout"]);
+        bool cancellationTerminal = args.AsSpan().SequenceEqual(
+            [InternalChild, FixedProcessCatalog.NativeSmokeChildSchema, "cancellation"]);
+        bool terminal = timeoutTerminal || cancellationTerminal;
         if (!roundTrip && !terminal)
         {
             return 2;
@@ -144,6 +159,20 @@ internal static class NativeProcessSmoke
 
             if (terminal)
             {
+                if (cancellationTerminal)
+                {
+                    byte[] ready = Encoding.UTF8.GetBytes(NativeSmokeCancellationReadyLine);
+                    try
+                    {
+                        Stream stdout = Console.OpenStandardOutput();
+                        stdout.Write(ready);
+                        stdout.Flush();
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(ready);
+                    }
+                }
                 Thread.Sleep(Timeout.InfiniteTimeSpan);
                 return 4;
             }
@@ -315,17 +344,44 @@ internal static class NativeProcessSmoke
         byte[] secret = RandomNumberGenerator.GetBytes(32);
         using CancellationTokenSource local = CancellationTokenSource.CreateLinkedTokenSource(
             outerCancellation);
-        if (cancel)
+        int readySignalCount = 0;
+        void CancelOnReady(ReadOnlyMemory<byte> firstLine)
         {
-            local.CancelAfter(TimeSpan.FromMilliseconds(300));
+            byte[] expected = Encoding.UTF8.GetBytes(NativeSmokeCancellationReadyLine);
+            try
+            {
+                if (!firstLine.Span.SequenceEqual(expected) ||
+                    Interlocked.CompareExchange(ref readySignalCount, 1, 0) != 0)
+                {
+                    return;
+                }
+                try
+                {
+                    local.Cancel();
+                }
+                catch
+                {
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(expected);
+            }
         }
         try
         {
-            using ProcessExecutionResult result = await runner.RunAsync(
-                FixedProcessCatalog.Create(operation, secret),
-                local.Token).ConfigureAwait(false);
+            using ProcessExecutionResult result = cancel
+                ? await runner.RunNativeSmokeCancellationWithReadySignalAsync(
+                    FixedProcessCatalog.Create(operation, secret),
+                    CancelOnReady,
+                    local.Token).ConfigureAwait(false)
+                : await runner.RunAsync(
+                    FixedProcessCatalog.Create(operation, secret),
+                    local.Token).ConfigureAwait(false);
             return result.Status == expectedStatus && !result.ProcessMayBeAlive &&
-                !result.ExitDrainUncertain && result.ProcessMayHaveRun && jobs.LastFinalAccountingZero;
+                !result.ExitDrainUncertain && result.ProcessMayHaveRun && jobs.LastFinalAccountingZero &&
+                (!cancel || readySignalCount == 1 &&
+                    jobs.LastTerminationObservedActiveProcesses);
         }
         finally
         {
@@ -393,7 +449,8 @@ internal static class NativeProcessSmoke
         string[] allowed =
         [
             "DOTNET_ROOT_X64",
-            "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_HANDLE",
+            SentinelHandleEnvironment,
+            SentinelNameEnvironment,
         ];
         string[] names = Environment.GetEnvironmentVariables().Keys.Cast<string>().ToArray();
         return allowed.All(required => names.Contains(required, StringComparer.OrdinalIgnoreCase)) &&
@@ -402,12 +459,58 @@ internal static class NativeProcessSmoke
 
     private static bool ValidateAndClearSentinel()
     {
-        string? raw = Environment.GetEnvironmentVariable(
-            "WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_HANDLE");
-        Environment.SetEnvironmentVariable("WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_HANDLE", null);
-        return raw is not null &&
-            long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out long value) &&
-            value > 0 && !NativeMethods.GetHandleInformation(new IntPtr(value), out _);
+        string? rawHandle = Environment.GetEnvironmentVariable(SentinelHandleEnvironment);
+        string? name = Environment.GetEnvironmentVariable(SentinelNameEnvironment);
+        Environment.SetEnvironmentVariable(SentinelHandleEnvironment, null);
+        Environment.SetEnvironmentVariable(SentinelNameEnvironment, null);
+        if (rawHandle is null || !IsSentinelName(name) ||
+            !long.TryParse(
+                rawHandle,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out long value) ||
+            value <= 0 || value != new IntPtr(value).ToInt64())
+        {
+            return false;
+        }
+
+        IntPtr candidate = new(value);
+        bool candidateWasValid = NativeMethods.GetHandleInformation(candidate, out _);
+        int candidateError = Marshal.GetLastPInvokeError();
+        if (!candidateWasValid && candidateError != ErrorInvalidHandle)
+        {
+            return false;
+        }
+
+        using SafeKernelObjectHandle namedEvent = NativeMethods.OpenEventW(
+            Synchronize,
+            inheritHandle: false,
+            name!);
+        if (namedEvent.IsInvalid)
+        {
+            return false;
+        }
+
+        IntPtr opened = namedEvent.DangerousGetHandle();
+        if (!candidateWasValid || opened == candidate)
+        {
+            return true;
+        }
+
+        bool sameObject = NativeMethods.CompareObjectHandles(candidate, opened);
+        int compareError = Marshal.GetLastPInvokeError();
+        return !sameObject && compareError == ErrorNotSameObject;
+    }
+
+    private static bool IsSentinelName(string? name)
+    {
+        if (name is null || !name.StartsWith(SentinelNamePrefix, StringComparison.Ordinal) ||
+            name.Length != SentinelNamePrefix.Length + 32)
+        {
+            return false;
+        }
+        return name.AsSpan(SentinelNamePrefix.Length).IndexOfAnyExcept(
+            "0123456789abcdef") < 0;
     }
 
     private static bool IsCurrentProcessInJob() => NativeMethods.IsProcessInJob(
@@ -495,19 +598,40 @@ internal static class NativeProcessSmoke
         }
     }
 
-    private static SafeKernelObjectHandle CreateInheritableSentinel()
+    private static NativeSmokeSentinel CreateInheritableSentinel()
     {
+        string name = SentinelNamePrefix + Guid.NewGuid().ToString("N");
         SecurityAttributes attributes = new()
         {
             Length = checked((uint)Marshal.SizeOf<SecurityAttributes>()),
             InheritHandle = true,
         };
-        IntPtr raw = NativeMethods.CreateEventW(ref attributes, true, false, null);
+        IntPtr raw = NativeMethods.CreateEventW(ref attributes, true, false, name);
         if (raw == IntPtr.Zero)
         {
             throw new OperatorException(OperatorReason.ProcessStartFailed);
         }
-        return new SafeKernelObjectHandle(raw, ownsHandle: true);
+        SafeKernelObjectHandle handle = new(raw, ownsHandle: true);
+        if (Marshal.GetLastPInvokeError() == ErrorAlreadyExists ||
+            !VerifySentinelIdentity(handle, name))
+        {
+            handle.Dispose();
+            throw new OperatorException(OperatorReason.ProcessStartFailed);
+        }
+        return new NativeSmokeSentinel(handle, name);
+    }
+
+    private static bool VerifySentinelIdentity(
+        SafeKernelObjectHandle sentinel,
+        string name)
+    {
+        using SafeKernelObjectHandle opened = NativeMethods.OpenEventW(
+            Synchronize,
+            inheritHandle: false,
+            name);
+        return !opened.IsInvalid && NativeMethods.CompareObjectHandles(
+            sentinel.DangerousGetHandle(),
+            opened.DangerousGetHandle());
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -518,14 +642,27 @@ internal static class NativeProcessSmoke
         [MarshalAs(UnmanagedType.Bool)] internal bool InheritHandle;
     }
 
+    private sealed class NativeSmokeSentinel(
+        SafeKernelObjectHandle handle,
+        string name) : IDisposable
+    {
+        internal SafeKernelObjectHandle Handle { get; } = handle;
+
+        internal string Name { get; } = name;
+
+        public void Dispose() => Handle.Dispose();
+    }
+
     private sealed class NativeSmokeLocationResolver : IFixedProcessLocationResolver
     {
         private readonly string _sentinel;
+        private readonly string _sentinelName;
 
-        internal NativeSmokeLocationResolver(IntPtr sentinel)
+        internal NativeSmokeLocationResolver(IntPtr sentinel, string sentinelName)
         {
             ExecutablePath = Path.GetFullPath(Environment.ProcessPath ?? string.Empty);
             _sentinel = sentinel.ToInt64().ToString(CultureInfo.InvariantCulture);
+            _sentinelName = sentinelName;
         }
 
         internal string ExecutablePath { get; }
@@ -551,7 +688,8 @@ internal static class NativeProcessSmoke
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["DOTNET_ROOT_X64"] = dotnetRoot,
-                    ["WVAC_PROOF_OPERATOR_SMOKE_SENTINEL_HANDLE"] = _sentinel,
+                    [SentinelHandleEnvironment] = _sentinel,
+                    [SentinelNameEnvironment] = _sentinelName,
                 });
         }
     }
@@ -928,8 +1066,11 @@ internal static class NativeProcessSmoke
 
         internal bool AllFinalAccountingZero { get; private set; } = true;
 
+        internal bool LastTerminationObservedActiveProcesses { get; private set; }
+
         public IKillOnCloseJob? TryCreate()
         {
+            LastTerminationObservedActiveProcesses = false;
             IKillOnCloseJob? inner = _inner.TryCreate();
             return inner is null ? null : new RecordingJob(this, inner);
         }
@@ -942,8 +1083,10 @@ internal static class NativeProcessSmoke
 
             public bool TryTerminate()
             {
-                if (inner.TryReadAccounting(out JobAccountingSnapshot before) &&
-                    before.ActiveProcesses > 0)
+                bool active = inner.TryReadAccounting(out JobAccountingSnapshot before) &&
+                    before.ActiveProcesses > 0;
+                owner.LastTerminationObservedActiveProcesses |= active;
+                if (active)
                 {
                     owner.SawDescendant = true;
                 }
@@ -999,5 +1142,15 @@ internal static class NativeProcessSmoke
             [MarshalAs(UnmanagedType.Bool)] bool manualReset,
             [MarshalAs(UnmanagedType.Bool)] bool initialState,
             string? name);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern SafeKernelObjectHandle OpenEventW(
+            uint desiredAccess,
+            [MarshalAs(UnmanagedType.Bool)] bool inheritHandle,
+            string name);
+
+        [DllImport("kernelbase.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool CompareObjectHandles(IntPtr first, IntPtr second);
     }
 }

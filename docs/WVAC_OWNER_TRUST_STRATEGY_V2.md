@@ -134,12 +134,19 @@ block reason、status mappingと、WaveRTのframe advance、DMA wrap、paired RU
 portable native testで固定した。EOS/write positionのframe alignment欠落はfirst-failで再現した
 箇所だけを修正した。これはdriver、endpoint、audioのlive PASSではない。
 
-次はFour-role topology and LiveAudio contract closureを続ける。
+Four-role topology and LiveAudio contract closureもsource-onlyで完了した。topology／wave table／
+INF／endpoint metadataの4 role、Cable A/B、48 kHz／16-bit／stereo、never-defaultを1つのrelational
+contractで固定し、operator docsはanonymous binary digest-key pipeとfixed first trialだけへ同期した。
+capture analysisはcooperative cancellationを受け、fixed native runnerはready後cancel、drain、outer Job空、
+named sentinel objectの非継承をdeterministic selftestで確認する。これはdriver、endpoint、audioの
+live PASSではない。
 
-1. `driver/sysvad/*`／`driver/Package/VirtualAudioCable.inx`の4-role topology、never-default、package closure。
-2. READMEのdigest-key transportをanonymous binary pipeだけへ同期する。
-3. `Wvac.LiveAudio`のtarget-absent smoke、endpoint attestation、最初の10秒shared Cable A gate。
-4. capture analysis cancellationとouter Job containmentをdeterministic testで確認する。
+次はCurrent Release package and provenance closureを続ける。
+
+1. current exact `main`からx64 Release WDK buildを行い、INF／SYS／CATのpackage closureを固定する。
+2. source tree、package manifest、toolchain、A/B再計算をexternal canonical provenanceへbindする。
+3. clean rebuildとmutation反証でrecord／artifact driftをfail closedにする。
+4. 実署名、driver install、endpoint、audio、HVCI acceptanceは`NOT_EXECUTED`のまま分離する。
 
 source defectが再現されなければ推測修正せず、test signing、security change、driver install、
 live endpoint/audioのexact scopeを提示する直前で止める。

@@ -1,11 +1,11 @@
 # WVAC Goal継続リレー実装計画 V3
 
-- Plan status: `OWNER_APPROVED / C2_T1_SOURCE_CHECKPOINT_COMPLETE / C2_T2_NEXT`
+- Plan status: `OWNER_APPROVED / C2_T2_SOURCE_CHECKPOINT_COMPLETE / C2_T3_NEXT`
 - Implementation trigger: `CONSUMED`（Ownerの実装指示を2026-09-02に受領）
-- Product status: `C2_T1_TRANSPORT_CONTRACT_CLOSED / C2_T2_FOUR_ROLE_LIVEAUDIO_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / PRODUCTION_AUTHORITY_UNAVAILABLE`
+- Product status: `C2_T2_FOUR_ROLE_LIVEAUDIO_CONTRACT_CLOSED / C2_T3_RELEASE_PROVENANCE_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / PRODUCTION_AUTHORITY_UNAVAILABLE`
 - Baseline branch: `main`
-- C2-T1 input commit: `78c8a90673882b27c710759498659f75a7175094`
-- C2-T1 input tree: `0d1e301d534e84569c1983707427d0c3463302f0`
+- C2-T2 input commit: `26a8324a01a25dbefeec71e6141124d2bb10f7b6`
+- C2-T2 input tree: `9f9fcdb911c492c1f4714c6104cb9aa2612b83e2`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Prepared at: `2026-09-02`
 - Canonical authorities: `PROJECT_SEED.md`、`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`、`X64_FRESH_PROOF_RUNBOOK.md`
@@ -15,9 +15,9 @@
 残留incidentは凍結し、driver、package、rollback、endpoint attestation、LiveAudio、
 18 trialの本体Goalを止めない。
 
-Ownerの実装指示後、C2-T0 continuity preflightとC2-T1をcurrent sourceから実行した。
-C2-T1をprivate `main`へ固定してcleanにした後、既存handoff機構の
-`Create and continue` modeでC2-T2用のユーザー所有taskを1つだけ作る。新taskが継続可能と
+Ownerの実装指示後、C2-T0 continuity preflight、C2-T1、C2-T2をcurrent sourceから実行した。
+C2-T2をprivate `main`へ固定してcleanにした後、既存handoff機構の
+`Create and continue` modeでC2-T3用のユーザー所有taskを1つだけ作る。新taskが継続可能と
 read-backできた後、outgoing taskはwriterを放棄する。
 
 ## 1. 長期Goalとクリティカルパス
@@ -261,6 +261,21 @@ H1は別研究laneであり、上記critical pathへ割り込ませない。各s
 - target-absent、wrong endpoint count、HMAC mismatch、selector mismatch、defaults mutationが
   fail closedとなるfocused contract testがPASSする。
 - blocking review finding 0、必要なfull suite PASS、private main push/read-back、clean worktree。
+
+2026-09-02実装結果:
+
+- `minipairs.h`、topology／wave table、INF、`EndpointSet.cs`を1つのrelational contractとして読み、
+  exact 4 role、Cable A/B、48 kHz／16-bit／stereo、flow、GUID／name、5 interface、never-defaultを固定した。
+  role／GUID／flow／format／default policyの片側driftをmutation testで拒否する。
+- READMEとrunbookをanonymous binary digest-key pipeだけへ同期した。target-absent exit 4は
+  `endpoint_attestation_failure`／`root_not_found`のdiagnosticであり、endpoint／audio PASSではない。
+  最初のlive trialは`short-shared-a`（shared／Cable A／10秒／observer 60秒）のまま固定した。
+- capture analysisへcooperative cancellationを通し、fixed native childのready signal後にcancelして
+  stdout／stderr drain、outer Job空を確認する。inheritable sentinelはnamed eventのobject identityで
+  照合し、単なるhandle数値の再利用を漏えいと誤判定しない。
+- x64 Release packageはwarning 0／error 0、full suiteはcore 149/149、native 3/3、
+  C# Release selftest 3/3でPASSした。driver install、device、endpoint、audio、TPM、security、
+  rebootは`NOT_EXECUTED`、live acceptanceは`NOT_PROVEN`である。
 
 ### C2-T3: Current Release package and provenance closure
 
