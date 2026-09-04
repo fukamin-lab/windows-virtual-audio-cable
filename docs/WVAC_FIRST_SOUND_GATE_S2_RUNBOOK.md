@@ -130,6 +130,34 @@ requires no forward step left `started`, every recovery step completed, all obli
 and both stable samples. It deletes only the fixed card file and exact run directory, then reads
 back their absence.
 
+## Gate L0 action planner (M1 source-only)
+
+`L0ActionPlanner` is an internal, pure projection in the existing Gate S2 test project. It accepts
+only an already materialized `RecoveryCard`, reuses the card's validation and fixed step order, and
+returns exactly one next decision. It neither updates the card nor creates another journal, cursor,
+phase, or state file. It has no public command, process launch, OS API, LiveAudio connection, or
+production composition.
+
+The fixed decision kinds are `BeginForward`, `ReconcileStarted`, `BeginRecovery`,
+`CollectRestorationSample`, `Cleanup`, and `Blocked`:
+
+- the first `not_started` forward step is selected only while the forward lane remains open;
+- any `started` external-operation step is returned only as `ReconcileStarted`, never as a forward
+  or recovery re-execution candidate;
+- after forward reconciliation, `ForwardClosed`, or an `outcome_unknown`, the planner never selects
+  a later forward step and advances the known recovery tail in the card's fixed order;
+- an unresolved obligation blocks immediately before `final_restoration`, without skipping earlier
+  known rollback steps;
+- after final-restoration evidence is durable, zero or one stable sample selects
+  `CollectRestorationSample`; two stable samples and the existing card cleanup predicate select
+  `Cleanup`.
+
+`BeginForward` and `BeginRecovery` are decisions for the later card-owning orchestration shell; this
+M1 planner does not call the card's Begin, Complete, Reconcile, sample, or cleanup methods. Its
+privacy-safe details contain only the fixed action, operation name, and reason. M1 creates no real
+card, Run ID, approval, selector, or mutation adapter, and preserves `systemMutated=false` and
+`realOperationsPerformed=false`.
+
 ## Required Owner approval packet
 
 The packet is emitted only when the clean pushed commit has a technically successful pair and the
@@ -154,6 +182,8 @@ target-only adjustment and restoration.
 ## Status vocabulary
 
 - S2 source/selftests can be `PASS` without any real card or real operation.
+- L0 M1 source/selftests can be `PASS` while the planner remains unconnected to every execution port
+  and `realOperationsPerformed=false`.
 - The elevated pair can be `PASS` while driver install and First Sound remain `NOT_EXECUTED`.
 - Until one approved L0 run proves real shared A, shared B, simultaneous, five minutes, rollback, and
   restoration, `routeReadiness=NOT_PROVEN` and the live verdict is `NOT_PROVEN`.

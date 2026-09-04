@@ -40,6 +40,7 @@ internal static class SelfTests
         bool forwardClosureMatrix = false;
         bool finalRestorationBlocked = false;
         bool staleRevisionRejected = false;
+        bool l0ActionPlannerMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -216,6 +217,7 @@ internal static class SelfTests
             forwardClosureMatrix = RunForwardClosureMatrix(store);
             finalRestorationBlocked = RunFinalRestorationBlockTest(store);
             staleRevisionRejected = RunStaleRevisionTest(store);
+            l0ActionPlannerMatrix = RunL0ActionPlannerTests(store);
 
             bool passed = writeBeforeMutation && freshProcessResume && freshPrivateSelectors &&
                           retryRejected && concurrentBeginRejected && reconciledForwardRejected &&
@@ -223,7 +225,7 @@ internal static class SelfTests
                           rollbackAfterUnknown && unknownPreserved && crossCardSwapRejected &&
                           strictPrivateShapeRejected && orphanMachineKeyDetected &&
                           forwardClosureMatrix && finalRestorationBlocked &&
-                          staleRevisionRejected && cleanupReadBack;
+                          staleRevisionRejected && l0ActionPlannerMatrix && cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
                 writeBeforeMutation,
@@ -243,6 +245,7 @@ internal static class SelfTests
                 forwardClosureMatrix,
                 finalRestorationBlockedByUnresolved = finalRestorationBlocked,
                 staleRevisionRejected,
+                l0ActionPlannerSyntheticMatrix = l0ActionPlannerMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,
                 ownerSystemAcl = true,
@@ -270,6 +273,7 @@ internal static class SelfTests
                 forwardClosureMatrix,
                 finalRestorationBlockedByUnresolved = finalRestorationBlocked,
                 staleRevisionRejected,
+                l0ActionPlannerSyntheticMatrix = l0ActionPlannerMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 realRecoveryCardCreated = false,
             });
@@ -458,6 +462,305 @@ internal static class SelfTests
         {
             return store.Load(runId).Payload.Steps[0].State == RecoveryCard.Started;
         }
+    }
+
+    private static bool RunL0ActionPlannerTests(RecoveryCardStore store) =>
+        RunL0ForwardPlannerOrderTest(store) &&
+        RunL0KnownFailureRecoveryPlannerTest(store) &&
+        RunL0EarlyUnknownOutcomePlannerTest(store) &&
+        RunL0UnresolvedUnknownBlockTest(store) &&
+        RunL0FinalSamplingObligationGuardTest(store);
+
+    private static bool RunL0ForwardPlannerOrderTest(RecoveryCardStore store)
+    {
+        string runId = Guid.NewGuid().ToString("D");
+        RecoveryCard card = RecoveryCard.Create(Request(runId));
+        store.Create(card);
+        card = store.Load(runId);
+
+        for (int index = 0; index < RecoveryCard.ForwardOperationCount; index++)
+        {
+            string operation = RecoveryCard.Operations[index].Name;
+            if (!ExpectPlannerDecision(store, card, runId, L0ActionKind.BeginForward,
+                    operation, "next_forward_operation"))
+            {
+                return false;
+            }
+
+            card.Begin(operation);
+            store.Save(card);
+            card = store.Load(runId);
+            if (!ExpectPlannerDecision(store, card, runId, L0ActionKind.ReconcileStarted,
+                    operation, "started_operation_requires_reconciliation"))
+            {
+                return false;
+            }
+
+            card.Complete(operation, CreatesObligation(operation),
+                PrivateEvidence(operation, runId));
+            store.Save(card);
+            card = store.Load(runId);
+        }
+
+        return ExpectPlannerDecision(store, card, runId, L0ActionKind.BeginRecovery,
+            RecoveryCard.Operations[RecoveryCard.ForwardOperationCount].Name,
+            "next_recovery_operation");
+    }
+
+    private static bool RunL0KnownFailureRecoveryPlannerTest(RecoveryCardStore store)
+    {
+        string runId = Guid.NewGuid().ToString("D");
+        RecoveryCard card = RecoveryCard.Create(Request(runId));
+        store.Create(card);
+        card = store.Load(runId);
+
+        const int knownFailureIndex = 2;
+        for (int index = 0; index <= knownFailureIndex; index++)
+        {
+            string operation = RecoveryCard.Operations[index].Name;
+            card.Begin(operation);
+            if (index == knownFailureIndex)
+            {
+                card.Reconcile(operation, RecoveryCard.Completed,
+                    CreatesObligation(operation), PrivateEvidence(operation, runId));
+            }
+            else
+            {
+                card.Complete(operation, CreatesObligation(operation),
+                    PrivateEvidence(operation, runId));
+            }
+            store.Save(card);
+            card = store.Load(runId);
+        }
+
+        if (!card.Payload.ForwardClosed ||
+            card.Payload.Steps.Skip(knownFailureIndex + 1)
+                .Take(RecoveryCard.ForwardOperationCount - knownFailureIndex - 1)
+                .Any(step => step.State != RecoveryCard.NotStarted))
+        {
+            return false;
+        }
+
+        for (int index = RecoveryCard.ForwardOperationCount;
+             index < RecoveryCard.Operations.Count - 1; index++)
+        {
+            string operation = RecoveryCard.Operations[index].Name;
+            if (!ExpectPlannerDecision(store, card, runId, L0ActionKind.BeginRecovery,
+                    operation, "next_recovery_operation"))
+            {
+                return false;
+            }
+
+            card.Begin(operation);
+            store.Save(card);
+            card = store.Load(runId);
+            if (!ExpectPlannerDecision(store, card, runId, L0ActionKind.ReconcileStarted,
+                    operation, "started_operation_requires_reconciliation"))
+            {
+                return false;
+            }
+
+            card.Complete(operation, false, PrivateEvidence(operation, runId));
+            store.Save(card);
+            card = store.Load(runId);
+        }
+
+        const string finalOperation = "final_restoration";
+        if (card.UnresolvedObligations().Count != 0 ||
+            !ExpectPlannerDecision(store, card, runId, L0ActionKind.BeginRecovery,
+                finalOperation, "next_recovery_operation"))
+        {
+            return false;
+        }
+
+        card.Begin(finalOperation);
+        store.Save(card);
+        card = store.Load(runId);
+        if (!ExpectPlannerDecision(store, card, runId, L0ActionKind.ReconcileStarted,
+                finalOperation, "started_operation_requires_reconciliation"))
+        {
+            return false;
+        }
+
+        card.Complete(finalOperation, false, PrivateEvidence(finalOperation, runId));
+        store.Save(card);
+        card = store.Load(runId);
+        if (!ExpectPlannerDecision(store, card, runId, L0ActionKind.CollectRestorationSample,
+                finalOperation, "restoration_sample_required"))
+        {
+            return false;
+        }
+
+        card.AddRestorationSample(StableRestoration);
+        store.Save(card);
+        card = store.Load(runId);
+        if (!ExpectPlannerDecision(store, card, runId, L0ActionKind.CollectRestorationSample,
+                finalOperation, "restoration_sample_required"))
+        {
+            return false;
+        }
+
+        card.AddRestorationSample(StableRestoration);
+        store.Save(card);
+        card = store.Load(runId);
+        return ExpectPlannerDecision(store, card, runId, L0ActionKind.Cleanup, null,
+            "cleanup_ready");
+    }
+
+    private static bool RunL0EarlyUnknownOutcomePlannerTest(RecoveryCardStore store)
+    {
+        string runId = Guid.NewGuid().ToString("D");
+        RecoveryCard card = RecoveryCard.Create(Request(runId));
+        store.Create(card);
+        card = store.Load(runId);
+
+        const int unknownIndex = 3;
+        for (int index = 0; index < unknownIndex; index++)
+        {
+            string operation = RecoveryCard.Operations[index].Name;
+            card.Begin(operation);
+            card.Complete(operation, CreatesObligation(operation),
+                PrivateEvidence(operation, runId));
+        }
+
+        string unknownOperation = RecoveryCard.Operations[unknownIndex].Name;
+        card.Begin(unknownOperation);
+        card.Reconcile(unknownOperation, RecoveryCard.OutcomeUnknown, true,
+            PrivateEvidence(unknownOperation, runId));
+        store.Save(card);
+        card = store.Load(runId);
+
+        return card.Payload.Steps.Skip(unknownIndex + 1)
+                   .Take(RecoveryCard.ForwardOperationCount - unknownIndex - 1)
+                   .All(step => step.State == RecoveryCard.NotStarted) &&
+               ExpectPlannerDecision(store, card, runId, L0ActionKind.BeginRecovery,
+                   RecoveryCard.Operations[RecoveryCard.ForwardOperationCount].Name,
+                   "next_recovery_operation");
+    }
+
+    private static bool RunL0UnresolvedUnknownBlockTest(RecoveryCardStore store)
+    {
+        string runId = Guid.NewGuid().ToString("D");
+        RecoveryCard card = RecoveryCard.Create(Request(runId));
+        store.Create(card);
+        card = store.Load(runId);
+
+        for (int index = 0; index < RecoveryCard.ForwardOperationCount - 1; index++)
+        {
+            string operation = RecoveryCard.Operations[index].Name;
+            card.Begin(operation);
+            card.Complete(operation, CreatesObligation(operation),
+                PrivateEvidence(operation, runId));
+            store.Save(card);
+            card = store.Load(runId);
+        }
+
+        string unknownOperation = RecoveryCard.Operations[RecoveryCard.ForwardOperationCount - 1].Name;
+        card.Begin(unknownOperation);
+        card.Reconcile(unknownOperation, RecoveryCard.OutcomeUnknown, true,
+            PrivateEvidence(unknownOperation, runId));
+        store.Save(card);
+        card = store.Load(runId);
+        if (!ExpectPlannerDecision(store, card, runId, L0ActionKind.BeginRecovery,
+                RecoveryCard.Operations[RecoveryCard.ForwardOperationCount].Name,
+                "next_recovery_operation"))
+        {
+            return false;
+        }
+
+        for (int index = RecoveryCard.ForwardOperationCount;
+             index < RecoveryCard.Operations.Count - 1; index++)
+        {
+            string operation = RecoveryCard.Operations[index].Name;
+            card.Begin(operation);
+            card.Complete(operation, false, PrivateEvidence(operation, runId));
+            store.Save(card);
+            card = store.Load(runId);
+        }
+
+        return card.UnresolvedObligations().Contains(unknownOperation) &&
+               ExpectPlannerDecision(store, card, runId, L0ActionKind.Blocked, null,
+                   "unresolved_obligations");
+    }
+
+    private static bool RunL0FinalSamplingObligationGuardTest(RecoveryCardStore store)
+    {
+        string runId = Guid.NewGuid().ToString("D");
+        RecoveryCard finalReady = RecoveryCard.Create(Request(runId));
+        RecoveryCard unknownSource = RecoveryCard.Create(Request(runId));
+
+        for (int index = 0; index < RecoveryCard.ForwardOperationCount; index++)
+        {
+            string operation = RecoveryCard.Operations[index].Name;
+            foreach (RecoveryCard card in new[] { finalReady, unknownSource })
+            {
+                card.Begin(operation);
+                card.Complete(operation, CreatesObligation(operation),
+                    PrivateEvidence(operation, runId));
+            }
+        }
+
+        int penultimateIndex = RecoveryCard.Operations.Count - 2;
+        for (int index = RecoveryCard.ForwardOperationCount; index < penultimateIndex; index++)
+        {
+            string operation = RecoveryCard.Operations[index].Name;
+            foreach (RecoveryCard card in new[] { finalReady, unknownSource })
+            {
+                card.Begin(operation);
+                card.Complete(operation, false, PrivateEvidence(operation, runId));
+            }
+        }
+
+        string penultimate = RecoveryCard.Operations[penultimateIndex].Name;
+        finalReady.Begin(penultimate);
+        finalReady.Complete(penultimate, false, PrivateEvidence(penultimate, runId));
+        string finalOperation = RecoveryCard.Operations[^1].Name;
+        finalReady.Begin(finalOperation);
+        finalReady.Complete(finalOperation, false, PrivateEvidence(finalOperation, runId));
+
+        unknownSource.Begin(penultimate);
+        unknownSource.Reconcile(penultimate, RecoveryCard.OutcomeUnknown, true,
+            PrivateEvidence(penultimate, runId));
+        RecoveryStep unknown = unknownSource.Payload.Steps[penultimateIndex];
+        RecoveryStep target = finalReady.Payload.Steps[penultimateIndex];
+        target.State = unknown.State;
+        target.ObligationCreated = unknown.ObligationCreated;
+        target.ProtectedEvidence = unknown.ProtectedEvidence;
+
+        finalReady.Validate();
+        store.Create(finalReady);
+        finalReady = store.Load(runId);
+        return ExpectPlannerDecision(store, finalReady, runId, L0ActionKind.Blocked, null,
+            "unresolved_obligations");
+    }
+
+    private static bool ExpectPlannerDecision(RecoveryCardStore store, RecoveryCard card,
+        string runId, L0ActionKind kind, string? operation, string reason)
+    {
+        L0ActionDecision expected = new(kind, operation, reason);
+        string currentBefore = JsonSerializer.Serialize(card.Payload);
+        L0ActionDecision current = L0ActionPlanner.Decide(card);
+        string currentAfter = JsonSerializer.Serialize(card.Payload);
+        RecoveryCard fresh = store.Load(runId);
+        string freshBefore = JsonSerializer.Serialize(fresh.Payload);
+        L0ActionDecision reloaded = L0ActionPlanner.Decide(fresh);
+        string freshAfter = JsonSerializer.Serialize(fresh.Payload);
+        return current == expected && reloaded == expected && current == reloaded &&
+               currentBefore == currentAfter && freshBefore == freshAfter &&
+               PlannerPublicDetailsAreSafe(current, runId);
+    }
+
+    private static bool PlannerPublicDetailsAreSafe(L0ActionDecision decision, string runId)
+    {
+        string json = JsonSerializer.Serialize(decision.PublicDetails);
+        using JsonDocument document = JsonDocument.Parse(json);
+        HashSet<string> properties = document.RootElement.EnumerateObject()
+            .Select(property => property.Name).ToHashSet(StringComparer.Ordinal);
+        return properties.SetEquals(["action", "operation", "reason"]) &&
+               !json.Contains(runId, StringComparison.OrdinalIgnoreCase) &&
+               !json.Contains(SyntheticTargetEndpointIds[0], StringComparison.Ordinal) &&
+               !json.Contains(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase) &&
+               !json.Contains("selector", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool CreatesObligation(string operation) =>

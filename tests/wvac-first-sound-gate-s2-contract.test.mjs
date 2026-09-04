@@ -86,6 +86,7 @@ test('binding digest canonicalization is property-order independent', () => {
 test('S2 recovery card is private, durable, fixed-order, and no-authority', () => {
   const program = read(path.join(helperRoot, 'Program.cs'));
   const card = read(path.join(helperRoot, 'RecoveryCard.cs'));
+  const planner = read(path.join(helperRoot, 'L0ActionPlanner.cs'));
   const privateRecovery = read(path.join(helperRoot, 'PrivateRecovery.cs'));
   const lease = read(path.join(helperRoot, 'RecoveryCardLease.cs'));
   const security = read(path.join(helperRoot, 'WindowsSecurity.cs'));
@@ -99,6 +100,24 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
     'card-restoration-sample',
     'card-cleanup',
   ]) assert.match(program, new RegExp(`"${command}"`));
+  const publicSwitch = program.match(/return args\[0\] switch\s*\{([\s\S]*?)\n\s*\};/u);
+  assert.ok(publicSwitch);
+  assert.deepEqual(
+    [...publicSwitch[1].matchAll(/"([^"]+)"\s*=>/gu)].map((match) => match[1]),
+    [
+      'selftest',
+      'audio-snapshot',
+      'machine-key-snapshot',
+      'card-init',
+      'card-show',
+      'card-private-check',
+      'card-begin',
+      'card-complete',
+      'card-reconcile',
+      'card-restoration-sample',
+      'card-cleanup',
+    ],
+  );
   assert.match(card, /not_started/);
   assert.match(card, /started/);
   assert.match(card, /completed/);
@@ -111,6 +130,24 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   assert.match(card, /final_restoration/);
   assert.match(card, /RestorationSamples/);
   assert.match(card, /Owner approval nor mutation authority/u);
+  for (const action of [
+    'BeginForward',
+    'ReconcileStarted',
+    'BeginRecovery',
+    'CollectRestorationSample',
+    'Cleanup',
+    'Blocked',
+  ]) assert.match(planner, new RegExp(`\\b${action}\\b`));
+  assert.match(planner, /next_forward_operation/u);
+  assert.match(planner, /started_operation_requires_reconciliation/u);
+  assert.match(planner, /next_recovery_operation/u);
+  assert.match(planner, /restoration_sample_required/u);
+  assert.match(planner, /unresolved_obligations/u);
+  assert.doesNotMatch(program, /L0ActionPlanner/u);
+  assert.doesNotMatch(planner,
+    /Process\.Start|System\.Diagnostics|File\.|Directory\.|Registry|X509Store|CngKey|AudioClient|Wvac\.LiveAudio|RecoveryCardStore|WindowsSecurity|ProofOperator|DllImport|LibraryImport/iu);
+  assert.doesNotMatch(planner,
+    /\.\s*(?:Begin|Complete|Reconcile|AddRestorationSample|Cleanup)\s*\(/u);
   assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_RECOVERY_V1/u);
   assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_STEP_EVIDENCE_V1/u);
   assert.match(privateRecovery, /SourceCommit/u);

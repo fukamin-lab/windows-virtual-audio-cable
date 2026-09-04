@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-04): `ACTIVE / GATE S2 IMPLEMENTED / ELEVATED PAIR PENDING`**
+> **Status (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M1 SOURCE-ONLY`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -253,6 +253,12 @@ real providerをこの承認より前に変更しない。source／artifactが�
 承認済みtaskはinstall開始からrollback、security/audio復元まで交代しない。最大1 install、
 自動retryなし、最初のhard failureでforward stepを止める。
 
+production coordinatorのsource実装は、実run承認とは分離してM1からM4まで段階化する。M1は既存
+RecoveryCardだけを読むpure action plannerであり、次のactionを一意に返すだけでcardを更新しない。
+M2は注入したfake portだけを使うcard-owning orchestration shell、M3は固定forward portとFirst Sound
+connectionのproduction composition（既定disabled）、M4はrollback／restoration／approval readinessと
+fresh S2 pairである。M4までは実run card、Run ID、Owner承認、OS／audio mutationを作成・実行しない。
+
 ### 固定順序
 
 1. 承認bindingとfresh preflightを再照合し、承認済みlocal pathへprivate recovery cardを初期化して
@@ -324,7 +330,9 @@ Ownerが受け入れた署名/security postureで日常利用できる状態で�
 
 - implementationまたはdocsが受入条件に一致する。
 - targeted test、必要なfull suite、独立review、blocking finding解消が完了する。
-- canonical docsを同期し、local commit、監査済みprivate `main` push、remote HEAD read-backを行う。
+- canonical docsを同期し、local commit、監査済みの許可対象private branchへのpush、remote HEAD
+  read-backを行う。このL0 source relayは`codex/wvac-l0-coordinator-source-only`だけへpushし、
+  `main`を移動、push、mergeしない。
 - worktreeがcleanで、active install／rollback／reboot／一時security/audio状態がない。
 - outgoing taskがHOUGA Task Packetを渡し、incoming taskがlive remoteとsafe baselineを照合する。
 
@@ -338,27 +346,23 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-次taskはGate S2だけを完成させる。
+次taskはGate L0 M2だけを完成させる。
 
-1. workspace／Project／Git continuityとlive private remoteを再照合し、S1 source checkpointとS0
-   artifact commit／tree／manifest／3-file hashを別々に固定する。
-2. private recovery cardのwrite-before-mutation、fresh-process resume、started-state reconciliation、
-   unknown outcome、cleanup read-backをsynthetic temp stateで完成・検証する。実run cardは作らない。
-3. 管理者read-only preflightを別processで2回行い、固定security baseline、pending reboot、対象residue、
-   fixed-family orphan machine key、6 default role、pre-existing Active endpointの匿名inventoryとread可能な
-   volume／muteのfield安定性を確認する。
-4. 技術的PASSとusable BitLocker recovery materialへの現在のOwner access再確認が両方揃った場合だけ、
-   exact install／First Sound／rollback／復元を1つのOwner approval packetへ固定し、Owner判断を待つ。
-   blockerまたは再確認不足ならpacketを提示せずexact evidenceで停止する。
+1. workspace／Project／Git continuity、private repository、専用branchのlocal／remote HEAD/tree、clean
+   worktreeをread-only再照合する。`main`を移動、push、mergeしない。
+2. M1 plannerのdecisionを1件ずつ扱い、既存RecoveryCardのBegin／Complete／Reconcile／sample／cleanup
+   APIを所有する最小orchestration shellを追加する。外部実行は注入したfake portだけへ限定する。
+3. fresh temp storeでresumeしても同じcardから一意に継続し、started／outcome_unknownを再実行せず、
+   first failure後は既知のrecovery順を維持し、未解決obligationがfinal restorationをblockすることをtestする。
+4. 公開command、production adapter／composition、Process.Start、OS／LiveAudio／ProofOperator接続、実card、
+   Run ID、approval、別の永続ledgerを追加しない。`realOperationsPerformed=false`を維持する。
 
-次taskも、Owner承認を得るまではdriver install、certificate／security／BCD／TESTSIGNING／reboot／
-defaultまたは通常audio／real providerを変更しない。
+M2もdriver install、certificate／security／BCD／TESTSIGNING／reboot／defaultまたは通常audio／
+real providerを変更しない。M2のclean checkpoint後はM3へtask rotationする。
 
 各taskの終了報告は、実行した操作を`executed=true/false`で分け、未実行または観測できない項目を
 `NOT_PROVEN`のまま残す。live到達後の総括は`FUNCTIONAL_ALPHA_PASS`、
 `OWNER_MACHINE_OPERATIONAL_PASS`、または最初のexact blockerのいずれかを先頭に置く。
-
-> このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。
 
 ### 11.1 Gate S2 materialization
 
@@ -370,3 +374,14 @@ endpointのmaster volume／muteを匿名比較するread-only collector、fixed-
 `technicalPreflightReady`であり、現在のOwner recovery access再確認をbindした`approvalReady`とは分離する。
 両方が揃ったtask checkpointだけがapproval packet提示へ進める。
 詳細契約は[`docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md`](docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md)を正とする。
+
+### 11.2 Gate L0 M1 materialization
+
+M1のsource実体は、既存RecoveryCardの公開済み内部stateだけを読み、`BeginForward`、
+`ReconcileStarted`、`BeginRecovery`、`CollectRestorationSample`、`Cleanup`、`Blocked`のいずれか1つを
+返すpure `L0ActionPlanner`である。cardのvalidation、固定operation順、forward-close、reconciliation、
+stable-sample cleanup規約を再実装せず利用する。plannerはcardを更新せず、公開command、永続state、
+external port、production compositionを持たない。synthetic testのPASSは実machine、実driver、実endpoint、
+実audio、rollbackを証明せず、`routeReadiness=NOT_PROVEN`、`realOperationsPerformed=false`を維持する。
+
+> このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。

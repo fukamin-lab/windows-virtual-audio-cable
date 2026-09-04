@@ -1,14 +1,14 @@
 # Windows Virtual Audio Cable
 
-> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S2 IMPLEMENTED / ELEVATED PAIR PENDING`**
+> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M1 SOURCE-ONLY`**
 >
 > 現在の実行順と承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)です。
 > C2-T3、18 trial proof、TPM NV、Owner Trustは履歴であり自動再開しません。
-> current-source build／test／package、First Sound source-validation、Gate S2専用の
-> source/artifact bindingとsynthetic recovery-card contractを実装しました。
-> 実機変更は、clean private `main`上の管理者read-only 2標本と、usable BitLocker recovery
-> materialへ現在accessできるというOwner再確認が揃った後に提示するexact Owner承認まで実行しません。
+> current-source build／test／package、First Sound source-validation、Gate S2のsource/selftestを
+> PASSし、Gate L0 M1としてrecovery cardを読むpure action plannerを追加しました。
+> M1は実run card、Run ID、承認、production composition、OS／audio操作を作らず、
+> `realOperationsPerformed=false`、`routeReadiness=NOT_PROVEN`を維持します。
 
 Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです。
 
@@ -96,6 +96,11 @@ baselineとfield安定性を判定する入口は
 [`docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md`](docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md)を正とします。
 machine固有の標本はGitへ保存しません。技術的PASSと現在のOwner recovery access再確認は別条件で、
 両方を同じclean/pushed commitへbindしたtask checkpointだけを承認判断へ使います。
+
+Gate L0 M1の`L0ActionPlanner`は、既存RecoveryCardのvalidation、固定operation順、forward-close、
+started-state reconciliation、未解決obligation、2 stable sample後だけのcleanup規約を再利用し、
+`BeginForward`、`ReconcileStarted`、`BeginRecovery`、`CollectRestorationSample`、`Cleanup`、`Blocked`
+のいずれか1つだけを返します。cardを更新せず、公開commandや永続stateを追加しません。
 
 `third_party/sysvad`はbyte単位で固定した上流raw snapshotです。`driver/sysvad`はそこから派生した製品forkで、sampleのSaveData、tone generator、APO、sidebandを含めず、4 endpointとCable transportだけへ接続します。製品forkの変更履歴はGit commitで保持し、raw snapshotのhash正本とは混同しません。
 
