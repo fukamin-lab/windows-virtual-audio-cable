@@ -1,12 +1,14 @@
 # Windows Virtual Audio Cable
 
-> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S1 SOURCE VALIDATED / GATE S2 NEXT`**
+> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S2 IMPLEMENTED / ELEVATED PAIR PENDING`**
 >
 > 現在の実行順と承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)です。
 > C2-T3、18 trial proof、TPM NV、Owner Trustは履歴であり自動再開しません。
-> current-source build／test／packageとFirst Sound source-validationは完了しました。
-> 実機変更は、Gate S2のread-only preflight後に提示するexact Owner承認まで実行しません。
+> current-source build／test／package、First Sound source-validation、Gate S2専用の
+> source/artifact bindingとsynthetic recovery-card contractを実装しました。
+> 実機変更は、clean private `main`上の管理者read-only 2標本と、usable BitLocker recovery
+> materialへ現在accessできるというOwner再確認が揃った後に提示するexact Owner承認まで実行しません。
 
 Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです。
 
@@ -54,7 +56,7 @@ Node.js 22または24 LTS、Visual C++ x64 Build Tools、.NET 10 SDKで実行し
 npm test
 ```
 
-このtestはtransport契約、A/B分離、provenance境界に加え、`tests/native/cable_ring_core_test.cpp`をx64 native codeとしてbuild・実行し、`Wvac.LiveAudio`、`Wvac.ProtectedReceipts`、`Wvac.ProofOperator`をRelease buildしてpure `selftest`を実行します。C# laneだけを再実行する場合は`npm run test:csharp`を使います。native／C# testはWDK build、driver install、実endpoint、実音声の代替ではありません。
+このtestはtransport契約、A/B分離、provenance境界に加え、`tests/native/cable_ring_core_test.cpp`をx64 native codeとしてbuild・実行し、`Wvac.LiveAudio`、`Wvac.ProtectedReceipts`、`Wvac.ProofOperator`をRelease buildしてpure `selftest`を実行します。さらに`Wvac.FirstSoundGateS2`を別laneでRelease buildし、OS tempだけを使うDPAPI／Owner+SYSTEM ACL／write-before-mutation／fresh-process resume／unknown outcome／cleanup read-back selftestを実行します。C# laneだけを再実行する場合は`npm run test:csharp`、S2 laneだけなら`npm run test:s2`を使います。native／C# testはWDK build、driver install、実endpoint、実音声の代替ではありません。
 
 Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で固定するMS-PL本文とSysVAD raw blob、および上流との差分を読みやすく保つSysVAD由来のproduct forkだけは、`.gitattributes`の固定pathで行末空白検査から除外します。新規Cable table、transport、INF、testは例外に含めません。raw snapshotはSHA-256検査でも保護します。
 
@@ -82,6 +84,18 @@ Active stateを照合する4-role resolverと、`first-sound --selector-stdin`�
 source／contract検証はcore 156件、native 3件、C# 3 projectをPASSしています。open-onlyは
 AudioClientをshared初期化して閉じるだけでPCMを送りません。実driver導入、実endpoint、実open、
 実PCM、5分連続、rollbackは未実行のため、live verdictは`NOT_PROVEN`のままです。
+
+Gate S2は、S1 source commit/treeとS0 artifact commit/tree/manifest/3-file hashを別々に固定する
+`Verify-WvacFirstSoundGateS2Binding.mjs`、匿名inventoryに6 default roleと全Active endpointの
+read可能なmaster volume/muteを含めるread-only collector、fixed-family orphan machine CNG key検査、
+typed private recovery cardを追加しました。cardは永続的なforward-close、per-run排他、revision照合、
+早期rollback、未解決obligationのfinal復元拒否、2 stable sample後だけのcleanupを固定します。
+保護したexact prepared copyから管理者Windows PowerShell 5.1を別processで2回起動し、固定security
+baselineとfield安定性を判定する入口は
+`tools/Invoke-WvacFirstSoundGateS2PreflightPair.ps1`です。詳細は
+[`docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md`](docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md)を正とします。
+machine固有の標本はGitへ保存しません。技術的PASSと現在のOwner recovery access再確認は別条件で、
+両方を同じclean/pushed commitへbindしたtask checkpointだけを承認判断へ使います。
 
 `third_party/sysvad`はbyte単位で固定した上流raw snapshotです。`driver/sysvad`はそこから派生した製品forkで、sampleのSaveData、tone generator、APO、sidebandを含めず、4 endpointとCable transportだけへ接続します。製品forkの変更履歴はGit commitで保持し、raw snapshotのhash正本とは混同しません。
 

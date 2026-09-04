@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-  [switch]$PrivateSecurityReadback
+  [switch]$PrivateSecurityReadback,
+  [string]$ProjectRoot = ''
 )
 
 Set-StrictMode -Version 2.0
@@ -9,7 +10,17 @@ $WarningPreference = 'SilentlyContinue'
 $InformationPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 
-$projectRoot = Split-Path -Parent $PSScriptRoot
+$projectRoot = if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
+  Split-Path -Parent $PSScriptRoot
+} else {
+  $candidateRoot = [IO.Path]::GetFullPath($ProjectRoot)
+  $candidateItem = Get-Item -LiteralPath $candidateRoot -Force -ErrorAction Stop
+  if (-not $candidateItem.PSIsContainer -or
+      ($candidateItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw 'Invalid project root'
+  }
+  $candidateItem.FullName
+}
 $packageRoot = Join-Path $projectRoot 'driver\out\package\Release\Package'
 $pinnedWdkRoot = Join-Path $projectRoot 'packages\Microsoft.Windows.WDK.x64.10.0.26100.6584'
 $pinnedSdkRoot = Join-Path $projectRoot 'packages\Microsoft.Windows.SDK.CPP.10.0.26100.6584'

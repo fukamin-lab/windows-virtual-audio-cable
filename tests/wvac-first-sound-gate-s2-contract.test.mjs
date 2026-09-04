@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  BindingError,
+  canonicalJson,
+  verifyArtifactSet,
+} from '../tools/Verify-WvacFirstSoundGateS2Binding.mjs';
+
+const root = path.resolve(import.meta.dirname, '..');
+const bindingPath = path.join(root, 'tools', 'Verify-WvacFirstSoundGateS2Binding.mjs');
+const preflightPath = path.join(root, 'tools', 'Get-WvacFirstSoundGateS2Preflight.ps1');
+const pairPath = path.join(root, 'tools', 'Invoke-WvacFirstSoundGateS2PreflightPair.ps1');
+const runnerPath = path.join(root, 'tests', 'run-first-sound-gate-s2-tests.ps1');
+const helperRoot = path.join(root, 'tests', 'live', 'Wvac.FirstSoundGateS2');
+
+function read(file) {
+  return fs.readFileSync(file, 'utf8');
+}
+
+function digest(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+test('S2 binding pins S1 source and the distinct S0 artifact set', () => {
+  const source = read(bindingPath);
+  for (const pin of [
+    '8e6143ddbdb6baedd9605ff70b62ca1c2c803c54',
+    'eb92ebdd09ee4f124089e66ea6daeb3d5f59c6c0',
+    'd00cef917eb16c1c248002acaf58c623255f7795',
+    '4bbfbec0be7328f2d1e8eac138001f889bfbc735',
+    '4067934ffadb44966728fec22664f81797ba9f787b311f5fd7d6dabbd2e14d22',
+    'e5b5d5974a845c7bfb6dde036d2d48b79656e54d14b3e3cad26a909d80ef0b75',
+    'd14457099d7aa1edab8c59bdb719ff51f528fe81e72d3efe721ab7a03cb2a07d',
+    '26d969b2dbb8cadbe0c2f5e1343a6371d4d59e6a82eb9a60f4ca54c11b38f5fa',
+  ]) assert.match(source, new RegExp(pin));
+  assert.match(source, /VirtualAudioCable\.inf/);
+  assert.match(source, /wvac\.cat/);
+  assert.match(source, /wvac\.sys/);
+  assert.match(source, /symbolic_link_or_reparse/u);
+  assert.match(source, /unexpected_artifact/u);
+  assert.match(source, /git[^\n]+diff[^\n]+driver/u);
+  assert.match(source, /realOperationsPerformed:\s*false/u);
+});
+
+test('artifact binding accepts an exact set and rejects drift or extras', () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'wvac-s2-binding-'));
+  const files = [
+    { name: 'VirtualAudioCable.inf', value: Buffer.from('inf') },
+    { name: 'wvac.cat', value: Buffer.from('cat') },
+    { name: 'wvac.sys', value: Buffer.from('sys') },
+  ];
+  const pins = files.map(({ name, value }) => ({
+    name,
+    bytes: value.length,
+    sha256: digest(value),
+  }));
+  try {
+    for (const file of files) fs.writeFileSync(path.join(temporary, file.name), file.value);
+    assert.equal(verifyArtifactSet(temporary, pins).length, 3);
+    fs.writeFileSync(path.join(temporary, 'unexpected.bin'), 'x');
+    assert.throws(
+      () => verifyArtifactSet(temporary, pins),
+      (error) => error instanceof BindingError && error.reason === 'unexpected_artifact',
+    );
+    fs.rmSync(path.join(temporary, 'unexpected.bin'));
+    fs.writeFileSync(path.join(temporary, 'wvac.sys'), 'tampered');
+    assert.throws(
+      () => verifyArtifactSet(temporary, pins),
+      (error) => error instanceof BindingError &&
+        error.reason === 'artifact_hash_or_size_mismatch',
+    );
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test('binding digest canonicalization is property-order independent', () => {
+  assert.equal(canonicalJson({ b: 2, a: [3, { d: 4, c: 5 }] }),
+    canonicalJson({ a: [3, { c: 5, d: 4 }], b: 2 }));
+});
+
+test('S2 recovery card is private, durable, fixed-order, and no-authority', () => {
+  const program = read(path.join(helperRoot, 'Program.cs'));
+  const card = read(path.join(helperRoot, 'RecoveryCard.cs'));
+  const privateRecovery = read(path.join(helperRoot, 'PrivateRecovery.cs'));
+  const lease = read(path.join(helperRoot, 'RecoveryCardLease.cs'));
+  const security = read(path.join(helperRoot, 'WindowsSecurity.cs'));
+  for (const command of [
+    'card-init',
+    'card-show',
+    'card-private-check',
+    'card-begin',
+    'card-complete',
+    'card-reconcile',
+    'card-restoration-sample',
+    'card-cleanup',
+  ]) assert.match(program, new RegExp(`"${command}"`));
+  assert.match(card, /not_started/);
+  assert.match(card, /started/);
+  assert.match(card, /completed/);
+  assert.match(card, /outcome_unknown/);
+  assert.match(card, /forward_retry_forbidden/);
+  assert.match(card, /ForwardClosed/);
+  assert.match(card, /forward_closed/);
+  assert.match(card, /stale_card_revision/);
+  assert.match(card, /unresolved_obligations/);
+  assert.match(card, /final_restoration/);
+  assert.match(card, /RestorationSamples/);
+  assert.match(card, /Owner approval nor mutation authority/u);
+  assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_RECOVERY_V1/u);
+  assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_STEP_EVIDENCE_V1/u);
+  assert.match(privateRecovery, /SourceCommit/u);
+  assert.match(privateRecovery, /ApprovalDigest/u);
+  assert.match(privateRecovery, /requiredRollbackSelectorsReady/u);
+  assert.match(lease, /Mutex/u);
+  assert.match(lease, /card_busy/u);
+  assert.match(security, /CryptProtectData/);
+  assert.match(security, /CryptUnprotectData/);
+  assert.match(security, /MoveFileExW/);
+  assert.match(security, /MoveFileWriteThrough/);
+  assert.match(security, /ReparsePoint/);
+  assert.match(security, /WellKnownSidType\.LocalSystemSid/);
+  assert.doesNotMatch(program, /bcdedit|pnputil|devgen|New-SelfSignedCertificate|Set-Audio/iu);
+});
+
+test('S2 audio preflight is anonymous, volume-aware, and read-only', () => {
+  const audio = read(path.join(helperRoot, 'AudioSnapshot.cs'));
+  const machineKeys = read(path.join(helperRoot, 'MachineKeySnapshot.cs'));
+  const preflight = read(preflightPath);
+  assert.match(audio, /GetDefaultAudioEndpoint/);
+  assert.match(audio, /MasterVolumeLevelScalar/);
+  assert.match(audio, /\.Mute/);
+  assert.match(audio, /CreateHMAC/);
+  assert.doesNotMatch(audio, /Console\.(?:Write|WriteLine)|SetMasterVolume|Mute\s*=/u);
+  assert.match(preflight, /PrivateSecurityReadback/);
+  assert.match(preflight, /securityBaselineExact/u);
+  assert.match(preflight, /OwnerRecoveryAccessConfirmationDigest/u);
+  assert.match(preflight, /technicalPreflightReady/u);
+  assert.match(preflight, /approvalReady/u);
+  assert.match(preflight, /legacyRunMachineKeyFamilyAbsent/u);
+  assert.match(machineKeys, /NCryptEnumKeys/u);
+  assert.match(machineKeys, /WVAC_Test_Key_/u);
+  assert.doesNotMatch(machineKeys, /NCryptDeleteKey|CngKey\.Delete/u);
+  assert.match(preflight, /administrator/u);
+  assert.match(preflight, /mutatesSystem\s*=\s*\$false/u);
+  assert.match(preflight, /realOperationsPerformed\s*=\s*\$false/u);
+  assert.doesNotMatch(preflight,
+    /New-SelfSignedCertificate|Import-Certificate|Set-ItemProperty|Restart-Computer|\/add-driver|\/delete-driver/iu);
+});
+
+test('S2 pair runner uses one elevation and two distinct read-only workers', () => {
+  const pair = read(pairPath);
+  assert.match(pair, /Verb\s*=\s*'runas'/u);
+  assert.match(pair, /WindowStyle\s*=\s*\[Diagnostics\.ProcessWindowStyle\]::Hidden/u);
+  assert.equal((pair.match(/Start-Worker \$manifest/g) ?? []).length, 2);
+  assert.equal((pair.match(/\$manifest = Assert-PreparedIntegrity/g) ?? []).length, 3);
+  assert.match(pair, /preflight-worker\.ps1/u);
+  assert.match(pair, /prepared_hash_mismatch/u);
+  assert.match(pair, /runtime_hash_mismatch/u);
+  assert.match(pair, /repository_file_hash_mismatch/u);
+  assert.match(pair, /windows_powershell_5_1_required/u);
+  assert.match(pair, /\$env:PSModulePath = \$windowsPowerShellModuleRoot/u);
+  assert.match(pair, /prepared_cleanup/u);
+  assert.match(pair, /separateProcesses/);
+  assert.match(pair, /stableFields/);
+  assert.match(pair, /approvalReady/);
+  assert.match(pair, /ephemeral_hmac_no_raw_machine_identity/);
+  assert.match(pair, /mutatesSystem\s*=\s*\$false/u);
+  assert.match(pair, /realOperationsPerformed\s*=\s*\$false/u);
+});
+
+test('S2 has a dedicated synthetic-only runner in the full suite', () => {
+  const packageJson = JSON.parse(read(path.join(root, 'package.json')));
+  assert.match(packageJson.scripts.test, /test:s2/u);
+  assert.equal(
+    packageJson.scripts['test:s2'],
+    'powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/run-first-sound-gate-s2-tests.ps1',
+  );
+  const runner = read(runnerPath);
+  assert.match(runner, /Wvac\.FirstSoundGateS2\.csproj/);
+  assert.match(runner, /selftest/);
+  assert.match(runner, /policy-selftest/u);
+  assert.match(runner, /integrity-selftest/u);
+  assert.match(runner, /synthetic_temp_only/u);
+  assert.match(runner, /systemMutated/u);
+  assert.match(runner, /realOperationsPerformed/u);
+});

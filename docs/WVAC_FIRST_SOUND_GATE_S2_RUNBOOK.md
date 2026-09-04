@@ -1,0 +1,159 @@
+# WVAC First Sound Gate S2 runbook
+
+## Purpose and boundary
+
+Gate S2 prepares one Owner decision for a single First Sound run. It does not install a driver,
+create or delete a device, create a certificate or key, sign a package, change BCD/TESTSIGNING,
+BitLocker, Secure Boot, HVCI/KMCI, restart Windows, change default or ordinary audio, create a real
+recovery card, or run real audio.
+
+The gate deliberately keeps three identities separate:
+
+- Gate S1 source: commit `8e6143ddbdb6baedd9605ff70b62ca1c2c803c54`, tree
+  `eb92ebdd09ee4f124089e66ea6daeb3d5f59c6c0`.
+- Gate S0 artifact source: commit `d00cef917eb16c1c248002acaf58c623255f7795`, tree
+  `4bbfbec0be7328f2d1e8eac138001f889bfbc735`, manifest SHA-256
+  `4067934ffadb44966728fec22664f81797ba9f787b311f5fd7d6dabbd2e14d22`.
+- Current S2 tooling: the clean, pushed descendant commit and tree returned by the pair preflight.
+
+The binding rejects a changed S1 `driver` or `Wvac.LiveAudio` path, a changed or extra artifact,
+a reparse path, a non-canonical remote, a dirty worktree, or local/remote `main` drift. The exact S0
+package remains three files:
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `VirtualAudioCable.inf` | 8661 | `e5b5d5974a845c7bfb6dde036d2d48b79656e54d14b3e3cad26a909d80ef0b75` |
+| `wvac.cat` | 1323 | `d14457099d7aa1edab8c59bdb719ff51f528fe81e72d3efe721ab7a03cb2a07d` |
+| `wvac.sys` | 60928 | `26d969b2dbb8cadbe0c2f5e1343a6371d4d59e6a82eb9a60f4ca54c11b38f5fa` |
+
+## Approval-ready read-only preflight
+
+From a clean checkout whose `HEAD` is already the private canonical `main`, run:
+
+```powershell
+$artifactRoot = '<absolute Gate S0 Package directory>'
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+  -File .\tools\Invoke-WvacFirstSoundGateS2PreflightPair.ps1 `
+  -ArtifactRoot $artifactRoot
+```
+
+The pair runner builds the S2 helper, copies the helper, worker scripts, policy, binder, and a private
+HMAC key into a fresh Owner+SYSTEM-only temp directory, requests elevation once, then starts two
+distinct elevated Windows PowerShell 5.1 workers. The elevated coordinator verifies the exact Git
+blob/source hashes, prepared-file allowlist and hashes, pinned runtime hashes, protected ACLs, and
+absence of reparse components before worker 1, between workers, and after worker 2. Each worker
+performs only:
+
+- exact source/artifact/tool/remote binding;
+- the existing private security and residue read-back, including the fixed WVAC machine-CNG key
+  family without emitting key names;
+- six default-role and all Active endpoint master-volume/mute reads;
+- anonymous inventory and audio-control digests under one ephemeral HMAC key.
+
+The key, the two detailed samples, and the helper output are removed with the verified temp root.
+Only a privacy-safe pair summary is emitted. `technicalPreflightReady=true` requires two successful
+workers, distinct process IDs, byte-stable fields, all required privileged reads, no pending reboot,
+no WVAC residue or orphaned fixed-family machine key, six present default roles, and readable
+volume/mute for every pre-existing Active endpoint. The fixed security baseline is Secure Boot On;
+C: BitLocker Protection On, FullyEncrypted, Unlocked, 100 percent, with exactly one
+RecoveryPassword protector; no configured `testsigning` or `nointegritychecks`; runtime
+TESTSIGNING Off; Code Integrity enabled; and HVCI/KMCI configured, running, strict, and non-audit.
+
+Technical readiness is not approval readiness. `approvalReady=true` additionally requires a
+lowercase SHA-256 digest binding the Owner's current, explicit confirmation that usable BitLocker
+recovery material is accessible now. The 2026-08-22 historical confirmation and protector count do
+not satisfy this current confirmation. Without it, the pair may return
+`status=owner_confirmation_required` with `technicalPreflightReady=true` and
+`approvalReady=false`; no approval packet may be issued. The output always says
+`mutatesSystem=false` and `realOperationsPerformed=false`.
+
+Do not commit the machine-specific pair output. A source, artifact, tool, boot, security, audio, or
+remote change invalidates the result and requires a new read-only pair before a new approval packet.
+
+## Private recovery card
+
+The helper stores a real-run card only after Owner approval and before the first external mutation at
+`%LOCALAPPDATA%\WvacTest\first-sound\<run-id>\recovery-card.json`. Gate S2 selftests use only a
+fresh OS temp root and leave no real card.
+
+The card uses a protected Owner+SYSTEM DACL, rejects reparse components, uses CurrentUser DPAPI for
+the strict versioned baseline and selector/evidence payloads, and commits each envelope with a
+payload SHA-256 plus write-through atomic replacement. Every private payload is bound to the exact
+run ID, source commit/tree, artifact manifest, approval digest, operation, and the three S0 artifact
+hashes. Public results contain the run-ID digest and fixed step state, never the raw run ID,
+endpoint/device selector, certificate selector, path, or baseline. Planned selectors are not
+destructive recovery readiness: only an exact acquired selector or fresh absence reconciliation is.
+The card is recovery evidence only; it is neither Owner approval nor mutation authority.
+
+Every real step follows this sequence:
+
+1. `card-begin` writes `started` and the fixed inverse intent, then reads it back durably.
+2. Only after that read-back may the separate approved external operation run once.
+3. `card-complete` records the read-back result and protected selector, or `card-reconcile` records a
+   fresh read-only reconstruction.
+4. A step left `started` is never run forward again. A fresh process may only reconcile it to
+   `completed` or `outcome_unknown`.
+5. `outcome_unknown` keeps an unresolved obligation and preserves the card. It never authorizes a
+   guessed deletion.
+6. Reconciliation of a forward step, whether `completed` or `outcome_unknown`, permanently closes
+   the forward lane. Recovery may start early, but no later forward step may run.
+7. Per-run process exclusion and monotonically increasing revisions prevent concurrent or stale
+   writers from replacing a newer state.
+
+The fixed order and inverse intent are:
+
+| Order | Step | Fixed inverse or recovery intent |
+|---:|---|---|
+| 1 | `security_prepare` | `restore_security_baseline` |
+| 2 | `reboot_after_security_prepare` | `reconcile_boot_security_state` |
+| 3 | `certificate_create` | `remove_run_owned_certificate_and_private_key` |
+| 4 | `driver_install` | `remove_exact_wvac_device_package_and_service` |
+| 5 | `wvac_audio_adjust` | `restore_exact_wvac_endpoint_volume_and_mute` |
+| 6 | `first_sound_test` | `stop_bounded_audio_and_preserve_evidence` |
+| 7 | `wvac_audio_restore` | `reconcile_target_audio_restoration` |
+| 8 | `driver_uninstall` | `reconcile_exact_driver_absence` |
+| 9 | `certificate_cleanup` | `reconcile_run_certificate_absence` |
+| 10 | `security_restore` | `reconcile_security_baseline` |
+| 11 | `reboot_after_security_restore` | `reconcile_restored_boot_security_state` |
+| 12 | `final_restoration` | `preserve_card_until_two_stable_samples` |
+
+The CLI accepts strict JSON through stdin and has `machine-key-snapshot`, `card-init`, `card-show`,
+`card-private-check`, `card-begin`, `card-complete`, `card-reconcile`,
+`card-restoration-sample`, and `card-cleanup`. `card-private-check` decrypts and consumes typed state
+inside the process and emits only readiness booleans/counts. The CLI does not contain driver,
+certificate, CNG-key deletion, BCD, BitLocker, reboot, or audio mutation commands.
+
+`final_restoration` cannot begin while any obligation is unresolved. Its result remains `started`
+until two identical restoration digests are durably recorded; only the second stable sample marks
+it `completed`. Cleanup permits an intentionally unstarted forward tail after early rollback, but
+requires no forward step left `started`, every recovery step completed, all obligations resolved,
+and both stable samples. It deletes only the fixed card file and exact run directory, then reads
+back their absence.
+
+## Required Owner approval packet
+
+The packet is emitted only when the clean pushed commit has a technically successful pair and the
+Owner's current recovery-access confirmation is bound into that same pair. It must replace every
+variable with the exact current value and include:
+
+1. why one live driver/security/audio run is needed;
+2. the current S2 commit/tree, S1 commit/tree, S0 commit/tree/manifest and three file hashes;
+3. one lowercase UUID-v4 run ID and the digest of the exact packet;
+4. every approved certificate, signed run-copy, security, reboot, driver/device, target-WVAC audio,
+   First Sound, rollback, and final-restoration operation in fixed order;
+5. what will remain unchanged, including HVCI/KMCI, all pre-existing default roles, and all ordinary
+   audio endpoint volume/mute values;
+6. first-failure stop, no forward retry, recovery-card reconciliation, and rollback behavior;
+7. the recommendation, the no-run alternative, and the exact autonomous scope after approval.
+
+If any placeholder, read-back failure, unstable field, residue, pending reboot, missing recovery
+condition, or missing current Owner confirmation remains, no approval packet is valid. Low or muted
+target WVAC endpoints are not changed unless the packet explicitly authorizes a strong-role-bound
+target-only adjustment and restoration.
+
+## Status vocabulary
+
+- S2 source/selftests can be `PASS` without any real card or real operation.
+- The elevated pair can be `PASS` while driver install and First Sound remain `NOT_EXECUTED`.
+- Until one approved L0 run proves real shared A, shared B, simultaneous, five minutes, rollback, and
+  restoration, `routeReadiness=NOT_PROVEN` and the live verdict is `NOT_PROVEN`.

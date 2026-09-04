@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S1 SOURCE VALIDATED / GATE S2 NEXT`**
+> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S2 IMPLEMENTED / ELEVATED PAIR PENDING`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -66,6 +66,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - 2026-09-04からFirst Soundをcritical pathとする。current-source WDK Release build、必要test、package検査の後、4 roleをflow／state／package帰属／DeviceDescription／InterfaceFriendlyNameで一意に識別し、shared A、shared B、shared simultaneous、5 real monotonic minutesを検証する。exact FriendlyName、exclusive、30分、18 trial、TPM NV、Owner Trust、公開署名は後続laneへ分離する。
 - First Sound用sourceは既存LiveAudioの不足を反証してから最小追加する。旧proof operatorのauthorityを弱めて流用せず、generic selector／retry／mutation surfaceを持たない固定順coordinatorだけを候補とする。live shared-open failureが再現するまでDRM／INF／Topology／transportを推測変更しない。
 - Gate S0はcommit `d00cef917eb16c1c248002acaf58c623255f7795`からwarning 0のfresh `Release|x64` package、core 149件、native 3件、C# 3 project、署名／INF／catalog検査をPASSした。Gate S1はproof-grade selectorを弱めず、strong propertyで4 roleをbindする専用resolver、固定順・最初のFAIL停止の`first-sound --selector-stdin`、PCMを送らないshared open-only、既存bounded engineへの固定10秒／300秒接続を追加し、core 156件、native 3件、C# 3 projectをPASSした。これはsource-levelであり実open／実PCM／5分は`NOT_EXECUTED`／`NOT_PROVEN`である。
+- Gate S2は旧proof grant／Owner Trust／receiptを再利用せず、S1 sourceとS0 artifactを別authorityとして固定するbinder、全Active endpointのvolume／muteを含む匿名read-only snapshot、fixed-family orphan machine CNG key検査、固定security baseline、Owner+SYSTEM／DPAPI／write-through atomic replaceを使う最小private recovery cardを独立追加する。cardはtyped private selectorをrun／source／tree／artifact／approval／operationへbindし、永続的なforward-close、per-run排他、revision照合、早期rollback、未解決obligationのfinal復元拒否、2 stable sample後だけのcleanupを行う。実run cardはOwner承認後かつ最初のexternal mutation前だけ作る。S2 selftestはOS tempだけを使い、clean/pushed commitの管理者2標本結果はraw machine値をGitへ保存せずtask checkpointで固定する。技術的2標本PASSと、usable BitLocker recovery materialへ現在accessできるというOwner再確認を分離し、後者がない限りapproval packetを提示しない。
 
 ## Open Questions
 
@@ -76,17 +77,20 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 ## Research Needed
 
-- S1 source checkpointとS0 artifactを別々のexact SHA／tree／hashとしてbindし、Gate S2のread-only
-  machine preflightとprivate recovery cardのsynthetic recovery contractを確認する。
+- clean private `main`に固定したGate S2で管理者read-only preflightを別process 2回実行し、全fieldの
+  stable性と固定security baselineを確認する。技術的PASS後も現在のOwner recovery access再確認がなければ
+  approval packetを提示しない。
 - x64実機でshared A／B／simultaneous、5分連続、Cable分離、停止後残留、既定device不変を実測する。
 - Windows Driver Verifier、CodeQL/静的解析、必要なHLK項目の範囲を確定する。
 
 ## Current Suggested Next Mode
 
-HOUGAで[`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4のGate S2だけを進める。
-read-only preflight、source／artifact binding、private recovery cardのsynthetic検証はOwner承認なしで自律継続する。
-driver、device、certificate、registry、service、BCD、TESTSIGNING、security、reboot、default audio、
-real providerを変更する直前だけ、exact artifactとrollbackを含む承認packetを提示して停止する。
+HOUGAで[`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4のGate S2をclean private
+`main`へ固定し、管理者read-only 2標本を完了する。技術的PASSと現在のOwner recovery access再確認が
+両方揃った場合だけ、exact artifact、run ID、first-failure stop、rollback／復元を含む1つのOwner
+approval packetを提示して停止する。driver、device、certificate、registry、service、BCD、TESTSIGNING、
+security、reboot、defaultまたは通常audio、real providerはその承認前に変更しない。どちらかが欠ければ
+packetを提示せず最初のexact blockerを残す。
 
 ## Acceptance ladder
 

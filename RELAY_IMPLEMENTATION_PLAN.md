@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-04): `ACTIVE / GATE S1 SOURCE VALIDATED / GATE S2 NEXT`**
+> **Status (2026-09-04): `ACTIVE / GATE S2 IMPLEMENTED / ELEVATED PAIR PENDING`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -180,9 +180,14 @@ reboot／process中断後も同じtaskがrollbackできる最小のprivate recov
   unresolved rollback obligationだけを保持する。Owner承認やPASSの証明には使わない。
 - external mutation前に`started`とinverse intentをdurable read-backし、直後にresult／selectorを記録する。
   `started`のまま中断したstepはforward retryせず、fresh OS read-backだけで結果を一意に再構成する。
+- forward stepをfresh reconciliationした時点、またはrecoveryを開始した時点でforward laneを永続的に閉じる。
+  per-run排他とrevision照合で並行／stale writerを拒否し、早期rollback時は未実行forward tailを残せる。
 - selectorやresultを一意に再構成できなければ対象を推測削除しない。既知のsecurity/audio復元を続け、
   unresolved residueと`OUTCOME_UNKNOWN`をblockerとしてcardを保存する。
-- final restorationの2-sample read-backまでcardを削除しない。途中でtaskをhandoffしない。
+- typed private payload／step evidenceをrun、source commit／tree、artifact manifest、approval、operationへbindし、
+  planned selectorだけをdestructive recovery readinessに昇格しない。
+- unresolved obligationがあればfinal restorationを開始せず、同一の2-sample read-back後だけ完了／cleanupする。
+  途中でtaskをhandoffしない。
 
 S2までに、synthetic temp stateでwrite-before-mutation、fresh-process resume、started-state reconciliation、
 unknown outcome、cleanup後read-backをtestし、exact restore cardを人が読める形でも準備する。required reboot後に
@@ -217,9 +222,11 @@ S0／S1のclean private checkpoint後、管理者read-only preflightを別proces
 確認する。raw machine値は出力・commitしない。確認対象は次である。
 
 - exact commit／tree、artifact manifest／SHA-256、test／review結果
-- Windows 11 x64、elevation、Secure Boot、BitLocker／protector access、configured/runtime
-  TESTSIGNING、`nointegritychecks`、HVCI/KMCI、pending reboot
-- WVAC device／driver package／service／registry／certificate／private-key residue
+- Windows 11 x64、elevation、Secure Boot On、BitLocker Protection On／FullyEncrypted／Unlocked／100%、
+  RecoveryPassword protector exactly 1、configured/runtime TESTSIGNING Off、`nointegritychecks`なし、
+  Code Integrity enabled、HVCI/KMCI configured/running/strict/non-audit、pending rebootなし
+- usable BitLocker recovery materialへ現在accessできるというOwner再確認。protectorの存在や過去の確認は代替しない
+- WVAC device／driver package／service／registry／certificate／fixed-family machine private-key residue
 - 6 default audio role、全pre-existing Active endpointのread可能なmaster volume／mute、匿名inventoryの安定性
 - 対象WVAC endpointのvolume／muteを自動変更しないこと。変更が必要なら、4 roleのstrong bind後に
   そのWVAC endpointだけをexact値へ変える条件付き操作として承認packetへ明記すること
@@ -227,7 +234,8 @@ S0／S1のclean private checkpoint後、管理者read-only preflightを別proces
   読み戻して実施済み／結果不明stepを区別できること
 - exact install、test、rollback、security/audio restoration commandとfirst-failure stop
 
-その直後にOwnerへ1つのapproval packetを提示する。packetには必ず以下を含める。
+2標本の技術的PASSと現在のOwner recovery access再確認が両方揃った直後だけ、Ownerへ1つのapproval
+packetを提示する。どちらかが欠ける場合はpacketを作らない。packetには必ず以下を含める。
 
 1. 現在地と、なぜ実機変更が必要か。
 2. exact operation／command、commit／tree、artifact hash、対象device/package/certificate scope。
@@ -336,10 +344,12 @@ certificate/private key、private audioは含めない。
    artifact commit／tree／manifest／3-file hashを別々に固定する。
 2. private recovery cardのwrite-before-mutation、fresh-process resume、started-state reconciliation、
    unknown outcome、cleanup read-backをsynthetic temp stateで完成・検証する。実run cardは作らない。
-3. 管理者read-only preflightを別processで2回行い、security、pending reboot、対象residue、6 default role、
-   pre-existing Active endpointの匿名inventoryとread可能なvolume／muteのfield安定性を確認する。
-4. blockerがなければexact install／First Sound／rollback／復元を1つのOwner approval packetへ固定し、
-   Owner判断を待つ。blockerがあればpacketを提示せずexact evidenceで停止する。
+3. 管理者read-only preflightを別processで2回行い、固定security baseline、pending reboot、対象residue、
+   fixed-family orphan machine key、6 default role、pre-existing Active endpointの匿名inventoryとread可能な
+   volume／muteのfield安定性を確認する。
+4. 技術的PASSとusable BitLocker recovery materialへの現在のOwner access再確認が両方揃った場合だけ、
+   exact install／First Sound／rollback／復元を1つのOwner approval packetへ固定し、Owner判断を待つ。
+   blockerまたは再確認不足ならpacketを提示せずexact evidenceで停止する。
 
 次taskも、Owner承認を得るまではdriver install、certificate／security／BCD／TESTSIGNING／reboot／
 defaultまたは通常audio／real providerを変更しない。
@@ -349,3 +359,14 @@ defaultまたは通常audio／real providerを変更しない。
 `OWNER_MACHINE_OPERATIONAL_PASS`、または最初のexact blockerのいずれかを先頭に置く。
 
 > このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。
+
+### 11.1 Gate S2 materialization
+
+Gate S2のsource実体は、S1 sourceとS0 artifactを別々に固定するbinder、6 default roleと全Active
+endpointのmaster volume／muteを匿名比較するread-only collector、fixed-family orphan machine key検査、
+旧proof authorityへ依存しないtyped private recovery card、保護したexact prepared copyを1回のelevation内で
+別process 2回実行するpair runnerである。synthetic recovery testだけでは実run card、実install、実audio、
+復元を証明しない。clean private `main`上のpair runnerが固定baselineと全field stableを示すことは
+`technicalPreflightReady`であり、現在のOwner recovery access再確認をbindした`approvalReady`とは分離する。
+両方が揃ったtask checkpointだけがapproval packet提示へ進める。
+詳細契約は[`docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md`](docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md)を正とする。
