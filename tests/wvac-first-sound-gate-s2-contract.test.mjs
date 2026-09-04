@@ -164,6 +164,8 @@ test('S2 pair runner uses one elevation and two distinct read-only workers', () 
   assert.match(pair, /repository_file_hash_mismatch/u);
   assert.match(pair, /windows_powershell_5_1_required/u);
   assert.match(pair, /\$env:PSModulePath = \$windowsPowerShellModuleRoot/u);
+  assert.match(pair, /NativeErrorCode -eq 1223/u);
+  assert.match(pair, /elevation_cancelled/u);
   assert.match(pair, /prepared_cleanup/u);
   assert.match(pair, /separateProcesses/);
   assert.match(pair, /stableFields/);

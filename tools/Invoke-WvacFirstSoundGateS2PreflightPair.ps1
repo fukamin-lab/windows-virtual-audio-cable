@@ -659,7 +659,15 @@ try {
             ' -ResultFile ' + (ConvertTo-PowerShellLiteral $result) +
             '; exit $LASTEXITCODE'
         $start.Arguments = Get-EncodedCommandArguments $command
-        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $process = [Diagnostics.Process]::Start($start)
+        }
+        catch [ComponentModel.Win32Exception] {
+            if ($_.Exception.NativeErrorCode -eq 1223) {
+                throw 'elevation_cancelled'
+            }
+            throw
+        }
         if ($null -eq $process) { throw 'elevation_start_failure' }
         $process.WaitForExit()
         $elevatedExit = $process.ExitCode
