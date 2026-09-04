@@ -168,10 +168,17 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   assert.match(coordinatorSelfTests, /l0_coordinator_blocked_side_effect/u);
   assert.match(coordinatorSelfTests, /AllExecutionsObservedDurableStartedState/u);
   assert.match(productionComposition, /internal enum L0ForwardOperation/u);
+  assert.match(productionComposition, /internal enum L0RecoveryOperation/u);
   assert.match(productionComposition, /internal interface IFirstSoundConnection/u);
   assert.match(productionComposition, /internal sealed class L0FixedForwardPort/u);
+  assert.match(productionComposition, /internal sealed class L0FixedRecoveryPort/u);
+  assert.match(productionComposition, /internal sealed class L0FixedCoordinatorPort/u);
+  assert.match(productionComposition, /internal sealed record L0ApprovalReadiness/u);
   assert.match(productionComposition, /internal sealed class L0ProductionComposition/u);
   assert.match(productionComposition, /EnabledByDefault\s*=\s*false/u);
+  assert.match(productionComposition, /GetApprovalReadiness/u);
+  assert.match(productionComposition, /technicalPreflightReady/u);
+  assert.match(productionComposition, /ownerRecoveryAccessConfirmed/u);
   assert.match(productionComposition, /TryCreateCoordinator/u);
   assert.match(productionComposition, /coordinator\s*=\s*null;\s*return false;/u);
   for (const operation of [
@@ -181,10 +188,21 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
     'driver_install',
     'wvac_audio_adjust',
     'first_sound_test',
+    'wvac_audio_restore',
+    'driver_uninstall',
+    'certificate_cleanup',
+    'security_restore',
+    'reboot_after_security_restore',
+    'final_restoration',
   ]) assert.match(productionComposition, new RegExp(`"${operation}"`));
   assert.match(productionCompositionSelfTests, /l0_production_composition_disabled/u);
   assert.match(productionCompositionSelfTests, /l0_not_forward_operation/u);
-  assert.match(productionCompositionSelfTests, /firstSoundConnectionCalls != 0/u);
+  assert.match(productionCompositionSelfTests, /l0_not_recovery_operation/u);
+  assert.match(productionCompositionSelfTests, /l0_approval_readiness_required/u);
+  assert.match(productionCompositionSelfTests, /\(false, true\), \(true, false\)/u);
+  assert.match(productionCompositionSelfTests, /l0_recovery_port_mismatch/u);
+  assert.match(productionCompositionSelfTests, /connection\.Calls != 0/u);
+  assert.match(productionCompositionSelfTests, /connection\.ApprovalReadinessCalls != 0/u);
   assert.doesNotMatch(program, /L0ProductionComposition|L0FixedForwardPort|IFirstSoundConnection/u);
   assert.doesNotMatch(productionComposition,
     /Process\.Start|System\.Diagnostics|File\.|Directory\.|Registry|X509Store|CngKey|AudioClient|Wvac\.LiveAudio|ProofOperator|DllImport|LibraryImport/iu);

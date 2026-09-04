@@ -174,11 +174,15 @@ the separate source-only step for fixed forward ports and a default-disabled Fir
 composition.
 
 M3 adds `L0FixedForwardPort`, which accepts only the six fixed forward operations and maps them to
-an internal `IFirstSoundConnection`. `L0ProductionComposition` holds that seam but is default-disabled:
-it returns no `L0Coordinator` and does not call the connection. The source contains no public command,
-process launch, OS API, LiveAudio/ProofOperator connection, real card, Run ID, approval, or secondary
-persistent state. A synthetic fake connection proves both the exact mapping and the disabled no-call
-path; recovery, restoration, and enablement remain M4 work.
+an internal `IFirstSoundConnection`. M4 adds the distinct six fixed recovery operations, fixed
+forward/recovery reconciliation, and a final-restoration-only sample path. It does not recreate the
+planner, the card state machine, forward-close, or the two-stable-sample cleanup rule.
+`L0ProductionComposition` remains default-disabled: it returns no `L0Coordinator` and does not call
+the connection, including its readiness method. Source selftests may enable the seam with a fake only;
+even there, both `technicalPreflightReady` and the current recovery-access confirmation must be true
+before a coordinator is constructed. That is an S2 readiness check, not an Owner approval or authority
+to run an external operation. The source contains no public command, process launch, OS API,
+LiveAudio/ProofOperator connection, real card, Run ID, approval, or secondary persistent state.
 
 ## Required Owner approval packet
 

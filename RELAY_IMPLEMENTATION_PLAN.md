@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M3 SOURCE-ONLY`**
+> **Status (2026-09-05): `ACTIVE / GATE S2 SOURCE PASS / L0 M4 SOURCE-ONLY`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -273,6 +273,14 @@ forward以外の操作は拒否し、recovery／restoration／approval readiness
 実card／Run ID、Owner承認、Process.Start、OS API、LiveAudio／ProofOperator接続、実machine操作、
 別persistent ledgerは追加していない。
 
+M4はsource-onlyで完了した。M3の6 forward mappingを変えず、6 recovery／restoration操作と
+started-state reconciliationを同じ注入connectionへ固定enumで渡す。`final_restoration`だけが
+restoration sampleを要求できる。default-disabledのcompositionはapproval-readinessを含めconnectionを
+一度も呼ばず、source selftestでだけ有効化した場合も、`technicalPreflightReady`と現在の
+recovery-access確認の両方がなければcoordinatorを生成しない。このreadiness seamはOwner承認でも
+実行権限でもない。公開command、実card／Run ID、Owner承認、Process.Start、OS API、LiveAudio／
+ProofOperator接続、実machine操作、別persistent ledgerは追加していない。
+
 ### 固定順序
 
 1. 承認bindingとfresh preflightを再照合し、承認済みlocal pathへprivate recovery cardを初期化して
@@ -360,21 +368,21 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-次taskはGate L0 M4だけを完成させる。
+M4のclean checkpoint後、次taskはこの専用branchのcontinuityを再照合し、fresh Gate S2 pairを
+実行できる条件をrunbookから確認する。`main`を移動、push、mergeしない。
 
 1. workspace／Project／Git continuity、private repository、専用branchのlocal／remote HEAD/tree、clean
    worktreeをread-only再照合する。`main`を移動、push、mergeしない。
-2. M3のdisabled compositionを有効化せず、M2のcard-owning shellへrollback／restoration／approval readinessの
-   source seamだけを追加する。M1 plannerとM2 shellのvalidation／順序／forward-close／reconciliation／
-   stable-sample cleanup規約を再実装しない。
-3. source-only testでdisabled時にexternal operationへ到達しないことと、M3のsynthetic fake-port coverageを
-   維持する。実card、実Run ID、approval、実machine値を作成しない。
-4. 公開command、Process.Start、OS API、Wvac.LiveAudio／ProofOperatorの実行接続、driver／device／certificate／
-   registry／service／BCD／TESTSIGNING／BitLocker／Secure Boot／HVCI/KMCI／reboot／defaultまたは通常audio／
-   real provider操作、別の永続ledgerを追加しない。`realOperationsPerformed=false`を維持する。
+2. Gate S2 pairを実行する前に、source／artifact／tool／boot／security／audio／remote changeがM4後に
+   freshnessを失わせていないことを確認する。runbookのpairはread-onlyだが、技術的PASSをOwner承認や
+   real runへ昇格しない。
+3. このcheckpointは実card、実Run ID、approval、実machine値を作成していない。公開command、Process.Start、
+   OS API、Wvac.LiveAudio／ProofOperatorの実行接続、driver／device／certificate／registry／service／BCD／
+   TESTSIGNING／BitLocker／Secure Boot／HVCI/KMCI／reboot／defaultまたは通常audio／real provider操作、
+   別の永続ledgerを追加しない。`realOperationsPerformed=false`を維持する。
 
-M4もdriver install、certificate／security／BCD／TESTSIGNING／reboot／defaultまたは通常audio／
-real providerを変更しない。M4のclean checkpoint後は次のgateへtask rotationする。
+M4はdriver install、certificate／security／BCD／TESTSIGNING／reboot／defaultまたは通常audio／real providerを
+変更していない。次gateへ入る前にtask rotationする。
 
 各taskの終了報告は、実行した操作を`executed=true/false`で分け、未実行または観測できない項目を
 `NOT_PROVEN`のまま残す。live到達後の総括は`FUNCTIONAL_ALPHA_PASS`、
@@ -419,6 +427,19 @@ disabled時に`L0Coordinator`を生成せず、First Sound接続を呼ばない�
 rollback／restorationのportとenablementはM4以降へ残す。synthetic fake connectionで固定mappingと
 disabled no-callを検査する。M3は公開command、実card／Run ID、approval、Process.Start、OS API、
 LiveAudio／ProofOperator接続、実machine操作、別persistent ledgerを持たず、`routeReadiness=NOT_PROVEN`、
+`systemMutated=false`、`realOperationsPerformed=false`を維持する。
+
+### 11.5 Gate L0 M4 materialization
+
+M4はM2のcard-owning shellへ、固定6 recovery operation、forward/recoveryのstarted-state reconciliation、
+`final_restoration`だけのrestoration sampleを注入connectionで接続する。M1 planner、M2 shell、
+RecoveryCardのvalidation、固定順、forward-close、reconciliation、stable-sample cleanup規約は再実装しない。
+`L0ProductionComposition`は既定disabledのままであり、disabled時はapproval readinessを含むconnectionを呼ばず
+coordinatorも作らない。source selftestでのみ有効化した場合も、technical preflightと現在のOwner recovery
+access確認が両方trueでなければcoordinatorを作らない。このチェックはOwner approvalでもreal-run authorityでもない。
+fake connectionだけで全12 operation mapping、reconciliation、final-restoration sample、disabled no-call、
+readiness blockを検査する。M4は公開command、実card／Run ID、approval、Process.Start、OS API、LiveAudio／
+ProofOperator接続、実machine操作、別persistent ledgerを持たず、`routeReadiness=NOT_PROVEN`、
 `systemMutated=false`、`realOperationsPerformed=false`を維持する。
 
 > このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。
