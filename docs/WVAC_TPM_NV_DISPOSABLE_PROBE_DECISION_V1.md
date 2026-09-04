@@ -1,8 +1,15 @@
 # WVAC disposable TPM NV probe decision v1 — frozen archive
 
+> **Status (2026-09-04): `SUPERSEDED / HISTORICAL REFERENCE / NOT EXECUTION AUTHORITY`**
+>
+> This document preserves the frozen incident boundary but is not the current
+> execution authority. The active implementation phase is `NONE / RESET COMPLETE`;
+> [`WVAC_RESET_CHECKPOINT.md`](../WVAC_RESET_CHECKPOINT.md) is the current state
+> authority. Do not resume R4, C2-T3, cleanup, inspection, or any live action here.
+
 Status: `SUPERSEDED / R4_FROZEN_RESIDUAL_INCIDENT / ALL_LIVE_AUTHORIZATION_REVOKED`
 
-## Current authority
+## Preserved no-action boundary
 
 This file is an archive, not an Action Card or runbook. All former standing
 authorization for V1 packet generation, TPM inspection, execution, retry, and
@@ -11,7 +18,7 @@ does not dispatch either historical V1 host.
 
 The current live run remains `RESIDUAL_INCIDENT`. Do not retry it, inspect the
 TPM again, manually clean it up, undefine the index, or probe another index.
-The authoritative forward strategy is `WVAC_OWNER_TRUST_STRATEGY_V2.md`.
+The former forward strategy is preserved in `WVAC_OWNER_TRUST_STRATEGY_V2.md`.
 
 ## Preserved incident facts
 

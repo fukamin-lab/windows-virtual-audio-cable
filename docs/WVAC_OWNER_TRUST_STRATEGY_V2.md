@@ -1,6 +1,13 @@
 # WVAC Owner trust strategy V2
 
-Status: `WVAC_CORE_CONTINUES / R4_FROZEN_RESIDUAL_INCIDENT / NO_LIVE_TPM_ACTION`
+> **Status (2026-09-04): `SUPERSEDED / HISTORICAL REFERENCE / NOT EXECUTION AUTHORITY`**
+>
+> このstrategyは履歴参照用であり、現在の実行権限ではない。active implementation phaseは
+> `NONE / RESET COMPLETE`で、現在状態の正本は
+> [`WVAC_RESET_CHECKPOINT.md`](../WVAC_RESET_CHECKPOINT.md)である。R4、C2-T3、
+> 後続Gate、TPM操作、実装、build、testをこの文書から自動再開してはならない。
+
+Historical status at supersession: `WVAC_CORE_CONTINUES / R4_FROZEN_RESIDUAL_INCIDENT / NO_LIVE_TPM_ACTION`
 
 ## 結論
 

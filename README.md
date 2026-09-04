@@ -1,5 +1,11 @@
 # Windows Virtual Audio Cable
 
+> **現在の実行状態 (2026-09-04): `NONE / RESET COMPLETE`**
+>
+> 以下は製品説明と過去の到達点であり、実装・build・test・package・実機操作の実行権限ではありません。
+> 現在状態の正本は[`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)です。
+> C2-T3および後続Gateを自動再開してはいけません。
+
 Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです。
 
 ## 提供する経路
@@ -11,7 +17,7 @@ Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです
 
 Playback endpointへ書かれた48 kHz / 16-bit / stereo PCMを、同じCableのRecording endpointから読み出す設計です。A/Bはbuffer、spin lock、position、generation、counterを共有しません。
 
-## 現在の状態
+## Reset前までに記録された技術状態
 
 - Project登録、license、exact upstream pin、27-file SysVAD allowlist import: 完了
 - kernel用Cable transportとSysVAD製品fork: WDKでcompile・link確認済み

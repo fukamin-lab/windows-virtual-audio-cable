@@ -1,11 +1,18 @@
 # Owner trust provisioning candidate V1
 
+> **Status (2026-09-04): `SUPERSEDED / HISTORICAL REFERENCE / NOT EXECUTION AUTHORITY`**
+>
+> この文書は履歴参照用であり、現在の実行権限ではない。active implementation phaseは
+> `NONE / RESET COMPLETE`で、現在状態の正本は
+> [`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)である。provisioning、R4、
+> C2-T3、実装、test、実機操作をこの文書から自動再開してはならない。
+
 Status: `HISTORICAL_RAW_NV_HARDENING_CANDIDATE / RESEARCH_ONLY / PRODUCTION_DISABLED`
 
 このV1文書はraw TPM NV hardening候補の履歴であり、現在のWVAC critical pathではない。
 現在のR4 residual incidentへ適用、再開、cleanup、ownership migrationを行わない。
-managed-local候補とraw-NV researchの現行境界は
-`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`を正本とする。managed-localはこのV1の
+managed-local候補とraw-NV researchの当時の境界は
+`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`に記録されている。managed-localはこのV1の
 TPM条件をbooleanで緩和するfallbackではなく、full-volume／image rollback耐性を
 主張しない別security profileである。
 

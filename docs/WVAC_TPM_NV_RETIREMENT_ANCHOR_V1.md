@@ -1,5 +1,12 @@
 # WVAC fixed TPM NV retirement anchor v1
 
+> **Status (2026-09-04): `SUPERSEDED / HISTORICAL REFERENCE / NOT EXECUTION AUTHORITY`**
+>
+> This document is retained as historical source context only. The active
+> implementation phase is `NONE / RESET COMPLETE`;
+> [`WVAC_RESET_CHECKPOINT.md`](../WVAC_RESET_CHECKPOINT.md) is the current state
+> authority. Do not resume R4, C2-T3, TPM work, or any live action from this file.
+
 Status: `HISTORICAL_V1 / RAW_NV_RESEARCH_ONLY / LIVE_SURFACE_NOT_WIRED`
 
 ## Purpose and boundary
@@ -13,8 +20,8 @@ undefine is allowed. Future source must not retroactively adopt that index.
 The product Program no longer dispatches either the V1 packet command or its
 execute host. The code remains only as historical source and synthetic-test
 input while raw NV moves to isolated hardening research. Production V4 approval
-remains wired to the explicitly unavailable admission source. The current
-strategy and recovery separation are defined in
+remains wired to the explicitly unavailable admission source. The former
+strategy and recovery separation are preserved in
 `WVAC_OWNER_TRUST_STRATEGY_V2.md`.
 
 ## Primary sources

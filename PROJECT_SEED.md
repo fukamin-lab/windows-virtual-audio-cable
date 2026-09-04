@@ -1,6 +1,12 @@
 # Windows Virtual Audio Cable — Project Seed
 
-このファイルは、汎用Windows OSS Virtual Audio Cableの目的、完了条件、書込み範囲、制約、検証方法を保持する正本である。
+> **現在の実行状態 (2026-09-04): `NONE / RESET COMPLETE`**
+>
+> この文書は製品目的と過去の判断を保持するProject Seedであり、現在の実行権限ではない。
+> 現在状態の正本は[`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)である。
+> C2-T3、後続Gate、build、test、package、実機操作をこの文書から自動再開してはならない。
+
+このファイルは、汎用Windows OSS Virtual Audio Cableの目的、完了条件、書込み範囲、制約、検証方法を歴史的に保持する。
 
 ## Idea Summary
 
@@ -69,7 +75,10 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - x64実機でendpoint列挙、5分/30分連続伝送、Cable A/B分離、overflow/underrun/reset、既定device不変を実測する。
 - Windows Driver Verifier、CodeQL/静的解析、必要なHLK項目の範囲を確定する。
 
-## Suggested Next Mode
+## Historical Suggested Next Mode (superseded)
+
+以下はreset前の提案を履歴として保持したものである。現在のnext modeは新計画のための
+作戦会議だけであり、ここから実装や実機操作へ進まない。
 
 HOUGAで、R4残留incidentを凍結したままWVAC coreを継続する。raw TPM NVは
 full-volume／image rollback耐性のhardening研究へ移し、4 endpoint、A/B分離、package、

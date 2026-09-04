@@ -1,8 +1,15 @@
 # x64 fresh proof runbook
 
-## Status and authority
+> **Status (2026-09-04): `SUPERSEDED / HISTORICAL REFERENCE / NOT EXECUTION AUTHORITY`**
+>
+> This runbook is retained as history only. The active implementation phase is
+> `NONE / RESET COMPLETE`; [`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)
+> is the current state authority. Do not resume C2-T3, a proof run, build, package,
+> driver/device/audio/security mutation, or any later gate from this document.
 
-This document is a manual, one-run restoration plan. It is not an installer and does not itself authorize any action. The fixed preapproval-readiness command below is the only autonomous read-only Operator check; production preflight creates the protected run root and therefore is part of the approved run. No production preflight, RunId, certificate, boot-policy change, device operation or audio trial may begin until the exact committed source and fresh pin set have been reviewed and the Owner has explicitly approved that source-changed one-run scope.
+## Historical status and former authority
+
+This section preserves the manual, one-run restoration plan as it stood before the reset. It is not an installer and does not itself authorize any action. The fixed preapproval-readiness command below was the only autonomous read-only Operator check under that superseded plan; production preflight creates the protected run root and therefore was part of the approved run. No production preflight, RunId, certificate, boot-policy change, device operation or audio trial may begin from this historical document.
 
 As of 2026-08-22 the machine prerequisite is complete, while the source-changed proof target remains `BLOCKED` pending source closure, clean private-canonical push, fresh pins and a new explicit approval:
 

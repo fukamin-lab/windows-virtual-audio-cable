@@ -1,14 +1,21 @@
 # WVAC Goal継続リレー実装計画 V3
 
-- Plan status: `OWNER_APPROVED / C2_T2_SOURCE_CHECKPOINT_COMPLETE / C2_T3_NEXT`
-- Implementation trigger: `CONSUMED`（Ownerの実装指示を2026-09-02に受領）
-- Product status: `C2_T2_FOUR_ROLE_LIVEAUDIO_CONTRACT_CLOSED / C2_T3_RELEASE_PROVENANCE_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / PRODUCTION_AUTHORITY_UNAVAILABLE`
+> **Status (2026-09-04): `SUPERSEDED / HISTORICAL REFERENCE / NOT EXECUTION AUTHORITY`**
+>
+> この計画は履歴参照用であり、現在の実行権限ではない。active implementation phaseは
+> `NONE / RESET COMPLETE`で、現在状態の正本は
+> [`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)である。C2-T3、後続Gate、
+> task作成、handoff、build、test、packageをこの計画から自動再開してはならない。
+
+- Historical plan status at supersession: `OWNER_APPROVED / C2_T2_SOURCE_CHECKPOINT_COMPLETE / C2_T3_NEXT`
+- Historical implementation trigger at supersession: `CONSUMED`（Ownerの実装指示を2026-09-02に受領）
+- Historical product status at supersession: `C2_T2_FOUR_ROLE_LIVEAUDIO_CONTRACT_CLOSED / C2_T3_RELEASE_PROVENANCE_NEXT / R4_FROZEN_RESIDUAL_INCIDENT / PRODUCTION_AUTHORITY_UNAVAILABLE`
 - Baseline branch: `main`
 - C2-T2 input commit: `26a8324a01a25dbefeec71e6141124d2bb10f7b6`
 - C2-T2 input tree: `9f9fcdb911c492c1f4714c6104cb9aa2612b83e2`
 - Primary repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Prepared at: `2026-09-02`
-- Canonical authorities: `PROJECT_SEED.md`、`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`、`X64_FRESH_PROOF_RUNBOOK.md`
+- Former canonical authorities: `PROJECT_SEED.md`、`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`、`X64_FRESH_PROOF_RUNBOOK.md`
 
 この計画は、WVAC製品本体の完成とOwner approvalの追加hardeningを分離する。
 旧計画がR4 PASSをproduction proof全体の前提にした依存は廃止する。現在のR4
