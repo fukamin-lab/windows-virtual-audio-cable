@@ -1,0 +1,5 @@
+npm run test:core — 2026-09-04
+result: PASS 149/149, fail 0
+duration_ms: 60618.7131
+scope: tests/*.test.mjs（four-role/transport/provenance/receipts/plan/runbook等のsource契約）
+note: 実driver・実endpoint・実音声の証拠ではない。

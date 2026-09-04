@@ -1,0 +1,6 @@
+Wvac.ProofOperator existing Release selftest — 2026-09-04 (30分枠で完走)
+binary: tests/live/Wvac.ProofOperator/bin/Release/net10.0-windows10.0.26100.0/win-x64/Wvac.ProofOperator.exe (2026-08-30 build)
+command: Wvac.ProofOperator.exe selftest
+exit: 0
+public: {"code":"WVAC_PROOF_OPERATOR_V2","forwardAllowed":false,"gatePassed":false,"ok":true,"operation":"selftest","reason":"selftest_pass","restorationRequired":false,"state":"selftest_pass","systemMutated":false}
+note: 120秒・600秒枠では無出力継続のため打切りとなったが、1800秒枠で完走PASS。OwnerApprovalV4系の子process生成を多数含む重いsuiteのため。repo tracked影響なし。

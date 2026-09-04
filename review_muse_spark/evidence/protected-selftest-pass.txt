@@ -1,0 +1,6 @@
+Wvac.ProtectedReceipts existing Release selftest — 2026-09-04 (re-run with long timeout)
+binary: tests/live/Wvac.ProtectedReceipts/bin/Release/net10.0-windows10.0.26100.0/win-x64/Wvac.ProtectedReceipts.exe (2026-08-30 build)
+command: Wvac.ProtectedReceipts.exe selftest
+exit: 0
+public: {"code":"WVAC_PROTECTED_RECEIPTS_V2","forward_allowed":false,"ok":true,"operation":"selftest","reason":"selftest_pass","receipt_store_mutated":false,"restoration_required":false,"state":"selftest_pass","system_mutated":false}
+note: 120秒枠では無出力継続のため打切りとなったが、600秒枠で完走PASS。重いsuiteのため時間がかかるだけでhangではない。pure temp使用、repo tracked影響なし。

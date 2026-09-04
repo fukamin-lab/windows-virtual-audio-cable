@@ -1,0 +1,6 @@
+Wvac.LiveAudio existing Release selftest — 2026-09-04
+binary: tests/live/Wvac.LiveAudio/bin/Release/net10.0-windows10.0.26100.0/win-x64/Wvac.LiveAudio.exe (2026-08-23 build)
+command: Wvac.LiveAudio.exe selftest
+exit: 0
+public: {"status":"selftest_pass","defaults_unchanged":false}
+note: pure fixtureのみ。実endpoint・実送受信は含まない。巨大なdetails JSONは保存しない。

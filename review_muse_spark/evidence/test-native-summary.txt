@@ -1,0 +1,5 @@
+npm run test:native — 2026-09-04
+result: Portable native tests passed: 3
+tests: cable_ring_core_test, virtual_cable_transport_test, wavert_transport_core_test
+output: out/native（gitignore、tracked差分なし）
+note: kernel shim上のhost実行。実IRQL/DMA/PnPの代替ではない。

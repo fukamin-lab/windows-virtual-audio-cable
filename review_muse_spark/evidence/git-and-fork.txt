@@ -1,0 +1,10 @@
+git — 2026-09-04
+branch: main...origin/main
+tracked status: clean（開始時・test:core後・test:native後とも `git status --short` 無出力）
+node: v22.14.0 / npm 10.9.2 / dotnet 10.0.400
+
+fork (third_party/sysvad vs driver/sysvad, hash比較):
+SAME: basetopo.*, hw.*, kshelper.*, ContosoKeywordDetector.h, ihvprivatepropertyset.h, SysVadShared.h, UnittestData.h, EndpointsCommon/{AudioModuleHelper.*,mintopo.*,NewDelete.*,simple.h}
+DIFF: adapter.cpp, common.cpp, common.h, sysvad.h, EndpointsCommon/{MiniportAudioEngineNode.cpp, MiniportStreamAudioEngineNode.cpp, minwavert.cpp, minwavert.h, minwavertstream.cpp, minwavertstream.h}
+NEW: cabletoptable.h, cablewavetable.h, minipairs.h
+stat要点: adapter 186行減（sample除去）、common +56/-13、minwavert +108/-87、minwavertstream +163/-335

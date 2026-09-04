@@ -1,0 +1,8 @@
+NOT_PROVEN / NOT_EXECUTED — 2026-09-04（6時間掘り継続後・訂正版）
+- npm run test:csharp（フルrestore+build）: 300秒timeoutで打切り。retryせず。原因は低速restoreと推定（断定しない）。代替として既存binary個別実行へ切替え、下記3本すべて完走。
+- Wvac.LiveAudio 既存binary selftest: PASS（exit 0、`selftest_pass`）。`evidence/liveaudio-selftest-marker.txt`。
+- Wvac.ProtectedReceipts 既存binary selftest: PASS（exit 0、`WVAC_PROTECTED_RECEIPTS_V2:selftest_pass`）。120秒枠では無出力継続で打切りとなったが600秒枠で完走。重いだけでhangではない。`evidence/protected-selftest-pass.txt`。
+- Wvac.ProofOperator 既存binary selftest: PASS（exit 0、`WVAC_PROOF_OPERATOR_V2:selftest_pass`）。600秒枠でも無出力継続で打切りとなったが1800秒枠で完走。子process生成を多数含む重いsuiteのため。`evidence/operator-selftest-pass.txt`。
+- WDK driver build: 未実行（歴史的warning 0はcurrent-run証拠にしない）。
+- 管理者read-only・install・署名・BCD/BitLocker/Secure Boot/reboot・既定audio変更・実endpoint/実音声/18 trial: 未実行。Owner exact-scope承認が必要。
+- 副産物: 前回timeoutの孤児MSBuild worker（nodeReuse待機）、当日付 `obj/.../apphost.exe` 更新、`%TEMP%/wvac-csharp-verification-*` 残置。いずれもrepo tracked外。temp掃除は自動実行せず。
