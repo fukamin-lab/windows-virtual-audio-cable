@@ -15,7 +15,7 @@ internal static class SelfTests
         "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
     private const string ApprovalSha =
         "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
-    private const string StableRestoration =
+    internal const string StableRestoration =
         "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     internal const string SyntheticPublishedInf = "oem42.inf";
     internal static readonly string[] SyntheticTargetEndpointIds =
@@ -41,6 +41,7 @@ internal static class SelfTests
         bool finalRestorationBlocked = false;
         bool staleRevisionRejected = false;
         bool l0ActionPlannerMatrix = false;
+        bool l0CoordinatorShellMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -218,6 +219,7 @@ internal static class SelfTests
             finalRestorationBlocked = RunFinalRestorationBlockTest(store);
             staleRevisionRejected = RunStaleRevisionTest(store);
             l0ActionPlannerMatrix = RunL0ActionPlannerTests(store);
+            l0CoordinatorShellMatrix = L0CoordinatorShellSelfTests.Run(store);
 
             bool passed = writeBeforeMutation && freshProcessResume && freshPrivateSelectors &&
                           retryRejected && concurrentBeginRejected && reconciledForwardRejected &&
@@ -225,7 +227,8 @@ internal static class SelfTests
                           rollbackAfterUnknown && unknownPreserved && crossCardSwapRejected &&
                           strictPrivateShapeRejected && orphanMachineKeyDetected &&
                           forwardClosureMatrix && finalRestorationBlocked &&
-                          staleRevisionRejected && l0ActionPlannerMatrix && cleanupReadBack;
+                          staleRevisionRejected && l0ActionPlannerMatrix &&
+                          l0CoordinatorShellMatrix && cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
                 writeBeforeMutation,
@@ -246,6 +249,7 @@ internal static class SelfTests
                 finalRestorationBlockedByUnresolved = finalRestorationBlocked,
                 staleRevisionRejected,
                 l0ActionPlannerSyntheticMatrix = l0ActionPlannerMatrix,
+                l0CoordinatorShellSyntheticMatrix = l0CoordinatorShellMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,
                 ownerSystemAcl = true,
@@ -274,6 +278,7 @@ internal static class SelfTests
                 finalRestorationBlockedByUnresolved = finalRestorationBlocked,
                 staleRevisionRejected,
                 l0ActionPlannerSyntheticMatrix = l0ActionPlannerMatrix,
+                l0CoordinatorShellSyntheticMatrix = l0CoordinatorShellMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 realRecoveryCardCreated = false,
             });
@@ -763,11 +768,11 @@ internal static class SelfTests
                !json.Contains("selector", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool CreatesObligation(string operation) =>
+    internal static bool CreatesObligation(string operation) =>
         operation is "security_prepare" or "certificate_create" or "driver_install" or
             "wvac_audio_adjust";
 
-    private static CardInitRequest Request(string runId, string? privatePayload = null) => new(
+    internal static CardInitRequest Request(string runId, string? privatePayload = null) => new(
         runId, SourceCommit, SourceTree, ManifestSha, ApprovalSha,
         privatePayload ?? PrivateRecoveryCodec.EncodeRequest(PrivatePayload(runId)));
 

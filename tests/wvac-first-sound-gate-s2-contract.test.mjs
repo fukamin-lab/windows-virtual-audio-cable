@@ -87,6 +87,8 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   const program = read(path.join(helperRoot, 'Program.cs'));
   const card = read(path.join(helperRoot, 'RecoveryCard.cs'));
   const planner = read(path.join(helperRoot, 'L0ActionPlanner.cs'));
+  const coordinator = read(path.join(helperRoot, 'L0Coordinator.cs'));
+  const coordinatorSelfTests = read(path.join(helperRoot, 'L0CoordinatorShellSelfTests.cs'));
   const privateRecovery = read(path.join(helperRoot, 'PrivateRecovery.cs'));
   const lease = read(path.join(helperRoot, 'RecoveryCardLease.cs'));
   const security = read(path.join(helperRoot, 'WindowsSecurity.cs'));
@@ -148,6 +150,19 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
     /Process\.Start|System\.Diagnostics|File\.|Directory\.|Registry|X509Store|CngKey|AudioClient|Wvac\.LiveAudio|RecoveryCardStore|WindowsSecurity|ProofOperator|DllImport|LibraryImport/iu);
   assert.doesNotMatch(planner,
     /\.\s*(?:Begin|Complete|Reconcile|AddRestorationSample|Cleanup)\s*\(/u);
+  assert.match(coordinator, /internal interface IL0CoordinatorPort/u);
+  assert.match(coordinator, /using RecoveryCardLease lease/u);
+  assert.match(coordinator,
+    /card\.Begin\(operation\);\s*_store\.Save\(card\);\s*\n\s*L0PortExecution receipt = _port\.Execute/u);
+  assert.match(coordinator, /L0ActionKind\.ReconcileStarted => Reconcile/u);
+  assert.match(coordinator, /L0ActionKind\.Blocked => Result\(decision, cardUpdated: false\)/u);
+  assert.match(coordinator, /systemMutated = false/u);
+  assert.match(coordinator, /realOperationsPerformed = false/u);
+  assert.doesNotMatch(coordinator,
+    /Process\.Start|System\.Diagnostics|File\.|Directory\.|Registry|X509Store|CngKey|AudioClient|Wvac\.LiveAudio|ProofOperator|DllImport|LibraryImport/iu);
+  assert.match(coordinatorSelfTests, /synthetic_execute_failure/u);
+  assert.match(coordinatorSelfTests, /l0_coordinator_blocked_side_effect/u);
+  assert.match(coordinatorSelfTests, /AllExecutionsObservedDurableStartedState/u);
   assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_RECOVERY_V1/u);
   assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_STEP_EVIDENCE_V1/u);
   assert.match(privateRecovery, /SourceCommit/u);

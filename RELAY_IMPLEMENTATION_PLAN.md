@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M1 SOURCE-ONLY`**
+> **Status (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M2 SOURCE-ONLY`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -259,6 +259,13 @@ M2は注入したfake portだけを使うcard-owning orchestration shell、M3は
 connectionのproduction composition（既定disabled）、M4はrollback／restoration／approval readinessと
 fresh S2 pairである。M4までは実run card、Run ID、Owner承認、OS／audio mutationを作成・実行しない。
 
+M2はsource-onlyで完了した。`L0Coordinator`は既存lease下でcardをloadし、plannerの1 decisionだけを
+既存Begin／Complete／Reconcile／sample／cleanup APIへ渡す。Beginは`started`のdurable save後にだけ
+injected portを呼び、port例外はstarted cardを残して次回のreconciliationだけへ委ねる。card規約を
+再実装せず、synthetic fake portでforward／reconciliation／unknown／fixed recovery／stable sample／cleanup／
+blocked no-opを固定した。公開command、production port／composition、実card／Run ID、Owner承認、OS／audio
+mutation、別persistent ledgerは追加していない。
+
 ### 固定順序
 
 1. 承認bindingとfresh preflightを再照合し、承認済みlocal pathへprivate recovery cardを初期化して
@@ -346,19 +353,21 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-次taskはGate L0 M2だけを完成させる。
+次taskはGate L0 M3だけを完成させる。
 
 1. workspace／Project／Git continuity、private repository、専用branchのlocal／remote HEAD/tree、clean
    worktreeをread-only再照合する。`main`を移動、push、mergeしない。
-2. M1 plannerのdecisionを1件ずつ扱い、既存RecoveryCardのBegin／Complete／Reconcile／sample／cleanup
-   APIを所有する最小orchestration shellを追加する。外部実行は注入したfake portだけへ限定する。
-3. fresh temp storeでresumeしても同じcardから一意に継続し、started／outcome_unknownを再実行せず、
-   first failure後は既知のrecovery順を維持し、未解決obligationがfinal restorationをblockすることをtestする。
-4. 公開command、production adapter／composition、Process.Start、OS／LiveAudio／ProofOperator接続、実card、
-   Run ID、approval、別の永続ledgerを追加しない。`realOperationsPerformed=false`を維持する。
+2. M2のcard-owning shellへfixed forward portとFirst Sound connectionのproduction compositionを既定disabledで
+   接続する。M1 plannerとM2 shellのvalidation／順序／forward-close／reconciliation／stable-sample cleanup規約を
+   再実装しない。
+3. source-only testでdisabled時にexternal operationへ到達しないことを固定する。M2のsynthetic fake-port
+   coverageを維持し、実card、実Run ID、approval、実machine値を作成しない。
+4. 公開command、Process.Start、OS API、Wvac.LiveAudio／ProofOperatorの実行接続、driver／device／certificate／
+   registry／service／BCD／TESTSIGNING／BitLocker／Secure Boot／HVCI/KMCI／reboot／defaultまたは通常audio／
+   real provider操作、別の永続ledgerを追加しない。`realOperationsPerformed=false`を維持する。
 
-M2もdriver install、certificate／security／BCD／TESTSIGNING／reboot／defaultまたは通常audio／
-real providerを変更しない。M2のclean checkpoint後はM3へtask rotationする。
+M3もdriver install、certificate／security／BCD／TESTSIGNING／reboot／defaultまたは通常audio／
+real providerを変更しない。M3のclean checkpoint後はM4へtask rotationする。
 
 各taskの終了報告は、実行した操作を`executed=true/false`で分け、未実行または観測できない項目を
 `NOT_PROVEN`のまま残す。live到達後の総括は`FUNCTIONAL_ALPHA_PASS`、
@@ -383,5 +392,16 @@ M1のsource実体は、既存RecoveryCardの公開済み内部stateだけを読�
 stable-sample cleanup規約を再実装せず利用する。plannerはcardを更新せず、公開command、永続state、
 external port、production compositionを持たない。synthetic testのPASSは実machine、実driver、実endpoint、
 実audio、rollbackを証明せず、`routeReadiness=NOT_PROVEN`、`realOperationsPerformed=false`を維持する。
+
+### 11.3 Gate L0 M2 materialization
+
+M2のsource実体は、internal `L0Coordinator`と注入可能なinternal port contractである。shellは既存
+`RecoveryCardStore`のlease下で既存cardをloadし、plannerが返すactionを一度に1件だけ処理する。forward／recoveryの
+Beginはcardを`started`でsaveしてread-backしてからportを呼び、portの例外はcardをstartedのまま残す。次のfresh shellは
+`ReconcileStarted`だけをportへ送り、`outcome_unknown`後はforwardを再試行しない。sampleとcleanupも既存card APIだけを
+使い、Blockedはport呼出しもcard更新もしない。fake portだけのfresh temp-store selftestは0/1/2 stable sample、known
+failure後のrecovery、unresolved obligation、public projectionの識別子非露出を固定する。M2はpublic command、production
+adapter／composition、実card／Run ID、approval、OS／audio操作、別persistent stateを持たず、`routeReadiness=NOT_PROVEN`、
+`realOperationsPerformed=false`を維持する。
 
 > このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。

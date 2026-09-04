@@ -130,7 +130,7 @@ requires no forward step left `started`, every recovery step completed, all obli
 and both stable samples. It deletes only the fixed card file and exact run directory, then reads
 back their absence.
 
-## Gate L0 action planner (M1 source-only)
+## Gate L0 action planner and M2 shell (source-only)
 
 `L0ActionPlanner` is an internal, pure projection in the existing Gate S2 test project. It accepts
 only an already materialized `RecoveryCard`, reuses the card's validation and fixed step order, and
@@ -158,6 +158,21 @@ privacy-safe details contain only the fixed action, operation name, and reason. 
 card, Run ID, approval, selector, or mutation adapter, and preserves `systemMutated=false` and
 `realOperationsPerformed=false`.
 
+M2 adds internal `L0Coordinator`, a card-owning shell in the same Gate S2 test project. It loads the
+existing card under the existing per-run lease, obtains one planner decision, and delegates the card
+transition to the existing card API. For a forward or recovery begin, it calls `Begin` and durably
+saves the card before calling its injected port. An execution exception leaves that durable `started`
+card intact; a fresh shell may only request `ReconcileStarted`, never retry the external operation.
+The same shell delegates reconciliation, restoration-sample collection, and cleanup to the existing
+card API. `Blocked` does not call the port or save the card.
+
+The M2 port has synthetic fake implementations only. Its public projection contains only fixed action,
+operation, reason, and mutation-false booleans; it contains no raw Run ID, selector, endpoint ID,
+path, or machine value. M2 adds no public command, production adapter/composition, process launch,
+OS API, LiveAudio/ProofOperator connection, real card, approval, or secondary persistent state. M3 is
+the separate source-only step for fixed forward ports and a default-disabled First Sound production
+composition.
+
 ## Required Owner approval packet
 
 The packet is emitted only when the clean pushed commit has a technically successful pair and the
@@ -184,6 +199,8 @@ target-only adjustment and restoration.
 - S2 source/selftests can be `PASS` without any real card or real operation.
 - L0 M1 source/selftests can be `PASS` while the planner remains unconnected to every execution port
   and `realOperationsPerformed=false`.
+- L0 M2 source/selftests can be `PASS` while its card-owning shell uses only injected fake ports;
+  `systemMutated=false`, `realOperationsPerformed=false`, and `routeReadiness=NOT_PROVEN` remain.
 - The elevated pair can be `PASS` while driver install and First Sound remain `NOT_EXECUTED`.
 - Until one approved L0 run proves real shared A, shared B, simultaneous, five minutes, rollback, and
   restoration, `routeReadiness=NOT_PROVEN` and the live verdict is `NOT_PROVEN`.
