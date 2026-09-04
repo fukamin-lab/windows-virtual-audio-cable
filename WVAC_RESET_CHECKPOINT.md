@@ -1,20 +1,21 @@
-# WVAC clean reset checkpoint
+# WVAC clean reset checkpoint（履歴）
 
-Status: `RESET COMPLETE / CLEAN CHECKPOINT / NO ACTIVE IMPLEMENTATION`
+Status: `RESET COMPLETE / CLEAN CHECKPOINT / SUPERSEDED BY PLAN V4`
 
 Date: `2026-09-04`
 
-## Current authority and purpose
+## Historical authority and purpose
 
-This file is the single current authority for WVAC execution state. The reset
+This file is the exact historical authority for the clean reset. The reset
 retains product source and honest historical records while removing abandoned
-workspaces and disposable output from active locations. It does not complete or
+workspaces and disposable output from active locations. It did not complete or
 authorize C2-T3, a release build, package/provenance closure, a proof run, or
 product implementation.
 
-The active implementation phase is `NONE / RESET COMPLETE`. C2-T3 is not a
-mandatory gate for the reset and must not auto-run. The next mode is an Owner-led
-strategy meeting for a new plan, not implementation.
+On 2026-09-04, the Owner supplied a new First Sound directive. Current execution
+authority is now [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)
+V4. C2-T3 and the old 18-trial／TPM／Owner Trust path still must not auto-run.
+This file remains immutable evidence of what the reset did and did not do.
 
 ## Repository identity
 
@@ -98,4 +99,5 @@ included `driver/out/`, `out/`, `packages/`, and the three live-test projects'
 Driver, device, service, registry, certificate/private-key, boot/security policy,
 reboot, default-audio, endpoint, and live-audio mutation count for this reset is
 `0`. After publishing and reading back this checkpoint, stop and wait for the
-Owner's new-plan strategy meeting.
+Owner's new-plan strategy meeting. That historical stop was satisfied; subsequent
+work is governed by Plan V4 and does not retroactively change this reset verdict.

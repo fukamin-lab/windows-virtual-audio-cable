@@ -1,10 +1,11 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-09-04): `NONE / RESET COMPLETE`**
+> **現在の実行状態 (2026-09-04): `ACTIVE / FIRST SOUND PLAN V4`**
 >
-> この文書は製品目的と過去の判断を保持するProject Seedであり、現在の実行権限ではない。
-> 現在状態の正本は[`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)である。
-> C2-T3、後続Gate、build、test、package、実機操作をこの文書から自動再開してはならない。
+> 現在の実行順、acceptance、承認境界は
+> [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
+> [`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)と旧V3は履歴であり、
+> C2-T3、18 trial proof、TPM NV、Owner Trustをそこから自動再開してはならない。
 
 このファイルは、汎用Windows OSS Virtual Audio Cableの目的、完了条件、書込み範囲、制約、検証方法を歴史的に保持する。
 
@@ -38,9 +39,8 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 ## Current Assumptions
 
 - V1対象はWindows 11 x64。ARM64と旧Windowsは完了条件に含めない。
-- x64検証端末へ公式Visual Studio WDK Build Tools componentとMSVC x64/x86 Spectre-mitigated librariesを導入済みである。
-- Microsoft WDK／SDK NuGet 10.0.26100.6584は本人確認後に取得し、3 packageの署名を検証済みである。
-- x64検証端末のtoolchainはVisual Studio Build Tools 17.14.39、MSVC 14.44.35207である。
+- x64検証端末には公式Visual Studio WDK Build Tools componentとMSVC x64/x86 Spectre-mitigated librariesの導入履歴がある。2026-09-04のcurrent readではMSBuild 17.14.51.32402、Node 22.14.0、.NET SDK 10.0.400を確認した。
+- Microsoft WDK／SDK NuGet 10.0.26100.6584はexact pinと過去の署名検証記録を保持するが、reset後のProject-local packageは未materializeである。Gate S0でcurrent取得物を再検査する。
 - driver install、test signing設定、HVCI設定変更、再起動は、source実装やbuildとは別の外部作用である。
 - 実機PoC直前のProject-local toolはread-only readiness確認だけに限定する。Secure Boot、BitLocker、BCD/TESTSIGNING、HVCI/KMCI、WVAC残存物、既定audio baselineを含むread-only確認は、管理者権限が必要でも本人承認なしで実行できる。test signing、対象限定install／rollback、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioの変更は自動化せず、exact scopeをまとめた本人承認後だけ行う。
 - 2026-08-22のapproved preliminary reboot後のx64管理者read-backは別process 2回でfield-stableだった。Secure Boot On、TESTSIGNING／`nointegritychecks`要素なし、runtime TESTSIGNING Off、HVCI configured/running、KMCI enabled/strict/non-audit、対象residueとbounded legacy certificate familyは0である。C:はFullyEncrypted／Unlocked／100%／Protection On、RecoveryPassword protectorは1件で、Ownerはusable recovery materialへ実際にaccessできることをkey／protector ID非開示で明示確認した。pending renameは0、`pendingReboot=false`で、production receipt root、RunId、active HMAC／run-owned recovery／certificate key materialは存在しない。
@@ -63,43 +63,52 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - production rollbackのTESTSIGNING／Secure Boot／BitLocker gate、BitLocker Protection On required readback後のfinal restoration記録、rollback-abort lifecycleのsealはsource-onlyで実装済みとする。authenticated selectorはmanifest／target scope／source-package／baselineとexact BCD／Secure Boot値または匿名化volume identity digestへbindし、attempt-before-mutation、fixed BCDedit／`Resume-BitLocker C:` argv、hash-pinned BitLocker module、commit-before-throw時のno-retry、physical Secure Boot待ち、fresh二重security readbackとboot transitionを必須にする。final restorationは全rollback obligationが閉じたfresh authenticated stateだけから、freshな`bitlocker-on`二重readbackと別のpin-bound sessionによるbaseline一致audio snapshot pair／ordinary smoke／observer／pin pairを収集し、commit後例外はfresh replayのexact postconditionだけで受理する。abort sealもfresh authenticated dispatcherが`Seal`を選んだ場合だけ記録し、commit後例外はexact sealed-abort postconditionだけで受理する。実BCD／BitLocker／Secure Boot／reboot／audioはOwnerのexact-scope承認前に実行しない。次の未実装production actionは現在のdispatcherからfreshに再特定する。
 - Owner承認はその時点でclean commitとfresh pinに固定されたexact single-run／exact 1 installだけに有効とする。source変更後、最初のfailure後、または別execution targetによるinstall／real-machine re-runは別の明示承認まで実行しない。最初のhard failureで残りtrialを停止してexact rollbackへ入り、source fix／test／review／commit／fresh pinまでは進めても自動的なfix-and-run cycleへ移らない。Zoom／Voice AIの実account、実meeting、外部音声送信はWVAC承認に含めず、初回E2E前に別のOwner立会いまたはOwner-verifiable承認を得る。
 - 親taskは、意味のある受入単位完了、material blocker／phase変更、または長大／圧縮済みtaskから大きな一括system mutationへ入る前のsafe checkpointで交代し、一括scopeを完全復元した後もrotation候補とする。前回handoff後の自動context compressionが2回以上なら次のclean checkpointで必ず交代する。checkpointには該当する実装・targeted/full test・独立review・blocking finding解消・正本同期に加え、commit・exact private canonical push・remote HEAD read-back・clean worktreeが必要である。dirty／unreviewed／unpushed状態またはactiveなsystem mutation／rollback／一時security/audio状態では交代せず、承認済みWindows mutationから完全復元までを1 taskが所有する。outgoingはcompleteかつ簡潔なHOUGA Task Packetをexisting handoff／task-creation機構で渡してwriterを放棄し、incomingはlive remoteとprivacy-safe実機baselineをread-only照合後だけ唯一のwriterとなり、同じGoalと同じ親modelを継続し、task変更だけを理由にmodel品質を下げない。このrotationはstanding-authorizedであり、既存Owner境界を変えない。
+- 2026-09-04からFirst Soundをcritical pathとする。current-source WDK Release build、必要test、package検査の後、4 roleをflow／state／package帰属／DeviceDescription／InterfaceFriendlyNameで一意に識別し、shared A、shared B、shared simultaneous、5 real monotonic minutesを検証する。exact FriendlyName、exclusive、30分、18 trial、TPM NV、Owner Trust、公開署名は後続laneへ分離する。
+- First Sound用sourceは既存LiveAudioの不足を反証してから最小追加する。旧proof operatorのauthorityを弱めて流用せず、generic selector／retry／mutation surfaceを持たない固定順coordinatorだけを候補とする。live shared-open failureが再現するまでDRM／INF／Topology／transportを推測変更しない。
 
 ## Open Questions
 
-- x64実機での4 endpoint状態・表示名、実音声結果
-- test signingから配布用署名へ進む場合の主体、費用、公開範囲
+- current package導入後、4 roleをstrong identity evidenceで一意に分類できるか。
+- shared playback openとA／B／simultaneousのreal PCMが成立するか。失敗時のfirst reproduced boundaryはどこか。
+- Functional Alpha後の常用署名／security postureをOwnerがどこまで受け入れるか。
+- Microsoft signingへ進む場合の主体、費用、公開範囲。
 
 ## Research Needed
 
-- pinned SysVAD sourceの依存closure、build構成、HVCI制約をsource単位で確認する。
-- x64実機でendpoint列挙、5分/30分連続伝送、Cable A/B分離、overflow/underrun/reset、既定device不変を実測する。
+- current sourceをfresh WDK x64 Release buildし、必要test、package、artifact hashを確認する。
+- 4 roleの名称非依存resolverとfixed First Sound sequenceが既存LiveAudioだけで成立するか確認する。
+- x64実機でshared A／B／simultaneous、5分連続、Cable分離、停止後残留、既定device不変を実測する。
 - Windows Driver Verifier、CodeQL/静的解析、必要なHLK項目の範囲を確定する。
 
-## Historical Suggested Next Mode (superseded)
+## Current Suggested Next Mode
 
-以下はreset前の提案を履歴として保持したものである。現在のnext modeは新計画のための
-作戦会議だけであり、ここから実装や実機操作へ進まない。
+HOUGAで[`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4のGate S0から進める。
+current-source build／test／packageとFirst Sound source-validationはOwner承認なしで自律継続する。
+driver、device、certificate、registry、service、BCD、TESTSIGNING、security、reboot、default audio、
+real providerを変更する直前だけ、exact artifactとrollbackを含む承認packetを提示して停止する。
 
-HOUGAで、R4残留incidentを凍結したままWVAC coreを継続する。raw TPM NVは
-full-volume／image rollback耐性のhardening研究へ移し、4 endpoint、A/B分離、package、
-rollback、endpoint attestation、LiveAudio、18 trialの製品critical pathから外す。
-`RecordAssetInvariantAbort`のproduction source gateは、部分mutation時のrollback selectorを
-失わないdurable failure／abortとしてfake portとtemp journalだけで閉じた。次はFirst Sound
-source-validationを行い、source defectがなければtest signing、security変更、
-single driver install、live endpoint/audioのexact scopeを提示する直前で停止する。Owner approvalの
-managed-local candidateはsigned V4 grant、Platform P-256 key、CreateNew claim、protected journalを
-要求する別profileとし、full-image rollback耐性を主張しない。実key／trust／production enableは
-別checkpointまで`NOT_EXECUTED`／`NOT_PROVEN`である。詳細は
-`docs/WVAC_OWNER_TRUST_STRATEGY_V2.md`と`RELAY_IMPLEMENTATION_PLAN.md`を読む。
+## Acceptance ladder
 
-## 完了条件
+### `FUNCTIONAL_ALPHA_PASS`
 
-- Windows 11 x64で4 endpointが列挙され、Cable A/Bを独立して選択できる。
-- 各Playbackへ入力した既知PCMが対応Recordingから一致して得られ、反対Cableへ漏れない。
-- shared／exclusive × Cable A／Cable B／simultaneousを、short 10秒→5分300秒→30分1,800秒の順で各1回、合計18のcase別real-device trialとして通し、reset、underrun、overflowで停止・破損・自己増幅しない。
-- HVCI有効環境でdriver loadが拒否されず、少なくとも対象の静的検査と実機smokeを通る。
-- install前後で既定speaker/microphoneを勝手に変更せず、uninstall後に通常音声環境を復元できる。
-- README、license、third-party notices、exact provenance、build/test手順、既知の制約が揃う。
+- Windows 11 x64で4 endpointが列挙され、2 Cable／4 roleを一意かつ安全に識別できる。
+- shared A、shared B、shared simultaneousでreal PCMが対応Recordingへ届く。
+- 反対Cableへの漏洩、自己ループ、feedback、継続的増幅がない。
+- A/B simultaneousで5 real monotonic minutesを完走し、start／stop後に残留audioがない。
+- 6 default audio roleが不変で、privacy-safeなbounded resultだけを保存する。
+- 対象driver/device/certificate/run assetをrollbackし、securityと通常audioをbaselineへ復元する。
+
+### `OWNER_MACHINE_OPERATIONAL_PASS`
+
+- `FUNCTIONAL_ALPHA_PASS`済みのartifactを、Ownerが明示受入した署名／security postureで再導入する。
+- test-signingを残す場合はそのriskとrollbackをOwnerが明示受入し、状態を通常署名相当と表現しない。
+- 実用状態とrollback手順をread backできる。Microsoft signing／公開配布はこのPASSに含めない。
+
+### Deferred extended validation
+
+exact FriendlyName、exclusive、30分、shared／exclusive × A／B／simultaneousの18 trial、Driver
+Verifier／HLK、public signingはFunctional Alpha後の別laneである。履歴上の完了条件は削除せず
+旧V3に保存するが、First SoundまたはFunctional Alphaの前提にしない。
 
 完了と見なさないもの:
 
