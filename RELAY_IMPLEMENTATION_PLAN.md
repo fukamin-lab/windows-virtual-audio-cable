@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M2 SOURCE-ONLY`**
+> **Status (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M3 SOURCE-ONLY`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -266,6 +266,13 @@ injected portを呼び、port例外はstarted cardを残して次回のreconcili
 blocked no-opを固定した。公開command、production port／composition、実card／Run ID、Owner承認、OS／audio
 mutation、別persistent ledgerは追加していない。
 
+M3はsource-onlyで完了した。`L0FixedForwardPort`は`security_prepare`から
+`first_sound_test`までの前進6操作だけを固定enumへ変換して`IFirstSoundConnection`へ渡す。
+`L0ProductionComposition`は既定disabledで、coordinatorを生成せず接続を一度も呼ばない。
+forward以外の操作は拒否し、recovery／restoration／approval readinessはM4へ残す。公開command、
+実card／Run ID、Owner承認、Process.Start、OS API、LiveAudio／ProofOperator接続、実machine操作、
+別persistent ledgerは追加していない。
+
 ### 固定順序
 
 1. 承認bindingとfresh preflightを再照合し、承認済みlocal pathへprivate recovery cardを初期化して
@@ -353,21 +360,21 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-次taskはGate L0 M3だけを完成させる。
+次taskはGate L0 M4だけを完成させる。
 
 1. workspace／Project／Git continuity、private repository、専用branchのlocal／remote HEAD/tree、clean
    worktreeをread-only再照合する。`main`を移動、push、mergeしない。
-2. M2のcard-owning shellへfixed forward portとFirst Sound connectionのproduction compositionを既定disabledで
-   接続する。M1 plannerとM2 shellのvalidation／順序／forward-close／reconciliation／stable-sample cleanup規約を
-   再実装しない。
-3. source-only testでdisabled時にexternal operationへ到達しないことを固定する。M2のsynthetic fake-port
-   coverageを維持し、実card、実Run ID、approval、実machine値を作成しない。
+2. M3のdisabled compositionを有効化せず、M2のcard-owning shellへrollback／restoration／approval readinessの
+   source seamだけを追加する。M1 plannerとM2 shellのvalidation／順序／forward-close／reconciliation／
+   stable-sample cleanup規約を再実装しない。
+3. source-only testでdisabled時にexternal operationへ到達しないことと、M3のsynthetic fake-port coverageを
+   維持する。実card、実Run ID、approval、実machine値を作成しない。
 4. 公開command、Process.Start、OS API、Wvac.LiveAudio／ProofOperatorの実行接続、driver／device／certificate／
    registry／service／BCD／TESTSIGNING／BitLocker／Secure Boot／HVCI/KMCI／reboot／defaultまたは通常audio／
    real provider操作、別の永続ledgerを追加しない。`realOperationsPerformed=false`を維持する。
 
-M3もdriver install、certificate／security／BCD／TESTSIGNING／reboot／defaultまたは通常audio／
-real providerを変更しない。M3のclean checkpoint後はM4へtask rotationする。
+M4もdriver install、certificate／security／BCD／TESTSIGNING／reboot／defaultまたは通常audio／
+real providerを変更しない。M4のclean checkpoint後は次のgateへtask rotationする。
 
 各taskの終了報告は、実行した操作を`executed=true/false`で分け、未実行または観測できない項目を
 `NOT_PROVEN`のまま残す。live到達後の総括は`FUNCTIONAL_ALPHA_PASS`、
@@ -403,5 +410,15 @@ Beginはcardを`started`でsaveしてread-backしてからportを呼び、port�
 failure後のrecovery、unresolved obligation、public projectionの識別子非露出を固定する。M2はpublic command、production
 adapter／composition、実card／Run ID、approval、OS／audio操作、別persistent stateを持たず、`routeReadiness=NOT_PROVEN`、
 `realOperationsPerformed=false`を維持する。
+
+### 11.4 Gate L0 M3 materialization
+
+M3のsource実体は、前進6操作だけを固定enumへ変換する`L0FixedForwardPort`、将来の実装を注入する
+`IFirstSoundConnection`、および既定disabledの`L0ProductionComposition`である。compositionは
+disabled時に`L0Coordinator`を生成せず、First Sound接続を呼ばない。forward以外のoperationは拒否し、
+rollback／restorationのportとenablementはM4以降へ残す。synthetic fake connectionで固定mappingと
+disabled no-callを検査する。M3は公開command、実card／Run ID、approval、Process.Start、OS API、
+LiveAudio／ProofOperator接続、実machine操作、別persistent ledgerを持たず、`routeReadiness=NOT_PROVEN`、
+`systemMutated=false`、`realOperationsPerformed=false`を維持する。
 
 > このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。

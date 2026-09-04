@@ -173,6 +173,13 @@ OS API, LiveAudio/ProofOperator connection, real card, approval, or secondary pe
 the separate source-only step for fixed forward ports and a default-disabled First Sound production
 composition.
 
+M3 adds `L0FixedForwardPort`, which accepts only the six fixed forward operations and maps them to
+an internal `IFirstSoundConnection`. `L0ProductionComposition` holds that seam but is default-disabled:
+it returns no `L0Coordinator` and does not call the connection. The source contains no public command,
+process launch, OS API, LiveAudio/ProofOperator connection, real card, Run ID, approval, or secondary
+persistent state. A synthetic fake connection proves both the exact mapping and the disabled no-call
+path; recovery, restoration, and enablement remain M4 work.
+
 ## Required Owner approval packet
 
 The packet is emitted only when the clean pushed commit has a technically successful pair and the
@@ -201,6 +208,9 @@ target-only adjustment and restoration.
   and `realOperationsPerformed=false`.
 - L0 M2 source/selftests can be `PASS` while its card-owning shell uses only injected fake ports;
   `systemMutated=false`, `realOperationsPerformed=false`, and `routeReadiness=NOT_PROVEN` remain.
+- L0 M3 source/selftests can be `PASS` while the fixed forward seam remains default-disabled and the
+  First Sound connection has only a synthetic fake implementation; `systemMutated=false`,
+  `realOperationsPerformed=false`, and `routeReadiness=NOT_PROVEN` remain.
 - The elevated pair can be `PASS` while driver install and First Sound remain `NOT_EXECUTED`.
 - Until one approved L0 run proves real shared A, shared B, simultaneous, five minutes, rollback, and
   restoration, `routeReadiness=NOT_PROVEN` and the live verdict is `NOT_PROVEN`.

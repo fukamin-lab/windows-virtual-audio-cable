@@ -89,6 +89,10 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   const planner = read(path.join(helperRoot, 'L0ActionPlanner.cs'));
   const coordinator = read(path.join(helperRoot, 'L0Coordinator.cs'));
   const coordinatorSelfTests = read(path.join(helperRoot, 'L0CoordinatorShellSelfTests.cs'));
+  const productionComposition = read(path.join(helperRoot, 'L0ProductionComposition.cs'));
+  const productionCompositionSelfTests = read(
+    path.join(helperRoot, 'L0ProductionCompositionSelfTests.cs'),
+  );
   const privateRecovery = read(path.join(helperRoot, 'PrivateRecovery.cs'));
   const lease = read(path.join(helperRoot, 'RecoveryCardLease.cs'));
   const security = read(path.join(helperRoot, 'WindowsSecurity.cs'));
@@ -163,6 +167,27 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   assert.match(coordinatorSelfTests, /synthetic_execute_failure/u);
   assert.match(coordinatorSelfTests, /l0_coordinator_blocked_side_effect/u);
   assert.match(coordinatorSelfTests, /AllExecutionsObservedDurableStartedState/u);
+  assert.match(productionComposition, /internal enum L0ForwardOperation/u);
+  assert.match(productionComposition, /internal interface IFirstSoundConnection/u);
+  assert.match(productionComposition, /internal sealed class L0FixedForwardPort/u);
+  assert.match(productionComposition, /internal sealed class L0ProductionComposition/u);
+  assert.match(productionComposition, /EnabledByDefault\s*=\s*false/u);
+  assert.match(productionComposition, /TryCreateCoordinator/u);
+  assert.match(productionComposition, /coordinator\s*=\s*null;\s*return false;/u);
+  for (const operation of [
+    'security_prepare',
+    'reboot_after_security_prepare',
+    'certificate_create',
+    'driver_install',
+    'wvac_audio_adjust',
+    'first_sound_test',
+  ]) assert.match(productionComposition, new RegExp(`"${operation}"`));
+  assert.match(productionCompositionSelfTests, /l0_production_composition_disabled/u);
+  assert.match(productionCompositionSelfTests, /l0_not_forward_operation/u);
+  assert.match(productionCompositionSelfTests, /firstSoundConnectionCalls != 0/u);
+  assert.doesNotMatch(program, /L0ProductionComposition|L0FixedForwardPort|IFirstSoundConnection/u);
+  assert.doesNotMatch(productionComposition,
+    /Process\.Start|System\.Diagnostics|File\.|Directory\.|Registry|X509Store|CngKey|AudioClient|Wvac\.LiveAudio|ProofOperator|DllImport|LibraryImport/iu);
   assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_RECOVERY_V1/u);
   assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_STEP_EVIDENCE_V1/u);
   assert.match(privateRecovery, /SourceCommit/u);

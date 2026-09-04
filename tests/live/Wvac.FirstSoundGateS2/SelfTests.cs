@@ -42,6 +42,7 @@ internal static class SelfTests
         bool staleRevisionRejected = false;
         bool l0ActionPlannerMatrix = false;
         bool l0CoordinatorShellMatrix = false;
+        bool l0ProductionCompositionMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -220,6 +221,7 @@ internal static class SelfTests
             staleRevisionRejected = RunStaleRevisionTest(store);
             l0ActionPlannerMatrix = RunL0ActionPlannerTests(store);
             l0CoordinatorShellMatrix = L0CoordinatorShellSelfTests.Run(store);
+            l0ProductionCompositionMatrix = L0ProductionCompositionSelfTests.Run(store);
 
             bool passed = writeBeforeMutation && freshProcessResume && freshPrivateSelectors &&
                           retryRejected && concurrentBeginRejected && reconciledForwardRejected &&
@@ -228,7 +230,8 @@ internal static class SelfTests
                           strictPrivateShapeRejected && orphanMachineKeyDetected &&
                           forwardClosureMatrix && finalRestorationBlocked &&
                           staleRevisionRejected && l0ActionPlannerMatrix &&
-                          l0CoordinatorShellMatrix && cleanupReadBack;
+                          l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
+                          cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
                 writeBeforeMutation,
@@ -250,6 +253,7 @@ internal static class SelfTests
                 staleRevisionRejected,
                 l0ActionPlannerSyntheticMatrix = l0ActionPlannerMatrix,
                 l0CoordinatorShellSyntheticMatrix = l0CoordinatorShellMatrix,
+                l0ProductionCompositionDisabledSyntheticMatrix = l0ProductionCompositionMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,
                 ownerSystemAcl = true,

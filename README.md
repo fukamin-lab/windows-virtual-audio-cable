@@ -1,13 +1,13 @@
 # Windows Virtual Audio Cable
 
-> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M2 SOURCE-ONLY`**
+> **現在の実行状態 (2026-09-05): `ACTIVE / GATE S2 SOURCE PASS / L0 M3 SOURCE-ONLY`**
 >
 > 現在の実行順と承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)です。
 > C2-T3、18 trial proof、TPM NV、Owner Trustは履歴であり自動再開しません。
 > current-source build／test／package、First Sound source-validation、Gate S2のsource/selftestを
-> PASSし、Gate L0 M2としてplannerを既存RecoveryCard遷移へ接続するtest-internal shellを追加しました。
-> M2はfake portだけを使い、実run card、Run ID、承認、production composition、OS／audio操作を作らず、
+> PASSし、Gate L0 M3として固定forward portと既定disabledのproduction compositionを追加しました。
+> M3はfake connectionだけを使い、実run card、Run ID、承認、実行用command、OS／audio操作を作らず、
 > `realOperationsPerformed=false`、`routeReadiness=NOT_PROVEN`を維持します。
 
 Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです。
@@ -106,8 +106,13 @@ M2の`L0Coordinator`は、既存cardを唯一の永続状態として一度に�
 Beginはcardを`started`でdurable saveしてから注入portを呼び、port例外後はstarted cardを残して
 reconciliationだけへ戻します。`outcome_unknown`後の前進再試行、未解決obligationを残した
 final restoration、二標本前のcleanupはcard自身の規約どおり拒否します。port実装はselftestのfakeだけで、
-public command、実machine接続、実card／Run ID、別ledgerはありません。次のM3は固定forward portと
-First Sound接続のproduction compositionを既定disabledで追加するsource-only段階です。
+public command、実machine接続、実card／Run ID、別ledgerはありません。
+
+M3では、前進6操作だけを受け付ける`L0FixedForwardPort`と、将来の実装を注入するだけの
+`IFirstSoundConnection`を追加しました。`L0ProductionComposition`は既定でdisabledであり、
+coordinatorを生成せず接続を呼びません。実行用command、LiveAudio／ProofOperator接続、OS API、
+実card／Run ID、approval、実machine操作は追加していません。次のM4でrollback／restorationと
+approval readinessを別途接続します。
 
 `third_party/sysvad`はbyte単位で固定した上流raw snapshotです。`driver/sysvad`はそこから派生した製品forkで、sampleのSaveData、tone generator、APO、sidebandを含めず、4 endpointとCable transportだけへ接続します。製品forkの変更履歴はGit commitで保持し、raw snapshotのhash正本とは混同しません。
 

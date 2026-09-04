@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M2 SOURCE-ONLY`**
+> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S2 SOURCE PASS / L0 M3 SOURCE-ONLY`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -69,6 +69,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - Gate S2は旧proof grant／Owner Trust／receiptを再利用せず、S1 sourceとS0 artifactを別authorityとして固定するbinder、全Active endpointのvolume／muteを含む匿名read-only snapshot、fixed-family orphan machine CNG key検査、固定security baseline、Owner+SYSTEM／DPAPI／write-through atomic replaceを使う最小private recovery cardを独立追加する。cardはtyped private selectorをrun／source／tree／artifact／approval／operationへbindし、永続的なforward-close、per-run排他、revision照合、早期rollback、未解決obligationのfinal復元拒否、2 stable sample後だけのcleanupを行う。実run cardはOwner承認後かつ最初のexternal mutation前だけ作る。S2 selftestはOS tempだけを使い、clean/pushed commitの管理者2標本結果はraw machine値をGitへ保存せずtask checkpointで固定する。技術的2標本PASSと、usable BitLocker recovery materialへ現在accessできるというOwner再確認を分離し、後者がない限りapproval packetを提示しない。
 - Gate L0 M1は既存RecoveryCardだけを読むpure `L0ActionPlanner`を追加する。cardのvalidationと固定順を再利用して次のactionを一意に決め、started／unknownを再実行せず、forward-close後はrecoveryへ進み、未解決obligationをfinal restoration前でblockする。公開command、production composition、実run card、承認、別の永続state、OS／audio操作は追加しない。
 - Gate L0 M2は、M1 decisionを既存RecoveryCardのBegin／Complete／Reconcile／sample／cleanupへ接続するtest-internal `L0Coordinator`を追加する。cardを唯一の永続stateとして既存lease下でloadし、Beginのdurable save後に注入portを呼ぶ。port例外後はstarted cardを残しreconciliationだけへ戻し、`outcome_unknown`後のforward retry、unresolved obligationを残すfinal restoration、0/1 stable sampleでのcleanupを許可しない。portはsynthetic fakeだけで、公開command、production composition、実run card、Run ID、approval、OS／audio操作、別ledgerを追加しない。
+- Gate L0 M3は、M2 contractを再実装せず、前進6操作だけをenumへ固定する`L0FixedForwardPort`と将来注入する`IFirstSoundConnection`を追加した。`L0ProductionComposition`は既定disabledでcoordinatorを生成せず、First Sound接続を呼ばない。forward以外のoperationは拒否し、rollback／restoration／approval readinessはM4へ残す。公開command、実run card、Run ID、approval、LiveAudio／ProofOperator接続、OS API、実machine操作、別ledgerは追加していない。
 
 ## Open Questions
 
@@ -87,11 +88,11 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 ## Current Suggested Next Mode
 
-HOUGAで[`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4のGate L0 M3だけを進める。
-M3はfixed forward portとFirst Sound connectionのproduction compositionを既定disabledで追加する
-source-only段階である。M2のcard-owning shellと同じcard contractを再実装せず、公開command、実run card、
-Run ID、approval、driver／device／certificate／registry／service／BCD／TESTSIGNING／security／reboot／
-通常audio／real provider操作を追加・実行しない。M3のclean checkpoint後は同じhandoff規約でM4へ交代する。
+HOUGAで[`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4のGate L0 M4だけを進める。
+M3はfixed forward portとFirst Sound connectionのproduction compositionを既定disabledで追加済みであり、
+M2のcard-owning shellと同じcard contractを再実装していない。M4でも公開command、実run card、Run ID、
+approval、driver／device／certificate／registry／service／BCD／TESTSIGNING／security／reboot／通常audio／
+real provider操作は追加・実行しない。M4のclean checkpoint後は同じhandoff規約で次のgateへ交代する。
 
 ## Acceptance ladder
 
