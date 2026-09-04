@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-09-04): `ACTIVE / FIRST SOUND PLAN V4`**
+> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S1 SOURCE VALIDATED / GATE S2 NEXT`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -40,7 +40,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 - V1対象はWindows 11 x64。ARM64と旧Windowsは完了条件に含めない。
 - x64検証端末には公式Visual Studio WDK Build Tools componentとMSVC x64/x86 Spectre-mitigated librariesの導入履歴がある。2026-09-04のcurrent readではMSBuild 17.14.51.32402、Node 22.14.0、.NET SDK 10.0.400を確認した。
-- Microsoft WDK／SDK NuGet 10.0.26100.6584はexact pinと過去の署名検証記録を保持するが、reset後のProject-local packageは未materializeである。Gate S0でcurrent取得物を再検査する。
+- Microsoft WDK／SDK NuGet 10.0.26100.6584はexact pinを保持し、Gate S0でProject-localにmaterializeしたcurrent取得物のMicrosoft署名とNuGet.org連署、fresh Release packageを再検査済みである。packageとbinaryはGit管理していない。
 - driver install、test signing設定、HVCI設定変更、再起動は、source実装やbuildとは別の外部作用である。
 - 実機PoC直前のProject-local toolはread-only readiness確認だけに限定する。Secure Boot、BitLocker、BCD/TESTSIGNING、HVCI/KMCI、WVAC残存物、既定audio baselineを含むread-only確認は、管理者権限が必要でも本人承認なしで実行できる。test signing、対象限定install／rollback、BCD、BitLocker、Secure Boot、HVCI、再起動、既定audioの変更は自動化せず、exact scopeをまとめた本人承認後だけ行う。
 - 2026-08-22のapproved preliminary reboot後のx64管理者read-backは別process 2回でfield-stableだった。Secure Boot On、TESTSIGNING／`nointegritychecks`要素なし、runtime TESTSIGNING Off、HVCI configured/running、KMCI enabled/strict/non-audit、対象residueとbounded legacy certificate familyは0である。C:はFullyEncrypted／Unlocked／100%／Protection On、RecoveryPassword protectorは1件で、Ownerはusable recovery materialへ実際にaccessできることをkey／protector ID非開示で明示確認した。pending renameは0、`pendingReboot=false`で、production receipt root、RunId、active HMAC／run-owned recovery／certificate key materialは存在しない。
@@ -65,25 +65,26 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - 親taskは、意味のある受入単位完了、material blocker／phase変更、または長大／圧縮済みtaskから大きな一括system mutationへ入る前のsafe checkpointで交代し、一括scopeを完全復元した後もrotation候補とする。前回handoff後の自動context compressionが2回以上なら次のclean checkpointで必ず交代する。checkpointには該当する実装・targeted/full test・独立review・blocking finding解消・正本同期に加え、commit・exact private canonical push・remote HEAD read-back・clean worktreeが必要である。dirty／unreviewed／unpushed状態またはactiveなsystem mutation／rollback／一時security/audio状態では交代せず、承認済みWindows mutationから完全復元までを1 taskが所有する。outgoingはcompleteかつ簡潔なHOUGA Task Packetをexisting handoff／task-creation機構で渡してwriterを放棄し、incomingはlive remoteとprivacy-safe実機baselineをread-only照合後だけ唯一のwriterとなり、同じGoalと同じ親modelを継続し、task変更だけを理由にmodel品質を下げない。このrotationはstanding-authorizedであり、既存Owner境界を変えない。
 - 2026-09-04からFirst Soundをcritical pathとする。current-source WDK Release build、必要test、package検査の後、4 roleをflow／state／package帰属／DeviceDescription／InterfaceFriendlyNameで一意に識別し、shared A、shared B、shared simultaneous、5 real monotonic minutesを検証する。exact FriendlyName、exclusive、30分、18 trial、TPM NV、Owner Trust、公開署名は後続laneへ分離する。
 - First Sound用sourceは既存LiveAudioの不足を反証してから最小追加する。旧proof operatorのauthorityを弱めて流用せず、generic selector／retry／mutation surfaceを持たない固定順coordinatorだけを候補とする。live shared-open failureが再現するまでDRM／INF／Topology／transportを推測変更しない。
+- Gate S0はcommit `d00cef917eb16c1c248002acaf58c623255f7795`からwarning 0のfresh `Release|x64` package、core 149件、native 3件、C# 3 project、署名／INF／catalog検査をPASSした。Gate S1はproof-grade selectorを弱めず、strong propertyで4 roleをbindする専用resolver、固定順・最初のFAIL停止の`first-sound --selector-stdin`、PCMを送らないshared open-only、既存bounded engineへの固定10秒／300秒接続を追加し、core 156件、native 3件、C# 3 projectをPASSした。これはsource-levelであり実open／実PCM／5分は`NOT_EXECUTED`／`NOT_PROVEN`である。
 
 ## Open Questions
 
-- current package導入後、4 roleをstrong identity evidenceで一意に分類できるか。
+- current package導入後、実endpoint上のstrong identity evidenceで4 roleを一意に分類できるか。
 - shared playback openとA／B／simultaneousのreal PCMが成立するか。失敗時のfirst reproduced boundaryはどこか。
 - Functional Alpha後の常用署名／security postureをOwnerがどこまで受け入れるか。
 - Microsoft signingへ進む場合の主体、費用、公開範囲。
 
 ## Research Needed
 
-- current sourceをfresh WDK x64 Release buildし、必要test、package、artifact hashを確認する。
-- 4 roleの名称非依存resolverとfixed First Sound sequenceが既存LiveAudioだけで成立するか確認する。
+- S1 source checkpointとS0 artifactを別々のexact SHA／tree／hashとしてbindし、Gate S2のread-only
+  machine preflightとprivate recovery cardのsynthetic recovery contractを確認する。
 - x64実機でshared A／B／simultaneous、5分連続、Cable分離、停止後残留、既定device不変を実測する。
 - Windows Driver Verifier、CodeQL/静的解析、必要なHLK項目の範囲を確定する。
 
 ## Current Suggested Next Mode
 
-HOUGAで[`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4のGate S0から進める。
-current-source build／test／packageとFirst Sound source-validationはOwner承認なしで自律継続する。
+HOUGAで[`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4のGate S2だけを進める。
+read-only preflight、source／artifact binding、private recovery cardのsynthetic検証はOwner承認なしで自律継続する。
 driver、device、certificate、registry、service、BCD、TESTSIGNING、security、reboot、default audio、
 real providerを変更する直前だけ、exact artifactとrollbackを含む承認packetを提示して停止する。
 

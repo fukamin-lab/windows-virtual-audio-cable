@@ -30,6 +30,8 @@ internal static class Program
                 "snapshot-digest" when args.Length == 1 =>
                     RunSnapshotDigest(digestKeyStartup),
                 "ordinary-audio-smoke" when args.Length == 1 => RunOrdinaryAudioSmoke(),
+                "first-sound" when args is [_, "--selector-stdin"] =>
+                    await RunFirstSoundAsync(digestKeyStartup).ConfigureAwait(false),
                 "verify" => await RunVerifyAsync(args[1..], digestKeyStartup)
                     .ConfigureAwait(false),
                 _ => Emit(ExitCode.InvalidArguments, "invalid_arguments", false)
@@ -49,6 +51,7 @@ internal static class Program
         var targetAbsentAttestorSmoke = TargetAbsentAttestorSmokeSelfTests.Run();
         var ordinaryAudioSmoke = OrdinaryAudioSmokeSelfTests.Run();
         var digestKeyChannel = DigestKeyChannelSelfTests.Run();
+        var firstSound = FirstSoundSelfTests.Run();
         var details = JsonSerializer.SerializeToNode(result.PublicDetails)?.AsObject() ?? [];
         details["endpoint_attestation"] = JsonSerializer.SerializeToNode(attestation.PublicDetails);
         details["target_absent_attestor_smoke"] =
@@ -57,8 +60,9 @@ internal static class Program
             JsonSerializer.SerializeToNode(ordinaryAudioSmoke.PublicDetails);
         details["digest_key_channel"] =
             JsonSerializer.SerializeToNode(digestKeyChannel.PublicDetails);
+        details["first_sound"] = JsonSerializer.SerializeToNode(firstSound.PublicDetails);
         var passed = result.Passed && attestation.Passed && targetAbsentAttestorSmoke.Passed &&
-            ordinaryAudioSmoke.Passed && digestKeyChannel.Passed;
+            ordinaryAudioSmoke.Passed && digestKeyChannel.Passed && firstSound.Passed;
         return Emit(
             passed ? ExitCode.Success : ExitCode.SelfTestFailure,
             passed ? "selftest_pass" : "selftest_failure",
@@ -303,6 +307,93 @@ internal static class Program
         finally
         {
             System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static async Task<int> RunFirstSoundAsync(
+        DigestKeyChannelStartup digestKeyStartup)
+    {
+        if (!TryReadDigestKey(digestKeyStartup, out var key))
+        {
+            return Emit(ExitCode.InvalidArguments, "invalid_arguments", false);
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        ConsoleCancelEventHandler handler = (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cancellation.Cancel();
+        };
+        Console.CancelKeyPress += handler;
+        try
+        {
+            if (!EndpointAttestationSelectorCodec.TryReadFromStandardInput(
+                    out var selector, out _))
+            {
+                var invalid = FirstSoundReport.SingleFailure(
+                    "role_bind", "selector_failure");
+                return Emit(ExitCode.InvalidArguments, "first_sound_failure", false,
+                    invalid.PublicDetails);
+            }
+
+            using var defaults = DefaultEndpointSnapshot.TakeStrict();
+            if (!WindowsEndpointAttestationCollector.TryOpen(selector, key, out var lease,
+                    out _))
+            {
+                var defaultsReadable = TryReadDefaultsUnchanged(defaults, out var unchanged);
+                var unavailable = FirstSoundReport.SingleFailure(
+                    "role_bind", !defaultsReadable ? "defaults_readback_failure" :
+                        unchanged ? "endpoint_attestation_failure" : "defaults_changed");
+                return Emit(!defaultsReadable ? ExitCode.RuntimeFailure :
+                    unchanged ? ExitCode.PrerequisiteFailure : ExitCode.DefaultEndpointChanged,
+                    "first_sound_failure", defaultsReadable && unchanged,
+                    unavailable.PublicDetails);
+            }
+
+            using (lease)
+            {
+                var operations = new WindowsFirstSoundOperations(lease, defaults);
+                var report = await FirstSoundCoordinator.RunAsync(
+                    operations, cancellation.Token).ConfigureAwait(false);
+                var defaultsReadable = TryReadDefaultsUnchanged(
+                    defaults, out var defaultsUnchanged);
+                if (!defaultsReadable || !defaultsUnchanged)
+                {
+                    report = FirstSoundReport.Failure(
+                        report.Steps,
+                        FirstSoundStepResult.Fail(
+                            "defaults_unchanged", 0,
+                            defaultsReadable ? "defaults_changed" :
+                                "defaults_readback_failure"));
+                }
+                return Emit(
+                    !defaultsReadable ? ExitCode.RuntimeFailure :
+                        !defaultsUnchanged ? ExitCode.DefaultEndpointChanged :
+                        report.Passed ? ExitCode.Success : ExitCode.RuntimeFailure,
+                    report.Passed ? "first_sound_pass" : "first_sound_failure",
+                    defaultsReadable && defaultsUnchanged,
+                    report.PublicDetails);
+            }
+        }
+        finally
+        {
+            Console.CancelKeyPress -= handler;
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static bool TryReadDefaultsUnchanged(
+        DefaultEndpointSnapshot defaults, out bool unchanged)
+    {
+        try
+        {
+            unchanged = defaults.IsUnchangedStrict();
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            unchanged = false;
+            return false;
         }
     }
 

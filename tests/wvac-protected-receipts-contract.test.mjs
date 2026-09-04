@@ -220,7 +220,7 @@ test('state machine fixes source/package/tools, security phases, selectors and t
 
 test('protected verify case schema is byte-for-field exact with the LiveAudio public case', () => {
   const liveMatch = liveAudioRunner.match(
-    /return new LiveAudioReport\(exitCode, status, new\s*\{(?<body>[\s\S]*?)\n\s*\}\);/u,
+    /return new LiveAudioReport\(exitCode, status, new\s*\{(?<body>[\s\S]*?)\n\s*\},\s*processedFrames,\s*duration\.SystemMonotonicElapsedSeconds,\s*\n?\s*duration\.UnbiasedElapsedSeconds,\s*stopResidual\);/u,
   );
   const protectedMatch = state.match(
     /AudioCaseFieldNames\s*=\s*\[(?<body>[\s\S]*?)\];/u,

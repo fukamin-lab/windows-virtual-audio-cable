@@ -1,12 +1,12 @@
 # Windows Virtual Audio Cable
 
-> **現在の実行状態 (2026-09-04): `ACTIVE / FIRST SOUND PLAN V4`**
+> **現在の実行状態 (2026-09-04): `ACTIVE / GATE S1 SOURCE VALIDATED / GATE S2 NEXT`**
 >
 > 現在の実行順と承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)です。
 > C2-T3、18 trial proof、TPM NV、Owner Trustは履歴であり自動再開しません。
-> 実機変更は、current-source build／test／packageとFirst Sound source-validation後の
-> exact Owner承認まで実行しません。
+> current-source build／test／packageとFirst Sound source-validationは完了しました。
+> 実機変更は、Gate S2のread-only preflight後に提示するexact Owner承認まで実行しません。
 
 Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです。
 
@@ -67,11 +67,21 @@ Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で
 ## Buildと実機検証のgate
 
 現在のgateは、current sourceのfresh WDK x64 Release buildと必要test／package検査、
-名称非依存の4 role分類、shared A→B→simultaneous→5分同時のFirst Soundです。
+exact／composite FriendlyNameに依存しない強い4 role分類、
+shared A→B→simultaneous→5分同時のFirst Soundです。
 以下のC2-T3、18 trial、Owner Trust関連記述は既存sourceと履歴の説明であり、現在の
 critical pathや実機操作の実行権限ではありません。
 
 対象toolchainは、Visual Studio 2022用WDK 10.0.26100.6584です。`packages.config`と`Directory.Build.props`でWDK／SDKの3 packageを同じ版へ固定し、復元したNuGet packageのMicrosoft署名とNuGet.org連署を検証しています。生成物の署名は既定で`Off`です。driver install、test signing、HVCI設定変更、再起動は別の明示確認後に実施します。
+
+2026-09-04のGate S0はcommit `d00cef917eb16c1c248002acaf58c623255f7795`からfresh
+`Release|x64` package、core 149件、native 3件、C# 3 projectをPASSしました。Gate S1では、
+package帰属済みsnapshotのDeviceDescriptionまたはInterfaceFriendlyName、ReferenceString、flow、
+Active stateを照合する4-role resolverと、`first-sound --selector-stdin`の固定coordinatorを追加しました。
+順序はshared open-only A/B、10秒A/B/同時、300秒同時、stop/residualで固定し、最初のFAILで停止します。
+source／contract検証はcore 156件、native 3件、C# 3 projectをPASSしています。open-onlyは
+AudioClientをshared初期化して閉じるだけでPCMを送りません。実driver導入、実endpoint、実open、
+実PCM、5分連続、rollbackは未実行のため、live verdictは`NOT_PROVEN`のままです。
 
 `third_party/sysvad`はbyte単位で固定した上流raw snapshotです。`driver/sysvad`はそこから派生した製品forkで、sampleのSaveData、tone generator、APO、sidebandを含めず、4 endpointとCable transportだけへ接続します。製品forkの変更履歴はGit commitで保持し、raw snapshotのhash正本とは混同しません。
 

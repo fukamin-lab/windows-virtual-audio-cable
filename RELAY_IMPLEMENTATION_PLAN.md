@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-04): `ACTIVE / OWNER-DIRECTED / FIRST SOUND CRITICAL PATH`**
+> **Status (2026-09-04): `ACTIVE / GATE S1 SOURCE VALIDATED / GATE S2 NEXT`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -11,6 +11,9 @@
 - Canonical repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Product target: OwnerのWindows 11 x64、2 Cable／4 endpoint
 - Current live verdict: `NOT_PROVEN`
+- Gate S0 artifact source: `d00cef917eb16c1c248002acaf58c623255f7795` / tree
+  `4bbfbec0be7328f2d1e8eac138001f889bfbc735`
+- Gate S0 manifest SHA-256: `4067934ffadb44966728fec22664f81797ba9f787b311f5fd7d6dabbd2e14d22`
 - Historical V3: [`RELAY_IMPLEMENTATION_PLAN_V3.md`](RELAY_IMPLEMENTATION_PLAN_V3.md)
 - Reset checkpoint: [`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)
 - Source-review input: [`review_muse_spark/`](review_muse_spark/)
@@ -73,6 +76,21 @@ admissionやrunnerとして流用しない。旧authorityを部分的に緩め�
 
 過去のWDK build、149 core tests、3 native tests、3 C# selftestsは回帰情報であり、Gate S0の
 current-source PASSを代替しない。
+
+### 3.1 2026-09-04 Gate S0／S1 checkpoint
+
+- Gate S0は上記commitからfresh `Release|x64` Rebuild warning 0／error 0、core 149件、
+  native 3件、C# 3 project、NuGet署名、INF／catalog／3-file package検査をすべてPASSした。
+- 導入候補はINF `e5b5d5974a845c7bfb6dde036d2d48b79656e54d14b3e3cad26a909d80ef0b75`、
+  CAT `d14457099d7aa1edab8c59bdb719ff51f528fe81e72d3efe721ab7a03cb2a07d`、
+  SYS `26d969b2dbb8cadbe0c2f5e1343a6371d4d59e6a82eb9a60f4ca54c11b38f5fa`である。
+- Gate S1は、この文書を含むcurrent sourceでexact／composite FriendlyNameに依存しない
+  strong-name role resolverと固定First Sound
+  coordinatorを実装し、core 156件、native 3件、C# 3 projectをPASSした。
+- S1で変更したのはuser-mode harness／test／docsだけで、driver sourceとS0導入候補3 fileは
+  変更していない。S2はsource checkpointとS0 artifactを別々のexact SHA／tree／hashとしてbindする。
+- driver install、endpoint作成、shared open、実PCM、5分、rollbackは実行していない。
+  `FUNCTIONAL_ALPHA_PASS`とlive verdictは引き続き`NOT_PROVEN`である。
 
 ## 4. Gate S0 — Current-source build and package
 
@@ -172,6 +190,26 @@ unknown outcome、cleanup後read-backをtestし、exact restore cardを人が読
 場合はapproval packetを提示せず停止する。cardが旧proof machineryを必要とすると判明した場合も、新旧
 authorityを混ぜず、bounded runbookへ絞るか別設計判断をOwnerへ求める。実run用cardの作成／削除は
 approval packetのexact操作に含め、承認後かつ最初のexternal mutation前にだけmaterializeする。
+
+### 5.5 2026-09-04 source-validation result
+
+既存`Wvac.LiveAudio`はproof-grade attestationとbounded音声engineを持つ一方、公開entrypointが
+任意case／durationの`verify`で、旧`EndpointSet.FindAndValidate`はActiveかつexact FriendlyNameに
+依存していたため、そのままではS1を満たさなかった。次の最小sliceで不足を閉じた。
+
+- package／container／topology attestation済みsnapshotから、DeviceDescriptionまたは
+  InterfaceFriendlyNameのexact match、ReferenceString、flow、Active stateを相互照合し、4 roleを
+  exactly oneでbindする。missing／duplicate／ambiguous／wrong flow／wrong state／cross-role reuse／
+  FriendlyName-onlyはaudio open前に拒否する。
+- `first-sound --selector-stdin`だけを固定entrypointとし、role bind、A/B open-only、10秒A、10秒B、
+  10秒同時、300秒同時、stop/residualの順を変更できない。最初のFAILで後続stepを呼ばない。
+- open-onlyはshared `AudioClient.Initialize`とcloseだけで、Start、render buffer取得、PCM供給を行わない。
+- 音声stepは既存bounded engineの両monotonic clock、frame完了、A/B分離、guard／tail residual判定を
+  再利用し、公開resultはstep、2種のelapsed、frames、PASS/FAIL、固定reasonだけに射影する。
+- synthetic fixtureとcontract test、warning 0のRelease build、full core／native／C# suiteをPASSした。
+
+これは`SOURCE_VALIDATION_PASS`であり、実endpoint、実open、実PCM、5分連続を観測した
+`FUNCTIONAL_ALPHA_PASS`ではない。
 
 ## 6. Gate S2 — Approval-ready preflight
 
@@ -292,16 +330,19 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-次taskはGate S0から開始する。
+次taskはGate S2だけを完成させる。
 
-1. workspace／Project／Git continuityとlive private remoteを再照合する。
-2. current sourceをfresh WDK x64 Release buildし、必要testとpackage検査を行う。
-3. artifact hashを固定し、current LiveAudioがS1 fixed sequenceを既に満たすかsourceとtestで反証する。
-4. 不足がある場合だけ、role resolverとthin coordinatorの最小source sliceをtest-firstで実装する。
-5. review、private push、remote read-back、clean checkpoint後に次taskへrelayする。
+1. workspace／Project／Git continuityとlive private remoteを再照合し、S1 source checkpointとS0
+   artifact commit／tree／manifest／3-file hashを別々に固定する。
+2. private recovery cardのwrite-before-mutation、fresh-process resume、started-state reconciliation、
+   unknown outcome、cleanup read-backをsynthetic temp stateで完成・検証する。実run cardは作らない。
+3. 管理者read-only preflightを別processで2回行い、security、pending reboot、対象residue、6 default role、
+   pre-existing Active endpointの匿名inventoryとread可能なvolume／muteのfield安定性を確認する。
+4. blockerがなければexact install／First Sound／rollback／復元を1つのOwner approval packetへ固定し、
+   Owner判断を待つ。blockerがあればpacketを提示せずexact evidenceで停止する。
 
-次taskはdriver install、certificate／security／BCD／TESTSIGNING／reboot／default audio／real providerを
-変更しない。S2のapproval packet提示までread-only／source／test／build／docsだけを自律継続する。
+次taskも、Owner承認を得るまではdriver install、certificate／security／BCD／TESTSIGNING／reboot／
+defaultまたは通常audio／real providerを変更しない。
 
 各taskの終了報告は、実行した操作を`executed=true/false`で分け、未実行または観測できない項目を
 `NOT_PROVEN`のまま残す。live到達後の総括は`FUNCTIONAL_ALPHA_PASS`、

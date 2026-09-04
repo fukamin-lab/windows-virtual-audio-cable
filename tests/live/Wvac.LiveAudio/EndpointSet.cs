@@ -214,6 +214,10 @@ internal sealed class EndpointSet : IDisposable
             [EndpointRole.CableBRecording] = "WVAC Topology Cable B Recording"
         };
 
+    internal static string DeviceDescriptionFor(EndpointRole role) => Contract[role].Name;
+    internal static string InterfaceFriendlyNameFor(EndpointRole role) =>
+        InterfaceFriendlyNames[role];
+
     private readonly Dictionary<EndpointRole, MMDevice> _devices;
 
     private EndpointSet(Dictionary<EndpointRole, MMDevice> devices, bool exactNames, bool exactFlows,
@@ -236,6 +240,13 @@ internal sealed class EndpointSet : IDisposable
                               FormatSupported && VolumeReady && DuplicateFree;
 
     public MMDevice this[EndpointRole role] => _devices[role];
+
+    internal bool MatchesResolvedIdentities(
+        IReadOnlyDictionary<EndpointRole, string> identities) =>
+        identities.Count == Contract.Count && Contract.Keys.All(role =>
+            identities.TryGetValue(role, out var identity) &&
+            _devices.TryGetValue(role, out var device) &&
+            StringComparer.OrdinalIgnoreCase.Equals(identity, device.ID));
 
     internal static EndpointSet FromAttested(Dictionary<EndpointRole, MMDevice> devices)
     {

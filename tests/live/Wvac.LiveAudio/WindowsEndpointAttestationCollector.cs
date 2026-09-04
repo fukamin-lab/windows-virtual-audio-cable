@@ -429,7 +429,11 @@ internal static class WindowsEndpointAttestationCollector
 
         return new EndpointAttestationSnapshot(endpointId, filterId, endpointContainer,
             filterInstance, filterContainer, interfaceClass, referenceString, state, observedFlow,
-            connectorCount, connected, subtype, friendlyName,
+            connectorCount, connected, subtype,
+            ReadStrictProperty<string>(endpoint, PropertyKeys.PKEY_Device_DeviceDesc),
+            ReadStrictProperty<string>(endpoint,
+                PropertyKeys.PKEY_DeviceInterface_FriendlyName),
+            friendlyName,
             ReadStrictProperty<uint>(endpoint, NeverSetAsDefaultEndpoint),
             ReadStrictProperty<uint>(endpoint, SupportsEventDrivenMode),
             EndpointSet.SupportsContractFormat(endpoint), EndpointSet.IsVolumeReady(endpoint));
@@ -440,7 +444,8 @@ internal static class WindowsEndpointAttestationCollector
         endpoint.ID, string.Empty, container, StrictProperty<string>.Missing(),
         StrictProperty<Guid>.Missing(), StrictProperty<Guid>.Missing(),
         StrictProperty<string>.Missing(), endpoint.State, observedFlow, 0, false, Guid.Empty,
-        string.Empty, StrictProperty<uint>.Missing(), StrictProperty<uint>.Missing(), false, false);
+        StrictProperty<string>.Missing(), StrictProperty<string>.Missing(), string.Empty,
+        StrictProperty<uint>.Missing(), StrictProperty<uint>.Missing(), false, false);
 
     internal static bool TryReadRoot(EndpointAttestationSelector selector,
         out RootAttestationSnapshot root, out AttestationFailureReason failure)

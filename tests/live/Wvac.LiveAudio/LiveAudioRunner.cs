@@ -8,7 +8,14 @@ using NAudio.Wave;
 
 namespace Wvac.LiveAudio;
 
-internal sealed record LiveAudioReport(int ExitCode, string Status, object PublicDetails);
+internal sealed record LiveAudioReport(
+    int ExitCode,
+    string Status,
+    object PublicDetails,
+    long ProcessedFrames = 0,
+    double SystemMonotonicElapsedSeconds = 0,
+    double UnbiasedElapsedSeconds = 0,
+    bool StopResidualPassed = false);
 
 internal static class LiveAudioRunner
 {
@@ -26,6 +33,10 @@ internal static class LiveAudioRunner
         Func<bool>? endpointAttestationGuard = null)
     {
         var results = new List<object>();
+        var lastProcessedFrames = 0L;
+        var lastSystemMonotonicElapsedSeconds = 0d;
+        var lastUnbiasedElapsedSeconds = 0d;
+        var lastStopResidualPassed = false;
         foreach (var requestedCase in options.Cases)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -52,37 +63,64 @@ internal static class LiveAudioRunner
                     cases = results
                 });
             }
+            lastProcessedFrames = result.ProcessedFrames;
+            lastSystemMonotonicElapsedSeconds = result.SystemMonotonicElapsedSeconds;
+            lastUnbiasedElapsedSeconds = result.UnbiasedElapsedSeconds;
+            lastStopResidualPassed = result.StopResidualPassed;
             results.Add(result.PublicDetails);
             if (endpointAttestationGuard is not null && !endpointAttestationGuard())
             {
-                return AttestationFailure(options, results);
+                return AttestationFailure(options, results,
+                    lastProcessedFrames, lastSystemMonotonicElapsedSeconds,
+                    lastUnbiasedElapsedSeconds, lastStopResidualPassed);
             }
-            if (!defaults.IsUnchangedStrict())
+            var defaultsUnchanged = TryReadDefaultsUnchanged(defaults);
+            if (defaultsUnchanged is null)
+            {
+                return new LiveAudioReport(ExitCode.RuntimeFailure,
+                    "defaults_readback_failure",
+                    new { mode = options.Mode, seconds = options.Seconds,
+                        requested_seconds = options.Seconds, streaming = true, cases = results },
+                    lastProcessedFrames, lastSystemMonotonicElapsedSeconds,
+                    lastUnbiasedElapsedSeconds, lastStopResidualPassed);
+            }
+            if (!defaultsUnchanged.Value)
             {
                 return new LiveAudioReport(ExitCode.DefaultEndpointChanged, "defaults_changed",
                     new { mode = options.Mode, seconds = options.Seconds,
-                        requested_seconds = options.Seconds, streaming = true, cases = results });
+                        requested_seconds = options.Seconds, streaming = true, cases = results },
+                    lastProcessedFrames, lastSystemMonotonicElapsedSeconds,
+                    lastUnbiasedElapsedSeconds, lastStopResidualPassed);
             }
             if (result.ExitCode != ExitCode.Success)
             {
                 return new LiveAudioReport(result.ExitCode, result.Status,
                     new { mode = options.Mode, seconds = options.Seconds,
-                        requested_seconds = options.Seconds, streaming = true, cases = results });
+                        requested_seconds = options.Seconds, streaming = true, cases = results },
+                    lastProcessedFrames, lastSystemMonotonicElapsedSeconds,
+                    lastUnbiasedElapsedSeconds, lastStopResidualPassed);
             }
         }
 
         if (endpointAttestationGuard is not null && !endpointAttestationGuard())
         {
-            return AttestationFailure(options, results);
+            return AttestationFailure(options, results,
+                lastProcessedFrames, lastSystemMonotonicElapsedSeconds,
+                lastUnbiasedElapsedSeconds, lastStopResidualPassed);
         }
 
         return new LiveAudioReport(ExitCode.Success, "verify_pass",
             new { mode = options.Mode, seconds = options.Seconds,
-                requested_seconds = options.Seconds, streaming = true, cases = results });
+                requested_seconds = options.Seconds, streaming = true, cases = results },
+            lastProcessedFrames, lastSystemMonotonicElapsedSeconds,
+            lastUnbiasedElapsedSeconds, lastStopResidualPassed);
     }
 
     private static LiveAudioReport AttestationFailure(VerifyOptions options,
-        IReadOnlyList<object> results) => new(ExitCode.PrerequisiteFailure,
+        IReadOnlyList<object> results, long processedFrames = 0,
+        double systemMonotonicElapsedSeconds = 0,
+        double unbiasedElapsedSeconds = 0, bool stopResidualPassed = false) =>
+        new(ExitCode.PrerequisiteFailure,
         "endpoint_attestation_failure", new
         {
             mode = options.Mode,
@@ -91,7 +129,20 @@ internal static class LiveAudioRunner
             streaming = true,
             endpoint_attestation_stable = false,
             cases = results
-        });
+        }, processedFrames, systemMonotonicElapsedSeconds,
+        unbiasedElapsedSeconds, stopResidualPassed);
+
+    private static bool? TryReadDefaultsUnchanged(DefaultEndpointSnapshot defaults)
+    {
+        try
+        {
+            return defaults.IsUnchangedStrict();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
 
     private static async Task<LiveAudioReport> RunCaseAsync(EndpointSet endpoints,
         VerifyOptions options, string requestedCase, CancellationToken cancellationToken)
@@ -213,12 +264,15 @@ internal static class LiveAudioRunner
 
         var integrityA = !activeA || resultA.Completed && resultA.IntegrityPass;
         var integrityB = !activeB || resultB.Completed && resultB.IntegrityPass;
-        var isolation = (!activeA || resultA.IsolationPass &&
+        var stopResidual = (!activeA ||
                 guardA is { } aGuard && PassesGuardSilence(aGuard) &&
                 tailA is { } aTail && PassesTailDynamics(aTail)) &&
-            (!activeB || resultB.IsolationPass &&
+            (!activeB ||
                 guardB is { } bGuard && PassesGuardSilence(bGuard) &&
                 tailB is { } bTail && PassesTailDynamics(bTail));
+        var isolation = stopResidual &&
+            (!activeA || resultA.IsolationPass) &&
+            (!activeB || resultB.IsolationPass);
         double? oppositeA = null;
         double? oppositeB = null;
         double? maximumWindowOppositeA = null;
@@ -392,7 +446,8 @@ internal static class LiveAudioRunner
             silent_cable_a_rms_dbfs = Finite(silenceA?.RmsDbfs),
             silent_cable_b_peak = silenceB?.Peak,
             silent_cable_b_rms_dbfs = Finite(silenceB?.RmsDbfs)
-        });
+        }, processedFrames, duration.SystemMonotonicElapsedSeconds,
+            duration.UnbiasedElapsedSeconds, stopResidual);
     }
 
     private static bool IsAcceptableOpposite(double? value)

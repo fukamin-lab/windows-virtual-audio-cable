@@ -245,6 +245,8 @@ internal sealed record EndpointAttestationSnapshot(
     uint ConnectorCount,
     bool ConnectorConnected,
     Guid ConnectorSubtype,
+    StrictProperty<string> DeviceDescription,
+    StrictProperty<string> InterfaceFriendlyName,
     string FriendlyName,
     StrictProperty<uint> NeverDefaultPolicy,
     StrictProperty<uint> EventDrivenPolicy,
@@ -259,7 +261,8 @@ internal sealed record EndpointRoleContract(
     string ReferenceString,
     DataFlow Flow,
     Guid ConnectorSubtype,
-    string FriendlyName);
+    string FriendlyName,
+    string InterfaceFriendlyName);
 
 internal static class EndpointAttestationContract
 {
@@ -284,13 +287,21 @@ internal static class EndpointAttestationContract
     public static readonly IReadOnlyList<EndpointRoleContract> Roles =
     [
         new(EndpointRole.CableAPlayback, "TopologyCableAPlayback", DataFlow.Render,
-            KsNodeTypeLineConnector, "Virtual Cable A Playback"),
+            KsNodeTypeLineConnector,
+            EndpointSet.DeviceDescriptionFor(EndpointRole.CableAPlayback),
+            EndpointSet.InterfaceFriendlyNameFor(EndpointRole.CableAPlayback)),
         new(EndpointRole.CableARecording, "TopologyCableARecording", DataFlow.Capture,
-            KsNodeTypeMicrophone, "Virtual Cable A Recording"),
+            KsNodeTypeMicrophone,
+            EndpointSet.DeviceDescriptionFor(EndpointRole.CableARecording),
+            EndpointSet.InterfaceFriendlyNameFor(EndpointRole.CableARecording)),
         new(EndpointRole.CableBPlayback, "TopologyCableBPlayback", DataFlow.Render,
-            KsNodeTypeLineConnector, "Virtual Cable B Playback"),
+            KsNodeTypeLineConnector,
+            EndpointSet.DeviceDescriptionFor(EndpointRole.CableBPlayback),
+            EndpointSet.InterfaceFriendlyNameFor(EndpointRole.CableBPlayback)),
         new(EndpointRole.CableBRecording, "TopologyCableBRecording", DataFlow.Capture,
-            KsNodeTypeMicrophone, "Virtual Cable B Recording")
+            KsNodeTypeMicrophone,
+            EndpointSet.DeviceDescriptionFor(EndpointRole.CableBRecording),
+            EndpointSet.InterfaceFriendlyNameFor(EndpointRole.CableBRecording))
     ];
 }
 
@@ -981,7 +992,9 @@ internal static class EndpointAttestationSelfTests
             StrictProperty<Guid>.Exact(container),
             StrictProperty<Guid>.Exact(EndpointAttestationContract.KsCategoryAudio),
             StrictProperty<string>.Exact(role.ReferenceString), DeviceState.Active, role.Flow, 1,
-            true, role.ConnectorSubtype, role.FriendlyName,
+            true, role.ConnectorSubtype,
+            StrictProperty<string>.Exact(role.FriendlyName),
+            StrictProperty<string>.Exact(role.InterfaceFriendlyName), role.FriendlyName,
             StrictProperty<uint>.Exact(EndpointAttestationContract.NeverDefaultPolicy),
             StrictProperty<uint>.Exact(EndpointAttestationContract.EventDrivenPolicy), true, true))
             .ToArray();

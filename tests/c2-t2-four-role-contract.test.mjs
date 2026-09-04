@@ -11,6 +11,7 @@ const sources = {
   waveTable: await read('../driver/sysvad/cablewavetable.h'),
   inf: await read('../driver/Package/VirtualAudioCable.inx'),
   endpoints: await read('./live/Wvac.LiveAudio/EndpointSet.cs'),
+  attestation: await read('./live/Wvac.LiveAudio/EndpointAttestation.cs'),
 };
 
 const roles = [
@@ -407,6 +408,19 @@ function validateFourRoleContract(candidate) {
   assert.deepEqual(interfaceRows, roles.map(role => ({
     prefix: role.prefix, name: role.interfaceFriendlyName,
   })));
+  const attestationRows = [...candidate.attestation.matchAll(
+    /new\(EndpointRole\.(\w+), "(Topology\w+)", DataFlow\.(Render|Capture),\s*(?:KsNodeTypeLineConnector|KsNodeTypeMicrophone),\s*EndpointSet\.DeviceDescriptionFor\(EndpointRole\.(\w+)\),\s*EndpointSet\.InterfaceFriendlyNameFor\(EndpointRole\.(\w+)\)\)/gu,
+  )].map(match => ({
+    prefix: match[1], reference: match[2], dataFlow: match[3],
+    deviceDescriptionRole: match[4], interfaceFriendlyNameRole: match[5],
+  }));
+  assert.deepEqual(attestationRows, roles.map(role => ({
+    prefix: role.prefix,
+    reference: `Topology${role.prefix}`,
+    dataFlow: role.dataFlow,
+    deviceDescriptionRole: role.prefix,
+    interfaceFriendlyNameRole: role.prefix,
+  })));
   assert.match(candidate.endpoints, /SampleRate = 48_000/gu);
   assert.match(candidate.endpoints, /Channels = 2/gu);
   assert.match(candidate.endpoints, /BitsPerSample = 16/gu);
@@ -548,6 +562,18 @@ test('four-role contract rejects swaps, one-sided format drift, and default-poli
       value: replaceExactlyOnce(sources.endpoints,
         'public const int BytesPerFrame = 4;',
         'public const int BytesPerFrame = 8;'),
+    },
+    {
+      key: 'attestation',
+      value: replaceExactlyOnce(sources.attestation,
+        'EndpointSet.DeviceDescriptionFor(EndpointRole.CableAPlayback)',
+        'EndpointSet.DeviceDescriptionFor(EndpointRole.CableBPlayback)'),
+    },
+    {
+      key: 'attestation',
+      value: replaceExactlyOnce(sources.attestation,
+        'EndpointSet.InterfaceFriendlyNameFor(EndpointRole.CableAPlayback)',
+        'EndpointSet.InterfaceFriendlyNameFor(EndpointRole.CableBPlayback)'),
     },
   ];
 

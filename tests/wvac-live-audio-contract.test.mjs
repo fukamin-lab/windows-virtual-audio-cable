@@ -99,6 +99,28 @@ test('live harness is fail-closed around defaults and private data', () => {
   assert.doesNotMatch(source, /Console\.WriteLine\([^)]*(?:ID|FriendlyName)/);
 });
 
+test('post-execution attestation failure retains the last typed audio evidence', () => {
+  const retainedEvidence = [
+    'lastProcessedFrames',
+    'lastSystemMonotonicElapsedSeconds',
+    'lastUnbiasedElapsedSeconds',
+    'lastStopResidualPassed',
+  ].join(',\\s*');
+  assert.equal(
+    (runnerSource.match(new RegExp(
+      `AttestationFailure\\(options, results,\\s*${retainedEvidence}\\)`, 'gu')) ?? []).length,
+    2,
+  );
+  assert.match(
+    runnerSource,
+    /AttestationFailure\(VerifyOptions options,[\s\S]*processedFrames = 0,[\s\S]*stopResidualPassed = false\)[\s\S]*processedFrames, systemMonotonicElapsedSeconds,[\s\S]*unbiasedElapsedSeconds, stopResidualPassed\);/u,
+  );
+  assert.match(
+    runnerSource,
+    /defaultsUnchanged = TryReadDefaultsUnchanged\(defaults\);[\s\S]*"defaults_readback_failure"[\s\S]*lastProcessedFrames, lastSystemMonotonicElapsedSeconds,[\s\S]*lastUnbiasedElapsedSeconds, lastStopResidualPassed/u,
+  );
+});
+
 test('digest key transport is a cleared inherited binary pipe and fails closed', () => {
   const capture = 'var digestKeyStartup = DigestKeyChannel.CaptureAndClearEnvironment();';
   assert.ok(programSource.indexOf(capture) >= 0);
@@ -128,7 +150,7 @@ test('digest key transport is a cleared inherited binary pipe and fails closed',
     /Encoding|StreamReader|BinaryReader|ReadToEnd|FromHexString|GetString|Console\.(?:Write|Error)/);
   assert.equal(
     (programSource.match(/TryReadDigestKey\(digestKeyStartup, out var key\)/gu) ?? []).length,
-    4,
+    5,
   );
   assert.match(programSource,
     /DigestKeyChannel\.TryRead\(digestKeyStartup, out key\)/);
