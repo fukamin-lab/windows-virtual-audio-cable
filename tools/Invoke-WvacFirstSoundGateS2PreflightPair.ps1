@@ -344,9 +344,17 @@ function Invoke-Coordinator {
         $sampleOne.technicalPreflightReady -eq $true -and
         $sampleTwo.technicalPreflightReady -eq $true
     $technicalReady = $separate -and $stable -and $samplePass
-    $ownerConfirmed = $samplePass -and $sampleOne.approvalReady -eq $true -and
-        $sampleTwo.approvalReady -eq $true
-    $approvalReady = $technicalReady -and $ownerConfirmed
+    $ownerConfirmed = $samplePass -and
+        $sampleOne.ownerRecoveryAccess.currentConfirmationProvided -eq $true -and
+        $sampleTwo.ownerRecoveryAccess.currentConfirmationProvided -eq $true
+    $postApprovalRunIdPreparationReady = $samplePass -and
+        $sampleOne.executionPath.postApprovalRunIdPreparationReady -eq $true -and
+        $sampleTwo.executionPath.postApprovalRunIdPreparationReady -eq $true
+    $realFirstSoundConnectionReady = $samplePass -and
+        $sampleOne.executionPath.realFirstSoundConnectionReady -eq $true -and
+        $sampleTwo.executionPath.realFirstSoundConnectionReady -eq $true
+    $approvalReady = $technicalReady -and $ownerConfirmed -and
+        $postApprovalRunIdPreparationReady -and $realFirstSoundConnectionReady
     $failed = @()
     if (-not $separate) { $failed += 'separate_processes' }
     if (-not $stable) { $failed += 'stable_fields' }
@@ -359,14 +367,29 @@ function Invoke-Coordinator {
             $failed += @($sampleTwo.failedChecks)
         }
     }
-    $approvalBlockers = if ($approvalReady) { @() } elseif ($technicalReady) {
-        @('ownerRecoveryMaterialAccessCurrentConfirmation')
-    } else { @('technicalPreflight') }
+    $approvalBlockers = @()
+    if (-not $technicalReady) {
+        $approvalBlockers += 'technicalPreflight'
+    } else {
+        if (-not $ownerConfirmed) {
+            $approvalBlockers += 'ownerRecoveryMaterialAccessCurrentConfirmation'
+        }
+        if (-not $postApprovalRunIdPreparationReady) {
+            $approvalBlockers += 'postApprovalRunIdPreparationNotProductionWired'
+        }
+        if (-not $realFirstSoundConnectionReady) {
+            $approvalBlockers += 'realFirstSoundConnectionNotProductionWired'
+        }
+    }
     $summary = [ordered]@{
         code = 'WVAC_FIRST_SOUND_GATE_S2_PREFLIGHT_PAIR_V1'
-        status = if ($approvalReady) { 'pass' } elseif ($technicalReady) {
+        status = if ($approvalReady) { 'pass' } elseif (-not $technicalReady) {
+            'fail'
+        } elseif (-not $ownerConfirmed -and
+            $postApprovalRunIdPreparationReady -and
+            $realFirstSoundConnectionReady) {
             'owner_confirmation_required'
-        } else { 'fail' }
+        } else { 'approval_blocked' }
         technicalPreflightReady = $technicalReady
         approvalReady = $approvalReady
         approvalBlockers = $approvalBlockers
@@ -384,10 +407,13 @@ function Invoke-Coordinator {
         ownerRecoveryAccess = if ($null -ne $sampleOne) {
             $sampleOne.ownerRecoveryAccess
         } else { $null }
+        executionPath = if ($null -ne $sampleOne) {
+            $sampleOne.executionPath
+        } else { $null }
         preparedIntegrityVerifiedBeforeEachWorker = $true
         preparedIntegrityVerifiedAfterWorkers = $true
         privacy = 'ephemeral_hmac_no_raw_machine_identity'
-        mutatesSystem = $false
+        systemMutated = $false
         realOperationsPerformed = $false
     }
     Write-ProtectedResult $ResultFile $summary
@@ -516,7 +542,7 @@ if ($ElevatedCoordinator) {
                 reason = if ($_.Exception.Message -match '^[a-z0-9_]+$') {
                     $_.Exception.Message
                 } else { 'coordinator_runtime_failure' }
-                mutatesSystem = $false
+                systemMutated = $false
                 realOperationsPerformed = $false
             })
         } catch { }
@@ -698,7 +724,7 @@ try {
         reason = if ($_.Exception.Message -match '^[a-z0-9_]+$') {
             $_.Exception.Message
         } else { 'pair_runtime_failure' }
-        mutatesSystem = $false
+        systemMutated = $false
         realOperationsPerformed = $false
     }
     $finalText = $failure | ConvertTo-Json -Compress -Depth 20
@@ -713,7 +739,7 @@ try {
             approvalBlockers = @('technicalPreflight')
             failedChecks = @('prepared_cleanup')
             incident = 'protected_preflight_material_cleanup_failed'
-            mutatesSystem = $false
+            systemMutated = $false
             realOperationsPerformed = $false
         }
         $finalText = $cleanupFailure | ConvertTo-Json -Compress

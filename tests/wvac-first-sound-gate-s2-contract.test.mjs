@@ -263,12 +263,17 @@ test('S2 audio preflight is anonymous, volume-aware, and read-only', () => {
   assert.match(preflight, /OwnerRecoveryAccessConfirmationDigest/u);
   assert.match(preflight, /technicalPreflightReady/u);
   assert.match(preflight, /approvalReady/u);
+  assert.match(preflight, /postApprovalRunIdPreparationReady\s*=\s*\$false/u);
+  assert.match(preflight, /realFirstSoundConnectionReady\s*=\s*\$false/u);
+  assert.match(preflight, /postApprovalRunIdPreparationNotProductionWired/u);
+  assert.match(preflight, /realFirstSoundConnectionNotProductionWired/u);
   assert.match(preflight, /legacyRunMachineKeyFamilyAbsent/u);
   assert.match(machineKeys, /NCryptEnumKeys/u);
   assert.match(machineKeys, /WVAC_Test_Key_/u);
   assert.doesNotMatch(machineKeys, /NCryptDeleteKey|CngKey\.Delete/u);
   assert.match(preflight, /administrator/u);
-  assert.match(preflight, /mutatesSystem\s*=\s*\$false/u);
+  assert.match(preflight, /systemMutated\s*=\s*\$false/u);
+  assert.doesNotMatch(preflight, /^\s*mutatesSystem\s*=/mu);
   assert.match(preflight, /realOperationsPerformed\s*=\s*\$false/u);
   assert.doesNotMatch(preflight,
     /New-SelfSignedCertificate|Import-Certificate|Set-ItemProperty|Restart-Computer|\/add-driver|\/delete-driver/iu);
@@ -296,8 +301,13 @@ test('S2 pair runner uses one elevation and two distinct read-only workers', () 
   assert.match(pair, /separateProcesses/);
   assert.match(pair, /stableFields/);
   assert.match(pair, /approvalReady/);
+  assert.match(pair, /status\s*=\s*if[\s\S]*'approval_blocked'/u);
+  assert.match(pair, /ownerRecoveryAccess\.currentConfirmationProvided/u);
+  assert.match(pair, /postApprovalRunIdPreparationNotProductionWired/u);
+  assert.match(pair, /realFirstSoundConnectionNotProductionWired/u);
   assert.match(pair, /ephemeral_hmac_no_raw_machine_identity/);
-  assert.match(pair, /mutatesSystem\s*=\s*\$false/u);
+  assert.match(pair, /systemMutated\s*=\s*\$false/u);
+  assert.doesNotMatch(pair, /^\s*mutatesSystem\s*=/mu);
   assert.match(pair, /realOperationsPerformed\s*=\s*\$false/u);
 });
 

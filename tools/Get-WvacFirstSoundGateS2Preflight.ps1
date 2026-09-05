@@ -266,13 +266,28 @@ try {
         $failedChecks = @($checks.GetEnumerator() |
             Where-Object { $_.Value -ne $true } | ForEach-Object { $_.Key })
         $status = if ($failedChecks.Count -eq 0) { 'pass' } else { 'fail' }
-        $approvalBlockers = if ($ownerConfirmationProvided) {
-            @()
-        } else {
-            @('ownerRecoveryMaterialAccessCurrentConfirmation')
-        }
         $technicalPreflightReady = $failedChecks.Count -eq 0
-        $approvalReady = $technicalPreflightReady -and $ownerConfirmationProvided
+        # These stay false until the post-approval Run ID/card preparation and the
+        # real First Sound connection are production-wired and independently reviewed.
+        $postApprovalRunIdPreparationReady = $false
+        $realFirstSoundConnectionReady = $false
+        $approvalBlockers = @()
+        if (-not $technicalPreflightReady) {
+            $approvalBlockers += 'technicalPreflight'
+        }
+        if (-not $ownerConfirmationProvided) {
+            $approvalBlockers += 'ownerRecoveryMaterialAccessCurrentConfirmation'
+        }
+        if (-not $postApprovalRunIdPreparationReady) {
+            $approvalBlockers += 'postApprovalRunIdPreparationNotProductionWired'
+        }
+        if (-not $realFirstSoundConnectionReady) {
+            $approvalBlockers += 'realFirstSoundConnectionNotProductionWired'
+        }
+        $approvalReady = $technicalPreflightReady -and
+            $ownerConfirmationProvided -and
+            $postApprovalRunIdPreparationReady -and
+            $realFirstSoundConnectionReady
         $machine = [ordered]@{
             bootIdentityDigest = if ($privateReadback.bootIdentityReadSucceeded) {
                 Get-HmacHex $key 'WVAC_S2_BOOT_V1' $privateReadback.bootTimeUtc
@@ -330,6 +345,11 @@ try {
                 } else { $null }
                 historicalConfirmationIsNotCurrentProof = $true
             }
+            executionPath = [ordered]@{
+                postApprovalRunIdPreparationReady = $postApprovalRunIdPreparationReady
+                realFirstSoundConnectionReady = $realFirstSoundConnectionReady
+                productionEnabled = $false
+            }
             binding = $binding
             helperSha256 = (Get-FileHash -LiteralPath $helperPath -Algorithm SHA256).Hash.ToLowerInvariant()
             machine = $machine
@@ -337,7 +357,7 @@ try {
             machineKeys = $machineKeys
             checks = $checks
             privacy = 'ephemeral_hmac_no_raw_machine_identity'
-            mutatesSystem = $false
+            systemMutated = $false
             realOperationsPerformed = $false
         }
     }
@@ -357,7 +377,7 @@ catch {
         reason = if ($_.Exception.Message -match '^[a-z0-9_]+$') {
             $_.Exception.Message
         } else { 'preflight_runtime_failure' }
-        mutatesSystem = $false
+        systemMutated = $false
         realOperationsPerformed = $false
     }
     try { Write-Result $failure } catch { }

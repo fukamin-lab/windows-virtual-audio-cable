@@ -409,8 +409,9 @@ endpointのmaster volume／muteを匿名比較するread-only collector、fixed-
 旧proof authorityへ依存しないtyped private recovery card、保護したexact prepared copyを1回のelevation内で
 別process 2回実行するpair runnerである。synthetic recovery testだけでは実run card、実install、実audio、
 復元を証明しない。clean private `main`上のpair runnerが固定baselineと全field stableを示すことは
-`technicalPreflightReady`であり、現在のOwner recovery access再確認をbindした`approvalReady`とは分離する。
-両方が揃ったtask checkpointだけがapproval packet提示へ進める。
+`technicalPreflightReady`であり、現在のOwner recovery access再確認、承認後のRun ID／card生成経路、
+実First Sound接続がすべてproduction-readyな`approvalReady`とは分離する。全条件が揃った
+task checkpointだけがapproval packet提示へ進める。
 詳細契約は[`docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md`](docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md)を正とする。
 
 ### 11.2 Gate L0 M1 materialization

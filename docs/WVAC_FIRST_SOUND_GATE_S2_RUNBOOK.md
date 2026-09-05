@@ -63,11 +63,13 @@ TESTSIGNING Off; Code Integrity enabled; and HVCI/KMCI configured, running, stri
 
 Technical readiness is not approval readiness. `approvalReady=true` additionally requires a
 lowercase SHA-256 digest binding the Owner's current, explicit confirmation that usable BitLocker
-recovery material is accessible now. The 2026-08-22 historical confirmation and protector count do
-not satisfy this current confirmation. Without it, the pair may return
-`status=owner_confirmation_required` with `technicalPreflightReady=true` and
-`approvalReady=false`; no approval packet may be issued. The output always says
-`mutatesSystem=false` and `realOperationsPerformed=false`.
+recovery material is accessible now, production-ready post-approval Run ID/card preparation, and a
+production-ready real First Sound connection. The 2026-08-22 historical confirmation and protector
+count do not satisfy the current confirmation. `status=owner_confirmation_required` is reserved for
+the case where that current confirmation is the only blocker. Otherwise a technically successful
+pair reports `status=approval_blocked`, `approvalReady=false`, and exact typed blockers. No approval
+packet may be issued while any blocker remains. The output always says `systemMutated=false` and
+`realOperationsPerformed=false`.
 
 Do not commit the machine-specific pair output. A source, artifact, tool, boot, security, audio, or
 remote change invalidates the result and requires a new read-only pair before a new approval packet.
@@ -208,7 +210,7 @@ UUID-v4, bind it to the packet digest, and initialize/read back the private reco
 recover only that same UUID or burn the approval and stop; it never creates a replacement UUID. No
 external mutation may start before the consumed approval capability and exact card are both read back.
 Until that post-approval preparation and the real First Sound connection are production-wired and
-independently reviewed, the approval packet is not emitted even when the S2 pair itself passes.
+independently reviewed, S2 reports their typed blockers and the approval packet is not emitted.
 
 If any placeholder, read-back failure, unstable field, residue, pending reboot, missing recovery
 condition, or missing current Owner confirmation remains, no approval packet is valid. Low or muted
