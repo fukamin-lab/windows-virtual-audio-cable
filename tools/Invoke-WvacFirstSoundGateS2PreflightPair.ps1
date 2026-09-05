@@ -237,6 +237,13 @@ function Assert-PreparedIntegrity {
             '--untracked-files=all')) -cne '') { throw 'worktree_not_clean' }
     if ((Invoke-GitSingle $git @('-C', $repositoryPath, 'rev-parse', 'HEAD')) -cne
         [string]$manifest.repositoryHead) { throw 'repository_head_mismatch' }
+    if ((Invoke-GitSingle $git @('-C', $repositoryPath, 'rev-parse',
+            '--symbolic-full-name', 'HEAD')) -cne
+        'refs/heads/main') { throw 'repository_not_main' }
+    if ((Invoke-GitSingle $git @('-C', $repositoryPath, 'rev-parse',
+            'refs/remotes/origin/main')) -cne [string]$manifest.repositoryHead) {
+        throw 'local_origin_main_mismatch'
+    }
     $remoteLine = Invoke-GitSingle $git @('-C', $repositoryPath, 'ls-remote', '--exit-code',
         'origin', 'refs/heads/main')
     if ($remoteLine -cne ([string]$manifest.repositoryHead + "`trefs/heads/main")) {
@@ -548,7 +555,8 @@ try {
     $bindingText = (($bindingRaw | ForEach-Object { [string]$_ }) -join "`n").Trim()
     $binding = $bindingText | ConvertFrom-Json -ErrorAction Stop
     if ($bindingExit -ne 0 -or $binding.status -cne 'pass' -or
-        $binding.worktreeClean -ne $true -or $binding.remoteMainMatched -ne $true) {
+        $binding.worktreeClean -ne $true -or $binding.mainBranchMatched -ne $true -or
+        $binding.localMainMatched -ne $true -or $binding.remoteMainMatched -ne $true) {
         throw 'binding_failed'
     }
 

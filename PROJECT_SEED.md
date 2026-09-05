@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-09-05): `ACTIVE / GATE S2 SOURCE PASS / L0 M4 SOURCE-ONLY`**
+> **現在の実行状態 (2026-09-05): `ACTIVE / L0 M4 MAIN INTEGRATED / GATE S2 READ-ONLY PAIR NEXT`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -63,6 +63,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - production rollbackのTESTSIGNING／Secure Boot／BitLocker gate、BitLocker Protection On required readback後のfinal restoration記録、rollback-abort lifecycleのsealはsource-onlyで実装済みとする。authenticated selectorはmanifest／target scope／source-package／baselineとexact BCD／Secure Boot値または匿名化volume identity digestへbindし、attempt-before-mutation、fixed BCDedit／`Resume-BitLocker C:` argv、hash-pinned BitLocker module、commit-before-throw時のno-retry、physical Secure Boot待ち、fresh二重security readbackとboot transitionを必須にする。final restorationは全rollback obligationが閉じたfresh authenticated stateだけから、freshな`bitlocker-on`二重readbackと別のpin-bound sessionによるbaseline一致audio snapshot pair／ordinary smoke／observer／pin pairを収集し、commit後例外はfresh replayのexact postconditionだけで受理する。abort sealもfresh authenticated dispatcherが`Seal`を選んだ場合だけ記録し、commit後例外はexact sealed-abort postconditionだけで受理する。実BCD／BitLocker／Secure Boot／reboot／audioはOwnerのexact-scope承認前に実行しない。次の未実装production actionは現在のdispatcherからfreshに再特定する。
 - Owner承認はその時点でclean commitとfresh pinに固定されたexact single-run／exact 1 installだけに有効とする。source変更後、最初のfailure後、または別execution targetによるinstall／real-machine re-runは別の明示承認まで実行しない。最初のhard failureで残りtrialを停止してexact rollbackへ入り、source fix／test／review／commit／fresh pinまでは進めても自動的なfix-and-run cycleへ移らない。Zoom／Voice AIの実account、実meeting、外部音声送信はWVAC承認に含めず、初回E2E前に別のOwner立会いまたはOwner-verifiable承認を得る。
 - 親taskは、意味のある受入単位完了、material blocker／phase変更、または長大／圧縮済みtaskから大きな一括system mutationへ入る前のsafe checkpointで交代し、一括scopeを完全復元した後もrotation候補とする。前回handoff後の自動context compressionが2回以上なら次のclean checkpointで必ず交代する。checkpointには該当する実装・targeted/full test・独立review・blocking finding解消・正本同期に加え、commit・exact private canonical push・remote HEAD read-back・clean worktreeが必要である。dirty／unreviewed／unpushed状態またはactiveなsystem mutation／rollback／一時security/audio状態では交代せず、承認済みWindows mutationから完全復元までを1 taskが所有する。outgoingはcompleteかつ簡潔なHOUGA Task Packetをexisting handoff／task-creation機構で渡してwriterを放棄し、incomingはlive remoteとprivacy-safe実機baselineをread-only照合後だけ唯一のwriterとなり、同じGoalと同じ親modelを継続し、task変更だけを理由にmodel品質を下げない。このrotationはstanding-authorizedであり、既存Owner境界を変えない。
+- `main`を最新の検証済み正本とする。source作業branchが必要な場合も同時保持は原則1本までとし、clean checkpoint、test、review、push、remote read-back後にfast-forwardで`main`へ統合して安全に削除する。task rotationだけを理由に永続branchを増やさない。
 - 2026-09-04からFirst Soundをcritical pathとする。current-source WDK Release build、必要test、package検査の後、4 roleをflow／state／package帰属／DeviceDescription／InterfaceFriendlyNameで一意に識別し、shared A、shared B、shared simultaneous、5 real monotonic minutesを検証する。exact FriendlyName、exclusive、30分、18 trial、TPM NV、Owner Trust、公開署名は後続laneへ分離する。
 - First Sound用sourceは既存LiveAudioの不足を反証してから最小追加する。旧proof operatorのauthorityを弱めて流用せず、generic selector／retry／mutation surfaceを持たない固定順coordinatorだけを候補とする。live shared-open failureが再現するまでDRM／INF／Topology／transportを推測変更しない。
 - Gate S0はcommit `d00cef917eb16c1c248002acaf58c623255f7795`からwarning 0のfresh `Release|x64` package、core 149件、native 3件、C# 3 project、署名／INF／catalog検査をPASSした。Gate S1はproof-grade selectorを弱めず、strong propertyで4 roleをbindする専用resolver、固定順・最初のFAIL停止の`first-sound --selector-stdin`、PCMを送らないshared open-only、既存bounded engineへの固定10秒／300秒接続を追加し、core 156件、native 3件、C# 3 projectをPASSした。これはsource-levelであり実open／実PCM／5分は`NOT_EXECUTED`／`NOT_PROVEN`である。
@@ -89,9 +90,10 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 ## Current Suggested Next Mode
 
 Gate L0 M4はfixed forward/recovery port、reconciliation、final-restoration sample、readiness seamを
-source-onlyで完了した。次taskは同じhandoff規約でcontinuityを再照合し、Gate S2 pairを実行できる条件を
-runbookに対して確認する。M4でも公開command、実run card、Run ID、approval、driver／device／certificate／
-registry／service／BCD／TESTSIGNING／security／reboot／通常audio／real provider操作は追加・実行していない。
+source-onlyで完了し、M1からM4までの履歴をprivate canonical `main`へfast-forward統合した。次の実行は
+cleanかつpushedな`main`からrunbookどおりGate S2 read-only pairを行う。M4でも公開command、実run card、
+Run ID、approval、driver／device／certificate／registry／service／BCD／TESTSIGNING／security／reboot／
+通常audio／real provider操作は追加・実行していない。
 
 ## Acceptance ladder
 

@@ -1,12 +1,14 @@
 # Windows Virtual Audio Cable
 
-> **現在の実行状態 (2026-09-05): `ACTIVE / GATE S2 SOURCE PASS / L0 M4 SOURCE-ONLY`**
+> **現在の実行状態 (2026-09-05): `ACTIVE / L0 M4 MAIN INTEGRATED / GATE S2 READ-ONLY PAIR NEXT`**
 >
 > 現在の実行順と承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)です。
 > C2-T3、18 trial proof、TPM NV、Owner Trustは履歴であり自動再開しません。
 > current-source build／test／package、First Sound source-validation、Gate S2のsource/selftestを
 > PASSし、Gate L0 M4として固定forward/recovery portと既定disabledのproduction compositionを追加しました。
+> M1からM4までの履歴はprivate canonical `main`へfast-forward統合済みで、次はcleanかつpushedな
+> `main`からrunbookどおりGate S2 read-only pairを実行します。
 > M4はfake connectionだけを使い、実run card、Run ID、承認、実行用command、OS／audio操作を作らず、
 > `realOperationsPerformed=false`、`routeReadiness=NOT_PROVEN`を維持します。
 

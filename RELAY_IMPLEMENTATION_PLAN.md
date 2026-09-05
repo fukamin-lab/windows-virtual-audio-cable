@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-05): `ACTIVE / GATE S2 SOURCE PASS / L0 M4 SOURCE-ONLY`**
+> **Status (2026-09-05): `ACTIVE / L0 M4 MAIN INTEGRATED / GATE S2 READ-ONLY PAIR NEXT`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -352,9 +352,12 @@ Ownerが受け入れた署名/security postureで日常利用できる状態で�
 
 - implementationまたはdocsが受入条件に一致する。
 - targeted test、必要なfull suite、独立review、blocking finding解消が完了する。
-- canonical docsを同期し、local commit、監査済みの許可対象private branchへのpush、remote HEAD
-  read-backを行う。このL0 source relayは`codex/wvac-l0-coordinator-source-only`だけへpushし、
-  `main`を移動、push、mergeしない。
+- canonical docsを同期し、local commit、監査済みの許可対象private repositoryへのpush、remote HEAD
+  read-backを行う。L0 M1からM4のsource relayで使った`codex/wvac-l0-coordinator-source-only`は完了済み
+  phaseの履歴であり、M4 checkpoint後にfast-forwardで`main`へ統合する。
+- `main`を最新の検証済み正本とする。source作業branchが必要な場合も同時保持は原則1本までとし、
+  clean checkpoint、test、review、push、remote read-back後にfast-forwardで`main`へ統合して削除する。
+  task rotationだけを理由に永続branchを増やさない。
 - worktreeがcleanで、active install／rollback／reboot／一時security/audio状態がない。
 - outgoing taskがHOUGA Task Packetを渡し、incoming taskがlive remoteとsafe baselineを照合する。
 
@@ -368,11 +371,11 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-M4のclean checkpoint後、次taskはこの専用branchのcontinuityを再照合し、fresh Gate S2 pairを
-実行できる条件をrunbookから確認する。`main`を移動、push、mergeしない。
+M4のclean checkpointとM1からM4までの履歴はprivate canonical `main`へfast-forward統合済みである。
+次はcleanかつpushedな`main`からfresh Gate S2 pairをrunbookどおり実行する。
 
-1. workspace／Project／Git continuity、private repository、専用branchのlocal／remote HEAD/tree、clean
-   worktreeをread-only再照合する。`main`を移動、push、mergeしない。
+1. workspace／Project／Git continuity、private repository、`main`のlocal／remote HEAD/tree、clean
+   worktreeをread-only再照合する。
 2. Gate S2 pairを実行する前に、source／artifact／tool／boot／security／audio／remote changeがM4後に
    freshnessを失わせていないことを確認する。runbookのpairはread-onlyだが、技術的PASSをOwner承認や
    real runへ昇格しない。
@@ -382,7 +385,7 @@ M4のclean checkpoint後、次taskはこの専用branchのcontinuityを再照合
    別の永続ledgerを追加しない。`realOperationsPerformed=false`を維持する。
 
 M4はdriver install、certificate／security／BCD／TESTSIGNING／reboot／defaultまたは通常audio／real providerを
-変更していない。次gateへ入る前にtask rotationする。
+変更していない。task rotationは実行契約として維持するが、それだけを理由にsource branchを残さない。
 
 各taskの終了報告は、実行した操作を`executed=true/false`で分け、未実行または観測できない項目を
 `NOT_PROVEN`のまま残す。live到達後の総括は`FUNCTIONAL_ALPHA_PASS`、

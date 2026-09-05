@@ -8,6 +8,7 @@ import {
   BindingError,
   canonicalJson,
   verifyArtifactSet,
+  verifyCanonicalMainBinding,
 } from '../tools/Verify-WvacFirstSoundGateS2Binding.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -81,6 +82,38 @@ test('artifact binding accepts an exact set and rejects drift or extras', () => 
 test('binding digest canonicalization is property-order independent', () => {
   assert.equal(canonicalJson({ b: 2, a: [3, { d: 4, c: 5 }] }),
     canonicalJson({ a: [3, { c: 5, d: 4 }], b: 2 }));
+});
+
+test('S2 main binding rejects detached, alternate, stale-tracking, and remote-drift states', () => {
+  const currentCommit = 'a'.repeat(40);
+  const remoteLine = `${currentCommit}\trefs/heads/main`;
+  assert.deepEqual(verifyCanonicalMainBinding({
+    currentCommit,
+    symbolicRef: 'refs/heads/main',
+    trackingCommit: currentCommit,
+    remoteLine,
+  }), {
+    mainBranchMatched: true,
+    localMainMatched: true,
+    remoteMainMatched: true,
+  });
+  for (const [expectedReason, override] of [
+    ['repository_not_main', { symbolicRef: '' }],
+    ['repository_not_main', { symbolicRef: 'refs/heads/feature' }],
+    ['local_origin_main_mismatch', { trackingCommit: 'b'.repeat(40) }],
+    ['remote_main_mismatch', { remoteLine: `${'c'.repeat(40)}\trefs/heads/main` }],
+  ]) {
+    assert.throws(
+      () => verifyCanonicalMainBinding({
+        currentCommit,
+        symbolicRef: 'refs/heads/main',
+        trackingCommit: currentCommit,
+        remoteLine,
+        ...override,
+      }),
+      (error) => error instanceof BindingError && error.reason === expectedReason,
+    );
+  }
 });
 
 test('S2 recovery card is private, durable, fixed-order, and no-authority', () => {
@@ -257,6 +290,10 @@ test('S2 pair runner uses one elevation and two distinct read-only workers', () 
   assert.match(pair, /prepared_hash_mismatch/u);
   assert.match(pair, /runtime_hash_mismatch/u);
   assert.match(pair, /repository_file_hash_mismatch/u);
+  assert.match(pair, /refs\/heads\/main/u);
+  assert.match(pair, /repository_not_main/u);
+  assert.match(pair, /local_origin_main_mismatch/u);
+  assert.match(pair, /remote_main_mismatch/u);
   assert.match(pair, /windows_powershell_5_1_required/u);
   assert.match(pair, /\$env:PSModulePath = \$windowsPowerShellModuleRoot/u);
   assert.match(pair, /NativeErrorCode -eq 1223/u);

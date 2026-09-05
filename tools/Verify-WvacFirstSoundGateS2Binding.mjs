@@ -186,6 +186,36 @@ function runGit(repository, args, options = {}, gitExecutable = 'git.exe') {
   }
 }
 
+function runGitReadback(repository, args, reason, gitExecutable = 'git.exe') {
+  try {
+    return execFileSync(gitExecutable, ['-C', repository, ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    }).trim();
+  } catch {
+    fail(reason);
+  }
+}
+
+export function verifyCanonicalMainBinding({ currentCommit, symbolicRef, trackingCommit,
+  remoteLine = null, requireRemote = true }) {
+  if (symbolicRef !== 'refs/heads/main') fail('repository_not_main');
+  if (trackingCommit !== currentCommit) fail('local_origin_main_mismatch');
+  if (requireRemote) {
+    const fields = String(remoteLine ?? '').split(/\s+/u);
+    if (fields.length !== 2 || fields[0] !== currentCommit || fields[1] !== 'refs/heads/main') {
+      fail('remote_main_mismatch');
+    }
+  }
+  return {
+    mainBranchMatched: true,
+    localMainMatched: true,
+    remoteMainMatched: requireRemote,
+  };
+}
+
 function requireCommitTree(repository, identity, label, gitExecutable) {
   if (runGit(repository, ['cat-file', '-t', identity.commit], {}, gitExecutable) !== 'commit') {
     fail(`${label}_commit_missing`);
@@ -262,14 +292,19 @@ export function verifyGateS2Binding({ repository, artifactRoot, requireClean = t
   if (origin !== GATE_S2_PINS.canonicalRemote) fail('canonical_remote_mismatch');
   const currentCommit = runGit(repo, ['rev-parse', 'HEAD'], {}, gitExecutable);
   const currentTree = runGit(repo, ['show', '-s', '--format=%T', 'HEAD'], {}, gitExecutable);
+  const symbolicRef = runGitReadback(repo, ['rev-parse', '--symbolic-full-name', 'HEAD'],
+    'repository_not_main', gitExecutable);
+  const trackingCommit = runGitReadback(repo, ['rev-parse', 'refs/remotes/origin/main'],
+    'local_origin_main_mismatch', gitExecutable);
+  let remoteLine = null;
   if (requireRemote) {
-    const line = runGit(repo, ['ls-remote', '--exit-code', 'origin', 'refs/heads/main'], {},
+    remoteLine = runGitReadback(repo,
+      ['ls-remote', '--exit-code', 'origin', 'refs/heads/main'], 'remote_main_mismatch',
       gitExecutable);
-    const fields = line.split(/\s+/u);
-    if (fields.length !== 2 || fields[0] !== currentCommit || fields[1] !== 'refs/heads/main') {
-      fail('remote_main_mismatch');
-    }
   }
+  const mainBinding = verifyCanonicalMainBinding({
+    currentCommit, symbolicRef, trackingCommit, remoteLine, requireRemote,
+  });
   const tools = verifyTools(artifactRoot);
 
   const bound = {
@@ -295,7 +330,7 @@ export function verifyGateS2Binding({ repository, artifactRoot, requireClean = t
     bindingSha256,
     ...bound,
     worktreeClean: requireClean,
-    remoteMainMatched: requireRemote,
+    ...mainBinding,
     realOperationsPerformed: false,
   };
 }

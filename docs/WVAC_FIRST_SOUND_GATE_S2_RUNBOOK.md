@@ -14,7 +14,9 @@ The gate deliberately keeps three identities separate:
 - Gate S0 artifact source: commit `d00cef917eb16c1c248002acaf58c623255f7795`, tree
   `4bbfbec0be7328f2d1e8eac138001f889bfbc735`, manifest SHA-256
   `4067934ffadb44966728fec22664f81797ba9f787b311f5fd7d6dabbd2e14d22`.
-- Current S2 tooling: the clean, pushed descendant commit and tree returned by the pair preflight.
+- Current S2 tooling: the clean, pushed private canonical `main`, containing the L0 M1-M4 history
+  through commit `5b3e570e3380c24432fb60d4844c6f39c76c5c9b`; the pair preflight returns and binds
+  the exact current commit and tree.
 
 The binding rejects a changed S1 `driver` or `Wvac.LiveAudio` path, a changed or extra artifact,
 a reparse path, a non-canonical remote, a dirty worktree, or local/remote `main` drift. The exact S0
