@@ -106,25 +106,8 @@ internal static class L0ProductionCompositionSelfTests
             // Expected final-restoration-only sample boundary.
         }
 
-        foreach ((bool technicalPreflightReady, bool ownerRecoveryAccessConfirmed) in
-                 new[] { (false, true), (true, false) })
-        {
-            FakeFirstSoundConnection notReadyConnection = new(runId, technicalPreflightReady,
-                ownerRecoveryAccessConfirmed);
-            L0ProductionComposition notReady = L0ProductionComposition.CreateForSourceSelfTest(
-                store, notReadyConnection);
-            if (notReady.TryCreateCoordinator(out coordinator) || coordinator is not null ||
-                notReadyConnection.ApprovalReadinessCalls != 1 || notReadyConnection.Calls != 1)
-            {
-                throw new GateS2Exception("l0_approval_readiness_required");
-            }
-        }
-
-        L0ProductionComposition ready = L0ProductionComposition.CreateForSourceSelfTest(store,
-            connection);
-        return ready.TryCreateCoordinator(out coordinator) && coordinator is not null &&
-               connection.ApprovalReadinessCalls == 1 &&
-               connection.Calls == expectedForward.Length + expectedRecovery.Length + 4;
+        return connection.ApprovalReadinessCalls == 0 &&
+               connection.Calls == expectedForward.Length + expectedRecovery.Length + 3;
     }
 
     private sealed class FakeFirstSoundConnection(string runId, bool technicalPreflightReady,

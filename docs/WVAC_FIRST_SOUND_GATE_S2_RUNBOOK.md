@@ -119,10 +119,11 @@ The fixed order and inverse intent are:
 | 11 | `reboot_after_security_restore` | `reconcile_restored_boot_security_state` |
 | 12 | `final_restoration` | `preserve_card_until_two_stable_samples` |
 
-The CLI accepts strict JSON through stdin and has `machine-key-snapshot`, `card-init`, `card-show`,
-`card-private-check`, `card-begin`, `card-complete`, `card-reconcile`,
-`card-restoration-sample`, and `card-cleanup`. `card-private-check` decrypts and consumes typed state
-inside the process and emits only readiness booleans/counts. The CLI does not contain driver,
+The public CLI accepts strict JSON through stdin only for `machine-key-snapshot` and the read-only
+audio snapshot; recovery-card create/read/transition/cleanup commands are not public. The later
+post-approval executor must own those calls through an opaque consumed-approval capability and must
+decrypt and consume typed state only inside the process. No such production capability mint exists
+yet; readiness booleans and connection self-report are explicitly insufficient. The CLI does not contain driver,
 certificate, CNG-key deletion, BCD, BitLocker, reboot, or audio mutation commands.
 
 `final_restoration` cannot begin while any obligation is unresolved. Its result remains `started`
@@ -179,11 +180,10 @@ M3 adds `L0FixedForwardPort`, which accepts only the six fixed forward operation
 an internal `IFirstSoundConnection`. M4 adds the distinct six fixed recovery operations, fixed
 forward/recovery reconciliation, and a final-restoration-only sample path. It does not recreate the
 planner, the card state machine, forward-close, or the two-stable-sample cleanup rule.
-`L0ProductionComposition` remains default-disabled: it returns no `L0Coordinator` and does not call
-the connection, including its readiness method. Source selftests may enable the seam with a fake only;
-even there, both `technicalPreflightReady` and the current recovery-access confirmation must be true
-before a coordinator is constructed. That is an S2 readiness check, not an Owner approval or authority
-to run an external operation. The source contains no public command, process launch, OS API,
+`L0ProductionComposition` remains unconditionally disabled: it returns no `L0Coordinator` and does
+not call the connection, including its readiness method. Source selftests exercise the fixed ports
+directly but cannot enable the composition. The readiness pair is not Owner approval or authority to
+run an external operation. The source contains no public command, process launch, OS API,
 LiveAudio/ProofOperator connection, real card, Run ID, approval, or secondary persistent state.
 
 ## Required Owner approval packet
@@ -194,13 +194,21 @@ variable with the exact current value and include:
 
 1. why one live driver/security/audio run is needed;
 2. the current S2 commit/tree, S1 commit/tree, S0 commit/tree/manifest and three file hashes;
-3. one lowercase UUID-v4 run ID and the digest of the exact packet;
+3. `runIdState=NOT_CREATED`, `generationTrigger=AFTER_EXPLICIT_OWNER_APPROVAL`, and the digest of
+   the exact packet; no UUID, target scope, signing request, card, or claim exists yet;
 4. every approved certificate, signed run-copy, security, reboot, driver/device, target-WVAC audio,
    First Sound, rollback, and final-restoration operation in fixed order;
 5. what will remain unchanged, including HVCI/KMCI, all pre-existing default roles, and all ordinary
    audio endpoint volume/mute values;
 6. first-failure stop, no forward retry, recovery-card reconciliation, and rollback behavior;
 7. the recommendation, the no-run alternative, and the exact autonomous scope after approval.
+
+After explicit approval, one atomic preparation may consume that exact packet, generate one lowercase
+UUID-v4, bind it to the packet digest, and initialize/read back the private recovery card. A crash may
+recover only that same UUID or burn the approval and stop; it never creates a replacement UUID. No
+external mutation may start before the consumed approval capability and exact card are both read back.
+Until that post-approval preparation and the real First Sound connection are production-wired and
+independently reviewed, the approval packet is not emitted even when the S2 pair itself passes.
 
 If any placeholder, read-back failure, unstable field, residue, pending reboot, missing recovery
 condition, or missing current Owner confirmation remains, no approval packet is valid. Low or muted

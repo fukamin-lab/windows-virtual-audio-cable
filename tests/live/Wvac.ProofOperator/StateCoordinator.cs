@@ -63,7 +63,6 @@ internal sealed class ProofOperatorService : IProofOperator
     private readonly IEphemeralProcessSafetyReader _processSafety;
     private readonly IApprovalAuthority _approvalAuthority;
     private readonly IPreapprovalEvidenceCollector _preapprovalCollector;
-    private readonly Func<string> _createRunId;
 
     internal ProofOperatorService(
         ReceiptOperatorFacade receiptAuthority,
@@ -71,8 +70,7 @@ internal sealed class ProofOperatorService : IProofOperator
         IProofWorkflowDriver workflowDriver,
         IEphemeralProcessSafetyReader processSafety,
         IApprovalAuthority? approvalAuthority = null,
-        IPreapprovalEvidenceCollector? preapprovalCollector = null,
-        Func<string>? createRunId = null)
+        IPreapprovalEvidenceCollector? preapprovalCollector = null)
     {
         _receiptAuthority = receiptAuthority ?? throw new ArgumentNullException(nameof(receiptAuthority));
         _preflightCollector = preflightCollector ??
@@ -82,7 +80,6 @@ internal sealed class ProofOperatorService : IProofOperator
         _approvalAuthority = approvalAuthority ?? UnavailableApprovalAuthority.Instance;
         _preapprovalCollector = preapprovalCollector ??
             UnavailablePreapprovalEvidenceCollector.Instance;
-        _createRunId = createRunId ?? (static () => Guid.NewGuid().ToString("D"));
     }
 
     public async ValueTask<OperatorPublicResult> PreapprovalReadinessAsync(
@@ -102,22 +99,6 @@ internal sealed class ProofOperatorService : IProofOperator
                 collection.Reason);
         }
 
-        OwnerApprovalSigningRequestV4 signingRequest;
-        try
-        {
-            signingRequest = OwnerApprovalSigningRequestV4.Create(
-                collection.Evidence,
-                _createRunId());
-        }
-        catch
-        {
-            return Failure(
-                "preapproval-readiness",
-                gatePassed: false,
-                state: "evidence_unavailable",
-                OperatorReason.InternalFailure);
-        }
-
         return new OperatorPublicResult(
             OperatorContract.PublicCode,
             "preapproval-readiness",
@@ -128,8 +109,7 @@ internal sealed class ProofOperatorService : IProofOperator
             State: "preapproval_ready",
             Reason: ReasonName(OperatorReason.Ok),
             SystemMutated: false,
-            collection.Evidence,
-            signingRequest);
+            collection.Evidence);
     }
 
     public FailureSafetyState ReadFailureSafetyState()

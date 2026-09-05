@@ -138,7 +138,7 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
     'card-reconcile',
     'card-restoration-sample',
     'card-cleanup',
-  ]) assert.match(program, new RegExp(`"${command}"`));
+  ]) assert.doesNotMatch(program, new RegExp(`"${command}"`));
   const publicSwitch = program.match(/return args\[0\] switch\s*\{([\s\S]*?)\n\s*\};/u);
   assert.ok(publicSwitch);
   assert.deepEqual(
@@ -147,14 +147,6 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
       'selftest',
       'audio-snapshot',
       'machine-key-snapshot',
-      'card-init',
-      'card-show',
-      'card-private-check',
-      'card-begin',
-      'card-complete',
-      'card-reconcile',
-      'card-restoration-sample',
-      'card-cleanup',
     ],
   );
   assert.match(card, /not_started/);
@@ -207,6 +199,7 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   assert.match(productionComposition, /internal sealed class L0FixedRecoveryPort/u);
   assert.match(productionComposition, /internal sealed class L0FixedCoordinatorPort/u);
   assert.match(productionComposition, /internal sealed record L0ApprovalReadiness/u);
+  assert.doesNotMatch(productionComposition, /L0OwnerApprovalCapability|L0AuthorizedCoordinator/u);
   assert.match(productionComposition, /internal sealed class L0ProductionComposition/u);
   assert.match(productionComposition, /EnabledByDefault\s*=\s*false/u);
   assert.match(productionComposition, /GetApprovalReadiness/u);
@@ -231,8 +224,9 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   assert.match(productionCompositionSelfTests, /l0_production_composition_disabled/u);
   assert.match(productionCompositionSelfTests, /l0_not_forward_operation/u);
   assert.match(productionCompositionSelfTests, /l0_not_recovery_operation/u);
-  assert.match(productionCompositionSelfTests, /l0_approval_readiness_required/u);
-  assert.match(productionCompositionSelfTests, /\(false, true\), \(true, false\)/u);
+  assert.doesNotMatch(productionComposition, /CreateForSourceSelfTest/u);
+  assert.match(productionComposition, /exact Owner approval/u);
+  assert.match(productionComposition, /one post-approval Run ID/u);
   assert.match(productionCompositionSelfTests, /l0_recovery_port_mismatch/u);
   assert.match(productionCompositionSelfTests, /connection\.Calls != 0/u);
   assert.match(productionCompositionSelfTests, /connection\.ApprovalReadinessCalls != 0/u);

@@ -6939,14 +6939,7 @@ internal static class SelfTests
         JsonElement publicEvidence = preapprovalRoot.GetProperty("evidence");
         Require(publicEvidence.GetProperty("preapprovalEvidenceSha256").GetString() ==
             Digest('6'));
-        JsonElement signingRequest = preapprovalRoot.GetProperty("signingRequest");
-        Require(signingRequest.GetProperty("schema").GetString() ==
-            OperatorContract.OwnerApprovalSigningRequestSchema);
-        Require(signingRequest.GetProperty("runId").GetString() == TestRunId);
-        Require(signingRequest.GetProperty("preapprovalEvidenceSha256").GetString() ==
-            Digest('6'));
-        Require(signingRequest.GetProperty("targetScopeSha256").GetString() ==
-            ManifestV2.ComputeTargetScope(TestRunId));
+        Require(!preapprovalRoot.TryGetProperty("signingRequest", out _));
         Require(!preapprovalRoot.TryGetProperty("runId", out _));
         Require(!preapprovalRoot.TryGetProperty("approval", out _));
 
@@ -9684,7 +9677,7 @@ internal static class SelfTests
 
     private static void ReceiptAuthorityTests()
     {
-        PreapprovalReadinessCreatesCanonicalSigningRequest();
+        PreapprovalReadinessDoesNotCreateRunIdentity();
         PreflightPinMismatchDoesNotInitializeReceipt();
         PreflightRequiresTrustedApprovalBeforeMutation();
         PreflightNeverCleansAuthenticatedActiveRun();
@@ -9695,7 +9688,7 @@ internal static class SelfTests
         ServiceFailuresDoNotExposeRawPrivateValues();
     }
 
-    private static void PreapprovalReadinessCreatesCanonicalSigningRequest()
+    private static void PreapprovalReadinessDoesNotCreateRunIdentity()
     {
         using TempReceiptScope scope = new();
         PreapprovalEvidence evidence = new(
@@ -9711,33 +9704,12 @@ internal static class SelfTests
             new UnavailablePreflightEvidenceCollector(),
             new RecordingWorkflowDriver(),
             SafeEphemeralReader(),
-            preapprovalCollector: new FixedPreapprovalEvidenceCollector(evidence),
-            createRunId: static () => TestRunId);
+            preapprovalCollector: new FixedPreapprovalEvidenceCollector(evidence));
         OperatorPublicResult result = service.PreapprovalReadinessAsync(
             new PreapprovalReadinessRequest(evidence.PinSetSha256),
             CancellationToken.None).GetAwaiter().GetResult();
         Require(result.Ok && result.GatePassed && !result.ForwardAllowed);
-        OwnerApprovalSigningRequestV4 signingRequest = result.ApprovalSigningRequest ??
-            throw new InvalidOperationException();
-        Require(signingRequest.RunId == TestRunId);
-        Require(signingRequest.PreapprovalEvidenceSha256 ==
-            evidence.PreapprovalEvidenceSha256);
-        Require(signingRequest.TargetScopeSha256 ==
-            ManifestV2.ComputeTargetScope(TestRunId));
-        Require(!Directory.Exists(scope.RootPath));
-
-        ProofOperatorService invalidRunId = new(
-            scope.Facade,
-            new UnavailablePreflightEvidenceCollector(),
-            new RecordingWorkflowDriver(),
-            SafeEphemeralReader(),
-            preapprovalCollector: new FixedPreapprovalEvidenceCollector(evidence),
-            createRunId: static () => "E5075E8B-E606-4F56-9C92-1D879CF36910");
-        OperatorPublicResult rejected = invalidRunId.PreapprovalReadinessAsync(
-            new PreapprovalReadinessRequest(evidence.PinSetSha256),
-            CancellationToken.None).GetAwaiter().GetResult();
-        Require(!rejected.Ok && rejected.Reason == "internal_failure");
-        Require(rejected.ApprovalSigningRequest is null);
+        Require(result.ApprovalSigningRequest is null);
         Require(!Directory.Exists(scope.RootPath));
     }
 
@@ -10574,8 +10546,7 @@ internal static class SelfTests
                 State: "preapproval_ready",
                 Reason: "ok",
                 SystemMutated: false,
-                evidence,
-                OwnerApprovalSigningRequestV4.Create(evidence, TestRunId)));
+                evidence));
         }
 
         public ValueTask<OperatorPublicResult> PreflightAsync(

@@ -138,47 +138,25 @@ internal sealed class L0ProductionComposition
 {
     internal static readonly bool EnabledByDefault = false;
 
-    private readonly bool _enabled;
-    private readonly RecoveryCardStore _store;
-    private readonly IFirstSoundConnection _connection;
+    private L0ProductionComposition() { }
 
-    private L0ProductionComposition(bool enabled, RecoveryCardStore store,
-        IFirstSoundConnection connection)
-    {
-        _enabled = enabled;
-        _store = store ?? throw new ArgumentNullException(nameof(store));
-        _connection = connection ?? throw new ArgumentNullException(nameof(connection));
-    }
-
-    internal bool IsEnabled => _enabled;
+    internal bool IsEnabled => false;
     internal string DisabledReason => "l0_production_composition_disabled";
 
     internal static L0ProductionComposition CreateDefaultDisabled(RecoveryCardStore store,
-        IFirstSoundConnection connection) => new(EnabledByDefault, store, connection);
-
-    // Source selftests exercise the fixed seam only; Program never constructs this composition.
-    internal static L0ProductionComposition CreateForSourceSelfTest(RecoveryCardStore store,
-        IFirstSoundConnection connection) => new(enabled: true, store, connection);
+        IFirstSoundConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(connection);
+        return new L0ProductionComposition();
+    }
 
     internal bool TryCreateCoordinator(out L0Coordinator? coordinator)
     {
-        if (!_enabled)
-        {
-            coordinator = null;
-            return false;
-        }
-
-        L0ApprovalReadiness readiness = _connection.GetApprovalReadiness()
-            ?? throw new GateS2Exception("l0_approval_readiness_invalid");
-        if (!readiness.IsReady)
-        {
-            coordinator = null;
-            return false;
-        }
-
-        coordinator = new L0Coordinator(_store,
-            new L0FixedCoordinatorPort(new L0FixedForwardPort(_connection),
-                new L0FixedRecoveryPort(_connection)));
-        return true;
+        // No source-selftest or caller-controlled activation path exists. A later production
+        // preparer must replace this fail-closed body only after it authenticates and consumes the
+        // exact Owner approval, durably binds one post-approval Run ID, and reads back the card.
+        coordinator = null;
+        return false;
     }
 }

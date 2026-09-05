@@ -43,14 +43,6 @@ internal static class Program
                 "selftest" => RunSelfTest(),
                 "audio-snapshot" => RunAudioSnapshot(),
                 "machine-key-snapshot" => RunMachineKeySnapshot(),
-                "card-init" => RunCardInit(),
-                "card-show" => RunCardShow(),
-                "card-private-check" => RunCardPrivateCheck(),
-                "card-begin" => RunCardBegin(),
-                "card-complete" => RunCardComplete(),
-                "card-reconcile" => RunCardReconcile(),
-                "card-restoration-sample" => RunRestorationSample(),
-                "card-cleanup" => RunCardCleanup(),
                 _ => Emit(false, "invalid", "rejected", "invalid_arguments", false, null),
             };
         }
@@ -100,99 +92,6 @@ internal static class Program
         return Emit(snapshot.ReadSucceeded, "machine-key-snapshot", "read_only_pass",
             snapshot.ReadSucceeded ? "pass" : "machine_key_readback_failed", false,
             snapshot.PublicDetails, scope: "read_only_machine");
-    }
-
-    private static int RunCardInit()
-    {
-        CardInitRequest request = ReadRequest<CardInitRequest>();
-        RecoveryCardStore store = RecoveryCardStore.Production();
-        using RecoveryCardLease lease = store.AcquireLease(request.RunId);
-        RecoveryCard card = RecoveryCard.Create(request);
-        store.Create(card);
-        RecoveryCard readBack = store.Load(request.RunId);
-        return Emit(true, "card-init", "durable", "pass", true, readBack.PublicSummary);
-    }
-
-    private static int RunCardShow()
-    {
-        CardRunRequest request = ReadRequest<CardRunRequest>();
-        RecoveryCard card = RecoveryCardStore.Production().Load(request.RunId);
-        return Emit(true, "card-show", "read_only_pass", "pass", false, card.PublicSummary);
-    }
-
-    private static int RunCardPrivateCheck()
-    {
-        CardRunRequest request = ReadRequest<CardRunRequest>();
-        RecoveryCard card = RecoveryCardStore.Production().Load(request.RunId);
-        object details = card.ConsumePrivateRecoveryState(state =>
-            state.PublicReadiness(card.UnresolvedObligations()));
-        return Emit(true, "card-private-check", "in_process_private_state_readable", "pass",
-            false, details);
-    }
-
-    private static int RunCardBegin()
-    {
-        CardBeginRequest request = ReadRequest<CardBeginRequest>();
-        RecoveryCardStore store = RecoveryCardStore.Production();
-        using RecoveryCardLease lease = store.AcquireLease(request.RunId);
-        RecoveryCard card = store.Load(request.RunId);
-        card.Begin(request.Operation);
-        store.Save(card);
-        RecoveryCard readBack = store.Load(request.RunId);
-        return Emit(true, "card-begin", "started_durable", "pass", true,
-            readBack.PublicSummary);
-    }
-
-    private static int RunCardComplete()
-    {
-        CardCompleteRequest request = ReadRequest<CardCompleteRequest>();
-        RecoveryCardStore store = RecoveryCardStore.Production();
-        using RecoveryCardLease lease = store.AcquireLease(request.RunId);
-        RecoveryCard card = store.Load(request.RunId);
-        card.Complete(request.Operation, request.ObligationCreated,
-            request.PrivateEvidenceBase64);
-        store.Save(card);
-        RecoveryCard readBack = store.Load(request.RunId);
-        return Emit(true, "card-complete", "result_durable", "pass", true,
-            readBack.PublicSummary);
-    }
-
-    private static int RunCardReconcile()
-    {
-        CardReconcileRequest request = ReadRequest<CardReconcileRequest>();
-        RecoveryCardStore store = RecoveryCardStore.Production();
-        using RecoveryCardLease lease = store.AcquireLease(request.RunId);
-        RecoveryCard card = store.Load(request.RunId);
-        card.Reconcile(request.Operation, request.Resolution, request.ObligationCreated,
-            request.PrivateEvidenceBase64);
-        store.Save(card);
-        RecoveryCard readBack = store.Load(request.RunId);
-        return Emit(true, "card-reconcile", request.Resolution, "pass", true,
-            readBack.PublicSummary);
-    }
-
-    private static int RunRestorationSample()
-    {
-        CardRestorationSampleRequest request = ReadRequest<CardRestorationSampleRequest>();
-        RecoveryCardStore store = RecoveryCardStore.Production();
-        using RecoveryCardLease lease = store.AcquireLease(request.RunId);
-        RecoveryCard card = store.Load(request.RunId);
-        card.AddRestorationSample(request.Digest);
-        store.Save(card);
-        RecoveryCard readBack = store.Load(request.RunId);
-        return Emit(true, "card-restoration-sample", "sample_durable", "pass", true,
-            readBack.PublicSummary);
-    }
-
-    private static int RunCardCleanup()
-    {
-        CardRunRequest request = ReadRequest<CardRunRequest>();
-        RecoveryCardStore store = RecoveryCardStore.Production();
-        using RecoveryCardLease lease = store.AcquireLease(request.RunId);
-        RecoveryCard card = store.Load(request.RunId);
-        object summary = card.PublicSummary;
-        store.Cleanup(card);
-        return Emit(true, "card-cleanup", "absence_read_back", "pass", true, summary);
     }
 
     private static bool TryGetSyntheticChild(string[] args, out string? command, out string? root)

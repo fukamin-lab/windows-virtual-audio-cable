@@ -281,6 +281,17 @@ recovery-access確認の両方がなければcoordinatorを生成しない。こ
 実行権限でもない。公開command、実card／Run ID、Owner承認、Process.Start、OS API、LiveAudio／
 ProofOperator接続、実machine操作、別persistent ledgerは追加していない。
 
+M4後のfresh S2 pairで、技術条件と現在のrecovery-access確認は成立したが、旧runbook／旧
+ProofOperatorが承認packetより前に正式なRun IDと署名要求を作る矛盾、およびproduction
+First Sound connectionが未接続であることを独立reviewで確認した。このため技術的S2 PASSを
+実行承認へ昇格しない。preapproval経路はevidenceだけを返し、Run ID／target scope／署名要求を
+作らない。Gate S2の公開CLIからcaller-supplied card操作を外し、production compositionはreadiness
+booleanだけで有効化する経路を廃止し、信頼できる承認消費器が完成するまで常にdisabled／no-callと
+する。これらは安全境界のsource修正であり、実Run ID、card、claim、Owner承認、OS／audio
+mutationを作成しない。次の実行checkpointは、明示承認後に同一packetからRun IDを一度だけdurable
+確定するatomic preparationと、fixed L0 connection／rollback portsを実装・reviewすることである。
+それまではapproval packetを提示せず、`routeReadiness=NOT_PROVEN`を維持する。
+
 ### 固定順序
 
 1. 承認bindingとfresh preflightを再照合し、承認済みlocal pathへprivate recovery cardを初期化して

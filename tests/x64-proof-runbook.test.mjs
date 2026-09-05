@@ -24,7 +24,7 @@ test("x64 runbook is non-authorizing and binds the changed source to a new appro
   assert.match(runbook, /ambiguous or partial response authorizes no production preflight or mutation/iu);
 });
 
-test("runbook has a fixed approval-before-mutation signing-request command", () => {
+test("runbook has a fixed approval-before-mutation read-only evidence command", () => {
   assert.match(runbook, /preapproval-readiness --request-stdin/u);
   assert.match(runbook, /exactly two elevated readiness child samples/iu);
   assert.match(runbook, /same fresh 32-byte in-memory key.*exactly two `snapshot-digest` child samples/isu);
@@ -32,8 +32,11 @@ test("runbook has a fixed approval-before-mutation signing-request command", () 
   assert.match(runbook, /production receipt root.*absent before and after/isu);
   assert.match(runbook, /does not run `ordinary-audio-smoke`/iu);
   assert.match(runbook, /does not accept an approval grant or create a production receipt/iu);
-  assert.match(runbook, /creates a fresh lowercase UUIDv4.*canonical Owner-signing request/isu);
-  assert.match(runbook, /caller cannot supply the RunId or target scope/iu);
+  assert.match(runbook, /creates no RunId, target scope, Owner-signing request/isu);
+  assert.match(runbook, /caller cannot supply a RunId or target scope/iu);
+  assert.doesNotMatch(runbook, /successful preapproval response.*returned canonical request/isu);
+  assert.doesNotMatch(runbook,
+    /preapproval[^\r\n]*generat(?:e|ed)[^\r\n]*canonical signing request/iu);
   assert.match(runbook, /does not start UAC|does not launch UAC/iu);
 });
 
@@ -138,7 +141,7 @@ test("completed machine prerequisites are not repeated before the source-changed
   assert.match(runbook, /all stop and final paths preserve or restore On/u);
   assert.match(
     runbook,
-    /autonomous pre-approval work.*neither accepts nor creates a plan, production root or RunId.*new exact source-changed approval.*production preflight generate one lowercase UUID v4/isu,
+    /autonomous pre-approval work.*neither accepts nor creates a plan, production root or RunId.*new exact source-changed approval.*post-approval preparation generate one lowercase UUID v4/isu,
   );
   assert.match(runbook, /protected facade materializes the embedded cross-language-reviewed plan/iu);
   assert.match(
