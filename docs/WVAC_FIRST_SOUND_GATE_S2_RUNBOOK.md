@@ -128,6 +128,23 @@ decrypt and consume typed state only inside the process. No such production capa
 yet; readiness booleans and connection self-report are explicitly insufficient. The CLI does not contain driver,
 certificate, CNG-key deletion, BCD, BitLocker, reboot, or audio mutation commands.
 
+The A1 source-only approval contract chooses an Owner-person-verified signing model. Its canonical
+packet binds the S2/S1/S0 source pins, S0 manifest and three artifact hashes, the fresh pair evidence,
+the Owner's signed current recovery-access statement, the exact target vocabulary, all twelve
+operations and inverse intents, the Windows Hello verification method, and `maxRuns=1`. The grant
+verifier accepts no caller clock, confirmation digest, readiness boolean, callback, or connection.
+The synthetic claim model uses `CreateNew`, write-through, flush, protected readback, and releases its
+post-approval Run ID only after the exact claim is readable. Existing, torn, or competing claims are
+burned and never replaced with a new Run ID.
+
+A1 does not provide a production signer or trust root. Its Owner+SYSTEM temp claim test is not treated
+as a production anti-replay root because Codex runs as the same Owner user. Production remains
+unavailable until Windows Hello actually forces an Owner gesture over the displayed exact packet and
+authoritative fresh evidence and exact target values are derived inside that trusted boundary, and
+both the verifier trust root and replay root cannot be replaced or deleted by the ordinary agent
+context. A1 also does not initialize a real card, construct a real connection, or add a public approval,
+claim, card, or mutation command. The two execution-path blockers therefore remain set.
+
 `final_restoration` cannot begin while any obligation is unresolved. Its result remains `started`
 until two identical restoration digests are durably recorded; only the second stable sample marks
 it `completed`. Cleanup permits an intentionally unstarted forward tail after early rollback, but
@@ -227,6 +244,9 @@ target-only adjustment and restoration.
 - L0 M3 source/selftests can be `PASS` while the fixed forward seam remains default-disabled and the
   First Sound connection has only a synthetic fake implementation; `systemMutated=false`,
   `realOperationsPerformed=false`, and `routeReadiness=NOT_PROVEN` remain.
+- L0 A1 source/selftests can be `PASS` while the human-verified signer, protected production trust and
+  replay roots, real card initialization, and real connection remain unavailable. This is not an
+  Owner approval and does not make `approvalReady` true.
 - The elevated pair can be `PASS` while driver install and First Sound remain `NOT_EXECUTED`.
 - Until one approved L0 run proves real shared A, shared B, simultaneous, five minutes, rollback, and
   restoration, `routeReadiness=NOT_PROVEN` and the live verdict is `NOT_PROVEN`.

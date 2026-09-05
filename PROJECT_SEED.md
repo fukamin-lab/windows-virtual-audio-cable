@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-09-05): `ACTIVE / L0 M4 MAIN INTEGRATED / GATE S2 READ-ONLY PAIR NEXT`**
+> **現在の実行状態 (2026-09-05): `ACTIVE / L0 A1 OWNER-VERIFIED APPROVAL CONTRACT SOURCE-ONLY`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -71,6 +71,7 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - Gate L0 M1は既存RecoveryCardだけを読むpure `L0ActionPlanner`を追加する。cardのvalidationと固定順を再利用して次のactionを一意に決め、started／unknownを再実行せず、forward-close後はrecoveryへ進み、未解決obligationをfinal restoration前でblockする。公開command、production composition、実run card、承認、別の永続state、OS／audio操作は追加しない。
 - Gate L0 M2は、M1 decisionを既存RecoveryCardのBegin／Complete／Reconcile／sample／cleanupへ接続するtest-internal `L0Coordinator`を追加する。cardを唯一の永続stateとして既存lease下でloadし、Beginのdurable save後に注入portを呼ぶ。port例外後はstarted cardを残しreconciliationだけへ戻し、`outcome_unknown`後のforward retry、unresolved obligationを残すfinal restoration、0/1 stable sampleでのcleanupを許可しない。portはsynthetic fakeだけで、公開command、production composition、実run card、Run ID、approval、OS／audio操作、別ledgerを追加しない。
 - Gate L0 M3は、M2 contractを再実装せず、前進6操作だけをenumへ固定する`L0FixedForwardPort`と将来注入する`IFirstSoundConnection`を追加した。Gate L0 M4は、6 recovery operation、forward/recovery reconciliation、`final_restoration`だけのrestoration sampleを同じconnectionへ固定enumで追加した。`L0ProductionComposition`は既定disabledでcoordinatorを生成せず、approval readinessを含むconnectionを呼ばない。source selftestでのみ有効化しても、technical preflightと現在のrecovery access確認の両方がなければcoordinatorを作らない。これはOwner approvalでも実行権限でもない。公開command、実run card、Run ID、approval、LiveAudio／ProofOperator接続、OS API、実machine操作、別ledgerは追加していない。
+- Gate L0 A1は、Owner本人の確認操作を伴う署名方式を採用し、旧ProofOperatorへ接続しないFirst Sound専用のsource-only contractを追加する。署名対象packetはS2／S1／S0 source、S0 manifestと3 artifact、fresh pair、現在のrecovery-access確認文、対象、12操作と逆操作、Windows Hello方式、`maxRuns=1`をcanonicalに固定する。verifierはcaller時刻や任意confirmation digestを受けず、署名・期限・exact packetを照合する。synthetic claimは`CreateNew`／write-through／flush／readback前にRun IDを外へ返さず、既存・torn・競合を再使用禁止にする。これはcontract testであり、同一user ACLだけをproduction replay rootと見なさない。本人確認signer、保護trust／replay root、card初期化、real connectionは未接続で、production readinessと公開commandは無効のままである。
 
 ## Open Questions
 
@@ -89,11 +90,13 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 ## Current Suggested Next Mode
 
-Gate L0 M4はfixed forward/recovery port、reconciliation、final-restoration sample、readiness seamを
-source-onlyで完了し、M1からM4までの履歴をprivate canonical `main`へfast-forward統合した。次の実行は
-cleanかつpushedな`main`からrunbookどおりGate S2 read-only pairを行う。M4でも公開command、実run card、
-Run ID、approval、driver／device／certificate／registry／service／BCD／TESTSIGNING／security／reboot／
-通常audio／real provider操作は追加・実行していない。
+Gate L0 A1はOwner本人確認署名のpacket／grant／verification／一回消費contractをsource-onlyで固定する。
+次の実行は、Windows Helloの本人確認UI、authoritativeなfresh evidence／exact target内部導出、およびCodexと
+同じuser権限では差替え・削除できないtrust／replay rootの最小成立性確認である。成立後だけ、
+verified+durably-consumed grantからprivate recovery cardを直接初期化し、
+fixed real connectionを内部構築する。現在は公開command、実鍵、trust root、実claim、実card、実Run ID、
+driver／device／certificate／registry／service／BCD／TESTSIGNING／security／reboot／通常audio／real provider操作を
+追加・実行しておらず、`approvalReady=false`と`routeReadiness=NOT_PROVEN`を維持する。
 
 ## Acceptance ladder
 

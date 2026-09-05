@@ -292,6 +292,16 @@ mutationを作成しない。次の実行checkpointは、明示承認後に同�
 確定するatomic preparationと、fixed L0 connection／rollback portsを実装・reviewすることである。
 それまではapproval packetを提示せず、`routeReadiness=NOT_PROVEN`を維持する。
 
+A1はその前半のauthorization contractをsource-onlyで固定する。First Sound専用packetはS2／S1／S0の
+source、S0 manifestと3 artifact、fresh pair、現在のrecovery-access確認文、対象、12操作と逆操作、
+Windows Hello方式、期限、`maxRuns=1`を署名対象に含める。verifierはcaller suppliedの時刻／確認digest／
+readiness boolをauthorityにせず、exact packet、P-256署名、system UTC、期限を照合する。synthetic claim storeは
+grant IDを`CreateNew`、write-through、flush、ACL、readbackで一度だけ記録し、完全なreadback後までpost-approval
+Run IDを返さない。torn／既存／競合claimはapprovalをburnして新UUIDを作らない。production側は本人確認signer、
+authoritativeなfresh evidence／exact target内部導出、Codexと同じuser権限から変更できないtrust／replay root、
+card初期化、real connectionが未接続なので常にunavailableのままとし、公開commandとpreflight blockerを
+解除しない。
+
 ### 固定順序
 
 1. 承認bindingとfresh preflightを再照合し、承認済みlocal pathへprivate recovery cardを初期化して

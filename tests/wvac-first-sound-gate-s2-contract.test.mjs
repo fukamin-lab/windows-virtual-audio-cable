@@ -126,6 +126,7 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   const productionCompositionSelfTests = read(
     path.join(helperRoot, 'L0ProductionCompositionSelfTests.cs'),
   );
+  const ownerApproval = read(path.join(helperRoot, 'FirstSoundOwnerApprovalV1.cs'));
   const privateRecovery = read(path.join(helperRoot, 'PrivateRecovery.cs'));
   const lease = read(path.join(helperRoot, 'RecoveryCardLease.cs'));
   const security = read(path.join(helperRoot, 'WindowsSecurity.cs'));
@@ -231,6 +232,24 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   assert.match(productionCompositionSelfTests, /connection\.Calls != 0/u);
   assert.match(productionCompositionSelfTests, /connection\.ApprovalReadinessCalls != 0/u);
   assert.doesNotMatch(program, /L0ProductionComposition|L0FixedForwardPort|IFirstSoundConnection/u);
+  assert.match(ownerApproval, /WVAC_FIRST_SOUND_OWNER_APPROVAL_PACKET_V1/u);
+  assert.match(ownerApproval, /FirstSoundOwnerApprovalProductionV1/u);
+  assert.match(ownerApproval, /IsReady\s*=\s*false/u);
+  assert.match(ownerApproval,
+    /human_verified_signer_authoritative_binding_protected_trust_and_replay_root_not_wired/u);
+  assert.match(ownerApproval, /FirstSoundOwnerApprovalSyntheticClaimStoreV1/u);
+  assert.match(ownerApproval, /RequireSyntheticRoot/u);
+  assert.match(ownerApproval, /windows_hello_keycredential_v1/u);
+  assert.match(ownerApproval, /owner_confirms_usable_bitlocker_recovery_material_is_accessible_now/u);
+  assert.match(ownerApproval, /generate_during_claim_release_after_durable_readback/u);
+  assert.match(ownerApproval, /MaxRuns[^\n]+1/u);
+  assert.match(ownerApproval, /FileMode\.CreateNew/u);
+  assert.match(ownerApproval, /FileOptions\.WriteThrough/u);
+  assert.match(ownerApproval, /owner_approval_already_consumed_or_unknown/u);
+  assert.doesNotMatch(ownerApproval,
+    /OwnerRecoveryAccessConfirmationDigest|IFirstSoundConnection|Action<|Func</u);
+  assert.doesNotMatch(program, /FirstSoundOwnerApproval|owner-approval|owner-grant/iu);
+  assert.doesNotMatch(productionComposition, /FirstSoundOwnerApproval/u);
   assert.doesNotMatch(productionComposition,
     /Process\.Start|System\.Diagnostics|File\.|Directory\.|Registry|X509Store|CngKey|AudioClient|Wvac\.LiveAudio|ProofOperator|DllImport|LibraryImport/iu);
   assert.match(privateRecovery, /WVAC_FIRST_SOUND_PRIVATE_RECOVERY_V1/u);
