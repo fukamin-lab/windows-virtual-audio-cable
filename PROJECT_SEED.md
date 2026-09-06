@@ -95,8 +95,11 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 [`docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md`](docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md)の
 別途承認された`--query-p256-once`1回でflags=0のP-256対応照会・handle解放・終了を確認した。
 Ownerは画面を観測しておらずUIの有無は不明で、追加回答待ちではない。
-API結果に基づき、元の鍵試験の対応照会行だけをflags=0へ修正済み。次は検証済みbuildを再利用し、事前チェックを含む実鍵1個の試験scopeを提示する。
-実鍵試験の成功は未証明で、変更後のbuildとexact scopeの別承認なしに再試験しない。
+API結果に基づき対応照会行だけをflags=0へ修正したbuildで、新しい承認済み実鍵試験を1回実行した。
+鍵作成・確定後、`key_policy_readback_mismatch`で停止。署名0回、元handleの削除も
+`0x80090009`で失敗し、鍵残留はunknown、processは終了済みである。
+今は新たな署名試験より残留状態の安全な解決を優先する。追加鍵操作・再試行・名前だけによる復旧削除は行わない。
+詳細と継続／方式変更の判断条件は上記試験文書に固定し、新しい実機条件は別承認とする。
 既存S2／L0は無効、本人確認、trust/replay、本番authorityは未証明のまま維持する。
 
 Gate L0 A1はOwner本人確認署名のpacket／grant／verification／一回消費contractをsource-onlyで固定する。

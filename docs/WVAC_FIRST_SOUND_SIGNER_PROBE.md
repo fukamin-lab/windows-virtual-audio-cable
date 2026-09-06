@@ -1,7 +1,51 @@
 # First Sound署名機能の限定試験
 
-状態: **限定試験1回は対応照会で停止。鍵作成・実署名はNOT_EXECUTED。
-flags=0の承認済み照会1回はAPI成功・解放・終了を確認。Ownerは画面を観測しておらず、UIの有無は不明。追加回答待ちではない。**
+状態: **修正後の承認済み実鍵試験は設定読戻し不一致でFAIL。署名0回。
+元handleによる削除1回もNTE_BAD_FLAGSで失敗し、鍵残留はunknown。process終了済み。
+追加の鍵操作・再試行・名前だけによる復旧削除は禁止。**
+
+## 修正後の実鍵試験結果と残留の可能性
+
+Ownerの新しい「実行してよい」を受け、資料HEAD `6838f08afe019e50c19ab335630c3794649d0213`、
+実行コードsource `c74013c675f2fac6723cc118daeaecfed0d9731b`、既存manifestの6 hashを照合し、
+`--run-single-probe`を1回実行した。元の試験・照会の承認は再使用していない。
+
+```json
+{"Schema":"WVAC_SIGNER_CAPABILITY_PROBE_V1","CapabilityVerdict":"FAIL","Reason":"key_policy_readback_mismatch","NativeStatus":null,"CreationAttempted":true,"Cleanup":"unknown","CleanupReason":"owned_key_delete","CleanupStatus":"0x80090009","RetryProhibited":true,"SignAttempts":[],"ProductionAuthority":"NOT_PROVEN","HelloIdentity":"NOT_PROVEN","TrustedDisplayAndReplay":"NOT_PROVEN"}
+```
+
+exit 2で終了し、後続のprocess確認は0件。sourceの固定順から、preflight（その時点の固定鍵名の不存在を含む）、
+鍵作成1回、設定、確定1回を通過し、設定読戻しの比較に到達したと判断できる。
+`key_policy_readback_mismatch`はAPI失敗codeではなく、返却値と期待値の比較不一致であり、
+`NativeStatus=null`をAPI成功codeへ読み替えない。
+Export Policy=0、Key Usage=2、Key Type=0、Length=256のいずれかが期待と異なる。
+短絡評価の一括比較で項目名・値を記録していないため、どの項目かは今回の証拠から特定できない。
+UI Policyの読戻しと公開鍵digest取得には未到達。署名childは起動せず、署名0回。
+
+後片付けでは今回の作成成功handleから`NCryptDeleteKey(handle, 0x40)`を1回呼び、
+`0x80090009`（NTE_BAD_FLAGS）を受けた。その後の不存在確認は実装上試行されるが、
+削除失敗時に`Cleanup=unknown`へまとめるため、最終出力からpresent／absentを区別できない。
+不存在や削除済みを主張しない。元のhandleは終了処理で解放され、今は元handleからの削除を再開できない。
+handle解放・process終了は永続鍵の削除ではない。鍵が残っている可能性を保持する。
+
+[Key Storage Property仕様](https://learn.microsoft.com/en-us/windows/win32/seccng/key-storage-property-identifiers)の
+型・flag定義と期待値は整合しているが、現providerが要求した値を維持したかは未証明。
+[NCryptDeleteKey仕様](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptdeletekey)では
+Silentが記載されている一方、flagsはprovider依存でもある。削除でのSilent指定の不一致が仮説で、
+照会でflags=0が成功したことを削除成功の保証へ流用しない。
+
+今回は追加の実provider呼出し、鍵open／列挙／削除、flags変更後の再削除、別名鍵、別provider、
+raw TPM NV、Windows設定、driver、audio操作を行わない。新しい実鍵試験より残留状態の安全な解決を優先する。
+この失敗時点では公開鍵digestも永続化されておらず、将来の同名鍵を今回作った鍵と遡及的に証明できない。
+名前だけで回収対象を決めない。回収は対象同定の根拠と不確実性、正確な操作・riskを別に固めた判断が必要。
+
+この方式を続ける根拠は、P-256対応・鍵作成・確定まで到達したことだけである。
+要求した保護policyの保持、本人操作署名、無操作署名拒否、確実なcleanupは成立していない。
+最小のsource改善候補は、失敗したproperty名と非機密の値、および不存在確認の結果を元errorと別に保持すること。
+それを理由に新しい鍵を作って取り直さない。呼出契約の修正で要求policyとcleanupを満たせる根拠が
+得られる場合だけ継続し、要求policyを緩和しなければ動かない、または安全なcleanup／silent拒否を
+満たせない証拠が得られた場合は、この方式を継続せず別方式の判断へ戻る。
+現時点ではP-256非対応、Hello不可、TPM故障を結論にしない。
 
 ## 2026-09-06の観測と今回の切り分け
 
@@ -139,17 +183,17 @@ offline検証は同じ照会coreへ渡すAPI引数と順序、guard前停止、o
 
 ---
 
-以下は次の実鍵試験の候補scopeである。元のscopeから対応照会のflagsだけを0へ変更した。
-上記照会の承認には含まれず、前回の実鍵試験承認も再使用できない。
+以下は今回終了した実鍵試験scopeの記録である。元のscopeから対応照会のflagsだけを0へ変更した。
+新しい承認で1回実行済みであり、このscopeも再使用できない。
 
-実行候補はsource `c74013c675f2fac6723cc118daeaecfed0d9731b`のRelease buildとし、
+今回使用した実行対象はsource `c74013c675f2fac6723cc118daeaecfed0d9731b`のRelease buildで、
 `out/first-sound-signer-flags-zero/build-manifest.json`に固定した6 fileを再照合済み。
 exe SHA-256は`db84552c40b3973eff0eb5033d5cc159fe7631dac2b88eb4ae2c04d4b48a03f5`、
 dll SHA-256は`930a744ae2ae0d7de2dcbc19567eb4b0be188eb2ce76037fafa68bdaa4b55674`。
 実行は同buildの`Wvac.FirstSoundSignerProbe.exe --run-single-probe`だけ。
 今回の記録更新は資料だけで、実行コード・依存関係・実行条件は不変である。
 有効なbuild／selftest42件／契約検証3件／独立レビューを再利用し、再buildや実照会はしない。
-次の試験に必要な事前チェックは、今回新しく提示する1回の実鍵試験scopeに含める。
+必要な事前チェックも今回承認された1回の実鍵試験scopeに含め、実行済みである。
 
 Ownerの操作順は、開始画面の「試験を進める」、鍵確定時に出る場合の試験鍵の保護画面、
 案内された署名画面でのキャンセル、次の署名画面での承認である。

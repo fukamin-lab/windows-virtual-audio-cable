@@ -306,8 +306,10 @@ zeroizeする。新しいapproval、Run ID、card、ledger、公開command、pro
 別途exact scope承認後、`--query-p256-once`1回で同provider／P-256のflags=0照会・解放・終了を確認した。
 Ownerは画面を観測しておらずUIの有無は不明で、追加回答待ちではない。再照会・再質問は行わない。
 元の失敗を保持し、API結果に基づき元の鍵試験の対応照会行だけをflags=0へ修正済み。
-次は検証済みbuildを再利用し、必要な事前チェックを含む実鍵1個の試験scopeを新しく提示する。
-変更後の実鍵試験は別承認まで再実行せず、既存のproduction blockerを解除しない。
+修正後のbuildで新しい承認済み実鍵試験を1回実行したが、鍵作成・確定後の
+`key_policy_readback_mismatch`で停止し、署名0回、削除1回も`0x80090009`で失敗した。
+process終了済み、鍵残留はunknown。今は追加鍵操作・再試行・名前だけによる復旧削除を行わず、
+残留状態の安全な解決に必要な対象同定と別scope判断を先にする。既存のproduction blockerを解除しない。
 
 A1はその前半のauthorization contractをsource-onlyで固定する。First Sound専用packetはS2／S1／S0の
 source、S0 manifestと3 artifact、fresh pair、現在のrecovery-access確認文、対象、12操作と逆操作、
