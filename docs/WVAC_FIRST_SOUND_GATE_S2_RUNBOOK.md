@@ -203,7 +203,17 @@ planner, the card state machine, forward-close, or the two-stable-sample cleanup
 not call the connection, including its readiness method. Source selftests exercise the fixed ports
 directly but cannot enable the composition. The readiness pair is not Owner approval or authority to
 run an external operation. The source contains no public command, process launch, OS API,
-LiveAudio/ProofOperator connection, real card, Run ID, approval, or secondary persistent state.
+L0-to-ProofOperator connection, real card, Run ID, approval, or secondary persistent state.
+
+This source-only adapter slice adds one narrower building block inside `Wvac.ProofOperator`: a
+one-use `FirstSoundProcessPort` can issue only the fixed
+`Wvac.LiveAudio first-sound --selector-stdin` child request through the existing pin-bound,
+kill-on-close process session. It accepts only the exact public First Sound schema, fixed ordered
+steps, producer-consistent exit/defaults/verdict results, a completed drained child, empty stderr,
+and bounded output. The selector and 32-byte digest key remain internal, and owned copies are
+zeroized. This port owns no approval, Run ID, card, ledger, public CLI, or process creation. It is not
+yet an `IFirstSoundConnection` implementation and remains unreachable from the disabled L0
+composition, so it performs no real operation by itself.
 
 ## Required Owner approval packet
 
@@ -244,6 +254,9 @@ target-only adjustment and restoration.
 - L0 M3 source/selftests can be `PASS` while the fixed forward seam remains default-disabled and the
   First Sound connection has only a synthetic fake implementation; `systemMutated=false`,
   `realOperationsPerformed=false`, and `routeReadiness=NOT_PROVEN` remain.
+- The fixed ProofOperator First Sound child port can pass source/selftests while no production L0
+  connection or authority can reach it; that also leaves the real child `NOT_EXECUTED` and
+  `routeReadiness=NOT_PROVEN`.
 - L0 A1 source/selftests can be `PASS` while the human-verified signer, protected production trust and
   replay roots, real card initialization, and real connection remain unavailable. This is not an
   Owner approval and does not make `approvalReady` true.

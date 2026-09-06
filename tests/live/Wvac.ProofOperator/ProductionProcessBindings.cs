@@ -1005,7 +1005,7 @@ internal sealed class PinBoundProcessBindingController :
     }
 }
 
-internal sealed class PinBoundProcessSession : IDisposable
+internal sealed class PinBoundProcessSession : IDisposable, IFirstSoundProcessSession
 {
     private readonly object _gate = new();
     private readonly PinBoundProcessBindingController _controller;
@@ -1092,6 +1092,10 @@ internal sealed class PinBoundProcessSession : IDisposable
 
         return _runner.RunAsync(request, cancellationToken);
     }
+
+    ValueTask<ProcessExecutionResult> IFirstSoundProcessSession.RunAsync(
+        FixedProcessRequest request,
+        CancellationToken cancellationToken) => RunAsync(request, cancellationToken);
 
     internal ValueTask<ProcessExecutionResult> RunWithReadySignalAsync(
         FixedProcessRequest request,
@@ -2292,6 +2296,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.LiveAudioSnapshotDigest,
         FixedProcessOperation.LiveAudioAttestedProbe,
         FixedProcessOperation.LiveAudioTrialVerify,
+        FixedProcessOperation.LiveAudioFirstSound,
         FixedProcessOperation.LiveAudioProbe,
         FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke,
         FixedProcessOperation.LiveAudioOrdinaryAudioSmoke,
@@ -2740,6 +2745,12 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
             .. outputMemberships,
             .. loaderSearchClosure,
             .. dotnetNonLoaderClosure]));
+        result.Add(FixedProcessOperation.LiveAudioFirstSound, Unique([
+            .. liveClosure.Where(static path =>
+                path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
+            .. outputMemberships,
+            .. loaderSearchClosure,
+            .. dotnetNonLoaderClosure]));
         result.Add(FixedProcessOperation.LiveAudioProbe, Unique([
             .. liveClosure.Where(static path =>
                 path.Kind != FixedBindingPathKind.OutputDirectoryMembership),
@@ -3167,6 +3178,7 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
         FixedProcessOperation.LiveAudioSnapshotDigest or
         FixedProcessOperation.LiveAudioAttestedProbe or
         FixedProcessOperation.LiveAudioTrialVerify or
+        FixedProcessOperation.LiveAudioFirstSound or
         FixedProcessOperation.LiveAudioProbe or
         FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke or
         FixedProcessOperation.LiveAudioOrdinaryAudioSmoke or

@@ -10,6 +10,14 @@ const program = fs.readFileSync(path.join(live, 'Program.cs'), 'utf8');
 const attestation = fs.readFileSync(path.join(live, 'EndpointAttestation.cs'), 'utf8');
 const collector = fs.readFileSync(
   path.join(live, 'WindowsEndpointAttestationCollector.cs'), 'utf8');
+const proofOperator = path.join(root, 'tests', 'live', 'Wvac.ProofOperator');
+const fixedProcess = fs.readFileSync(path.join(proofOperator, 'FixedProcessRunner.cs'), 'utf8');
+const processBindings = fs.readFileSync(
+  path.join(proofOperator, 'ProductionProcessBindings.cs'), 'utf8');
+const processPort = fs.readFileSync(
+  path.join(proofOperator, 'FirstSoundProcessPort.cs'), 'utf8');
+const provenance = fs.readFileSync(
+  path.join(root, 'tools', 'WvacSourceArtifactProvenance.mjs'), 'utf8');
 
 test('first sound role binding is package-owned, active, flow-correct, and strongly named', () => {
   assert.match(firstSound, /internal sealed record FirstSoundRoleCandidate/);
@@ -147,4 +155,42 @@ test('first sound public result is bounded and identity-free', () => {
     /EndpointId|FriendlyName|DeviceDescription|InterfaceFriendlyName|PublishedInf|RunId|path/iu);
   assert.match(firstSound, /public_wire_excludes_raw_identity/);
   assert.doesNotMatch(firstSound, /Console\.(?:Write|WriteLine)|File\.(?:Write|Append)/u);
+});
+
+test('proof operator exposes one fixed contained first sound child seam', () => {
+  assert.match(fixedProcess, /LiveAudioFirstSound/);
+  assert.match(fixedProcess,
+    /CreateFirstSound\([\s\S]*EndpointSelectorAsset[\s\S]*ReadOnlySpan<byte> secret/u);
+  assert.match(fixedProcess,
+    /FixedProcessOperation\.LiveAudioFirstSound,[\s\S]*FixedExecutable\.LiveAudio,[\s\S]*\["first-sound", "--selector-stdin"\]/u);
+  assert.match(fixedProcess, /maximumStdinBytes: 2 \* 1024/);
+  assert.match(fixedProcess, /maximumStdoutBytes: 256 \* 1024/);
+  assert.match(fixedProcess, /maximumStderrBytes: 16 \* 1024/);
+  assert.match(fixedProcess, /timeout: TimeSpan\.FromMinutes\(10\)/);
+  assert.match(fixedProcess, /requiresAuditedSecretChannel: true/);
+  assert.match(processBindings,
+    /result\.Add\(FixedProcessOperation\.LiveAudioFirstSound,[\s\S]*liveClosure/u);
+  assert.match(processBindings,
+    /FixedProcessOperation\.LiveAudioFirstSound[\s\S]*FixedExecutable\.LiveAudio/u);
+  assert.match(provenance, /tests\/live\/Wvac\.LiveAudio\/FirstSound\.cs/u);
+  assert.match(provenance,
+    /tests\/live\/Wvac\.ProofOperator\/FirstSoundProcessPort\.cs/u);
+  assert.match(provenance,
+    /tests\/live\/Wvac\.ProofOperator\/FirstSoundProcessPortSelfTests\.cs/u);
+});
+
+test('first sound process port is one-use, fail-closed, and owns no authority state', () => {
+  const executablePort = processPort.replace(/\/\/.*$/gmu, '');
+  assert.match(processPort, /Interlocked\.Exchange\(ref _attempted, 1\)/);
+  assert.match(processPort, /FixedProcessCatalog\.CreateFirstSound\(_selector, key\)/);
+  assert.match(processPort,
+    /ProcessExecutionStatus\.Completed[\s\S]*ProcessMayBeAlive[\s\S]*ExitDrainUncertain[\s\S]*StderrBytes/u);
+  assert.match(processPort,
+    /StrictJson\.RequireObject\([\s\S]*"status", "defaults_unchanged", "details"/u);
+  assert.match(processPort, /"WVAC_FIRST_SOUND_V1"/);
+  assert.match(processPort, /"first_sound_pass", "first_sound_failure"/);
+  assert.match(processPort, /CryptographicOperations\.ZeroMemory\(request\.Stdin\)/);
+  assert.match(processPort, /CryptographicOperations\.ZeroMemory\(request\.Secret\)/);
+  assert.doesNotMatch(executablePort,
+    /RecoveryCard|ReceiptOperatorFacade|OwnerApproval|RunId|CreateProduction|Process\.Start/u);
 });

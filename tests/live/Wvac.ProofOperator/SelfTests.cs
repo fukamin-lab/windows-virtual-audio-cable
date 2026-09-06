@@ -52,6 +52,7 @@ internal static class SelfTests
             ProductionSecurityRestorationDriverIntegrationTests();
             StrictCliTests();
             ProcessShapeTests();
+            FirstSoundProcessPortSelfTests.Run();
             FixedBindingAndNativeSmokePureTests();
             DotnetMembershipBindingPureTests();
             OutputMembershipBindingPureTests();
@@ -7111,6 +7112,7 @@ internal static class SelfTests
             FixedProcessOperation.LiveAudioAttestedProbe,
             FixedProcessOperation.ChappyInstallObserver,
             FixedProcessOperation.LiveAudioTrialVerify,
+            FixedProcessOperation.LiveAudioFirstSound,
             FixedProcessOperation.ChappyTrialObserver,
         })
         {
@@ -7418,6 +7420,7 @@ internal static class SelfTests
                     FixedProcessOperation.LiveAudioAttestedProbe or
                     FixedProcessOperation.ChappyInstallObserver or
                     FixedProcessOperation.LiveAudioTrialVerify or
+                    FixedProcessOperation.LiveAudioFirstSound or
                     FixedProcessOperation.ChappyTrialObserver or
                     FixedProcessOperation.SignRunCopySys or
                     FixedProcessOperation.RegenerateRunCopyCatalog or

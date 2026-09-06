@@ -50,6 +50,7 @@ internal enum FixedProcessOperation
     LiveAudioSnapshotDigest,
     LiveAudioAttestedProbe,
     LiveAudioTrialVerify,
+    LiveAudioFirstSound,
     LiveAudioProbe,
     LiveAudioTargetAbsentAttestorSmoke,
     LiveAudioOrdinaryAudioSmoke,
@@ -310,6 +311,24 @@ internal static class FixedProcessCatalog
             exactSelector,
             secret);
         TrialRequests.Add(request, new(exactTrial, null, exactSelector.Clone()));
+        return Validate(request)
+            ? request
+            : throw new OperatorException(OperatorReason.ProcessRejected);
+    }
+
+    internal static FixedProcessRequest CreateFirstSound(
+        EndpointSelectorAsset selector,
+        ReadOnlySpan<byte> secret)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        if (secret.Length != 32)
+        {
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        }
+
+        JsonElement exactSelector = selector.ToJsonElement();
+        FixedProcessRequest request = ExpectedFirstSound(exactSelector, secret);
+        InstallRequests.Add(request, new(null, null, null, exactSelector.Clone()));
         return Validate(request)
             ? request
             : throw new OperatorException(OperatorReason.ProcessRejected);
@@ -582,6 +601,7 @@ internal static class FixedProcessCatalog
         operation is FixedProcessOperation.AddRootDevice or
             FixedProcessOperation.AddDriverPackage or
             FixedProcessOperation.LiveAudioAttestedProbe or
+            FixedProcessOperation.LiveAudioFirstSound or
             FixedProcessOperation.ChappyInstallObserver;
 
     private static bool IsTrialDynamicOperation(FixedProcessOperation operation) =>
@@ -602,6 +622,8 @@ internal static class FixedProcessCatalog
                 ExpectedInstallObserver(RequireRunId(registration.ObserverRunSetId)),
             FixedProcessOperation.LiveAudioAttestedProbe when registration.Selector is not null =>
                 ExpectedLiveAudioAttestedProbe(registration.Selector.Value, secret),
+            FixedProcessOperation.LiveAudioFirstSound when registration.Selector is not null =>
+                ExpectedFirstSound(registration.Selector.Value, secret),
             _ => throw new OperatorException(OperatorReason.ProcessRejected),
         };
 
@@ -705,6 +727,20 @@ internal static class FixedProcessCatalog
         maximumStdoutBytes: 256 * 1024,
         maximumStderrBytes: 16 * 1024,
         timeout: TimeSpan.FromSeconds(checked(trial.Seconds + 300)),
+        requiresAuditedSecretChannel: true,
+        secret: secret);
+
+    private static FixedProcessRequest ExpectedFirstSound(
+        JsonElement selector,
+        ReadOnlySpan<byte> secret) => new(
+        FixedProcessOperation.LiveAudioFirstSound,
+        FixedExecutable.LiveAudio,
+        ["first-sound", "--selector-stdin"],
+        StrictJson.Canonicalize(selector),
+        maximumStdinBytes: 2 * 1024,
+        maximumStdoutBytes: 256 * 1024,
+        maximumStderrBytes: 16 * 1024,
+        timeout: TimeSpan.FromMinutes(10),
         requiresAuditedSecretChannel: true,
         secret: secret);
 
@@ -1008,6 +1044,7 @@ internal static class FixedProcessCatalog
             FixedProcessOperation.LiveAudioSnapshotDigest or
             FixedProcessOperation.LiveAudioAttestedProbe or
             FixedProcessOperation.LiveAudioTrialVerify or
+            FixedProcessOperation.LiveAudioFirstSound or
             FixedProcessOperation.LiveAudioProbe or
             FixedProcessOperation.LiveAudioTargetAbsentAttestorSmoke or
             FixedProcessOperation.LiveAudioOrdinaryAudioSmoke or

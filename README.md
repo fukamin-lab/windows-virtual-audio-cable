@@ -1,14 +1,14 @@
 # Windows Virtual Audio Cable
 
-> **現在の実行状態 (2026-09-05): `ACTIVE / L0 M4 MAIN INTEGRATED / GATE S2 READ-ONLY PAIR NEXT`**
+> **現在の実行状態 (2026-09-06): `ACTIVE / FIXED FIRST SOUND CHILD PORT SOURCE-ONLY / L0 COMPOSITION DISABLED`**
 >
 > 現在の実行順と承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)です。
 > C2-T3、18 trial proof、TPM NV、Owner Trustは履歴であり自動再開しません。
 > current-source build／test／package、First Sound source-validation、Gate S2のsource/selftestを
 > PASSし、Gate L0 M4として固定forward/recovery portと既定disabledのproduction compositionを追加しました。
-> M1からM4までの履歴はprivate canonical `main`へfast-forward統合済みで、次はcleanかつpushedな
-> `main`からrunbookどおりGate S2 read-only pairを実行します。
+> M1からM4までの履歴はprivate canonical `main`へfast-forward統合済みです。ProofOperator内には
+> 固定First Sound子process portを追加しましたが、L0 production connectionと承認経路には未接続です。
 > M4はfake connectionだけを使い、実run card、Run ID、承認、実行用command、OS／audio操作を作らず、
 > `realOperationsPerformed=false`、`routeReadiness=NOT_PROVEN`を維持します。
 
@@ -116,7 +116,13 @@ started-state reconciliation、`final_restoration`だけのstable restoration sa
 `L0ProductionComposition`は既定でdisabledのままで、coordinatorを生成せず、approval readinessを含む
 connectionを呼びません。source selftestでのみ有効化しても、技術的preflightと現在の回復手段確認が両方
 揃わなければcoordinatorを作りません。これはOwner承認や実行権限ではありません。公開command、
-LiveAudio／ProofOperator接続、OS API、実card／Run ID、approval、実machine操作は追加していません。
+L0からProofOperatorへの接続、OS API、実card／Run ID、approval、実machine操作は追加していません。
+
+次のsource-only sliceでは、ProofOperator内に一度だけ使える固定First Sound子process portを追加しました。
+既存pin-bound／kill-on-close sessionから`Wvac.LiveAudio first-sound --selector-stdin`だけを呼び、
+strictな公開結果、固定step順、終了／drain、exit code、default endpoint不変性を検証します。これはまだ
+L0の`IFirstSoundConnection`実装ではなく、既定disabled compositionから到達できません。実child process、
+実endpoint、実音声は`NOT_EXECUTED`で、`routeReadiness=NOT_PROVEN`のままです。
 
 `third_party/sysvad`はbyte単位で固定した上流raw snapshotです。`driver/sysvad`はそこから派生した製品forkで、sampleのSaveData、tone generator、APO、sidebandを含めず、4 endpointとCable transportだけへ接続します。製品forkの変更履歴はGit commitで保持し、raw snapshotのhash正本とは混同しません。
 

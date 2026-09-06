@@ -292,6 +292,15 @@ mutationを作成しない。次の実行checkpointは、明示承認後に同�
 確定するatomic preparationと、fixed L0 connection／rollback portsを実装・reviewすることである。
 それまではapproval packetを提示せず、`routeReadiness=NOT_PROVEN`を維持する。
 
+このうちFirst Sound子processの固定境界はsource-onlyで実装した。既存ProofOperatorのpin-bound／
+kill-on-close sessionから、内部selectorと32-byte digest keyを使う
+`Wvac.LiveAudio first-sound --selector-stdin`だけを一度呼べる。完了・drain・stderr・出力上限と、
+exact schema／固定step順／exit code・defaults・verdictの整合をfail-closedで検証し、secret copyを
+zeroizeする。新しいapproval、Run ID、card、ledger、公開command、process launcherは持たない。
+ただし、これは`IFirstSoundConnection`全体のproduction実装ではなく、L0 compositionから未接続で
+ある。残る最小source blockerは、このportと既存の限定operation portを、承認消費後だけ構成される
+単一L0 connectionへ接続すること、およびそのauthority／card初期化境界である。
+
 A1はその前半のauthorization contractをsource-onlyで固定する。First Sound専用packetはS2／S1／S0の
 source、S0 manifestと3 artifact、fresh pair、現在のrecovery-access確認文、対象、12操作と逆操作、
 Windows Hello方式、期限、`maxRuns=1`を署名対象に含める。verifierはcaller suppliedの時刻／確認digest／
@@ -466,5 +475,16 @@ fake connectionだけで全12 operation mapping、reconciliation、final-restora
 readiness blockを検査する。M4は公開command、実card／Run ID、approval、Process.Start、OS API、LiveAudio／
 ProofOperator接続、実machine操作、別persistent ledgerを持たず、`routeReadiness=NOT_PROVEN`、
 `systemMutated=false`、`realOperationsPerformed=false`を維持する。
+
+### 11.6 Fixed First Sound child port materialization
+
+ProofOperator内の`FirstSoundProcessPort`は、既存production process bindingへ
+`LiveAudioFirstSound`を追加し、固定argv、canonical selector stdin、audited 32-byte secret channel、
+固定timeout／出力上限をpin-bound childとして一度だけ実行する。戻り値はexact public schema、固定順
+step、producer-consistentなexit／defaults／verdict、完全終了・drain・空stderrを要求し、失敗stepを
+保持する。port自身はapproval、Run ID、RecoveryCard、ledger、public CLI、process launcherを持たない。
+L0の`IFirstSoundConnection`と既定disabled compositionには未接続なので、source/selftest PASSは
+real First Soundを実行した証拠ではなく、`routeReadiness=NOT_PROVEN`、
+`realOperationsPerformed=false`を維持する。
 
 > このtaskを引き継いだ親エージェントも、次の定義済み節目へ到達したら、同じhandoff skillを使用して新しいtaskを作成し、Goalを継続すること。
