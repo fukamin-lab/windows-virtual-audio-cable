@@ -93,8 +93,9 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 独立診断`Wvac.FirstSoundSignerProbe`の承認済み1回は、2026-09-06に
 `p256_support / 0x80090009`で鍵作成前に停止した。次は
 [`docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md`](docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md)の
-`--query-p256-once`で、同provider／P-256のflags=0対応照会だけを別途承認後に1回比較する。
-準備とoffline検証は実provider成功を意味せず、既存の実鍵試験へ自動接続しない。
+別途承認された`--query-p256-once`1回でflags=0のP-256対応照会・handle解放・終了を確認した。
+UI観測は未確認。API結果に基づき、元の鍵試験の対応照会行だけをflags=0へ修正する。
+実鍵試験の成功は未証明で、変更後のbuildとexact scopeの別承認なしに再試験しない。
 既存S2／L0は無効、本人確認、trust/replay、本番authorityは未証明のまま維持する。
 
 Gate L0 A1はOwner本人確認署名のpacket／grant／verification／一回消費contractをsource-onlyで固定する。

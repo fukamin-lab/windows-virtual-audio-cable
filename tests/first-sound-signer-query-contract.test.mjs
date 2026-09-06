@@ -26,10 +26,10 @@ test('query CLI is an exact, terminal branch with no key-probe fallthrough', () 
   assert.match(source, /args\.SequenceEqual\(\["--selftest"\]\)/);
 });
 
-test('original key preflight and both silent signatures retain their flags', () => {
+test('key preflight uses the observed query flags while both silent signatures retain protection', () => {
   const source = read('NativeKey.cs');
   assert.match(source, /const uint Silent = 0x40;/);
-  assert.match(source, /NCryptIsAlgSupported\(_provider, "ECDSA_P256", Silent\)/);
+  assert.match(source, /Check\(Api\.NCryptIsAlgSupported\(_provider, "ECDSA_P256", 0\), "p256_support"\);/);
   assert.match(source, /stage is SignStage\.SilentBefore or SignStage\.SilentAfter/);
   assert.match(source, /signature\.Length, out int length, silent \? Silent : 0\)/);
   assert.match(source, /DefaultDllImportSearchPaths\(DllImportSearchPath\.System32\)/);

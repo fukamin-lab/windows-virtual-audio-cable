@@ -1,7 +1,7 @@
 # First Sound署名機能の限定試験
 
 状態: **限定試験1回は対応照会で停止。鍵作成・実署名はNOT_EXECUTED。
-flags=0の照会専用経路はsource準備済みであり、実機実行は別途承認待ち。**
+flags=0の承認済み照会1回はAPI成功・解放・終了を確認。UI観測の確認待ち。**
 
 ## 2026-09-06の観測と今回の切り分け
 
@@ -29,11 +29,33 @@ flags=0と`NCRYPT_SILENT_FLAG`を許容し、他のerrorがなければ非対応
 したがってSilent指定と現providerの不一致が有力仮説だが、P-256非対応、Hello不可、TPM故障、
 Windows不具合は確定していない。旧失敗を再取得するための再試行は行わない。
 
-## 次に別途承認する、鍵を使わない照会1回
+## 2026-09-06のflags=0比較結果
+
+Ownerの別途承認「実行してよい」の後、source `808eceb3e90f2b597bc9269b33627d8828642dcd`と
+当該buildの6 fileのSHA-256を照合し、下記照会だけを1回実行した。
+
+```json
+{"Schema":"WVAC_P256_QUERY_V1","Verdict":"PASS","Reason":"query_completed","OpenAttempted":true,"QueryAttempted":true,"FreeAttempted":true,"OpenStatus":"0x00000000","QueryStatus":"0x00000000","FreeStatus":"0x00000000","Provider":"Microsoft Platform Crypto Provider","Algorithm":"ECDSA_P256","Flags":0,"RetryProhibited":true,"Scope":"algorithm_query_only","ProductionAuthority":"NOT_PROVEN"}
+```
+
+監視結果は`CompletedWithinTimeout=true`、`ProcessExited=true`、exit 0、stderr空。
+provider open／対応照会／handle解放は各1回成功。鍵操作は0回、同名鍵の不存在は確認していない。
+UIの有無はOwner確認待ちで、API結果だけからUI非表示を断定しない。
+flags=0ではこの環境・条件のP-256対応が確認でき、旧フラグ指定が失敗に関係したという仮説を支持する。
+両試験間の環境を完全には統制せず、照会専用経路ではhardware属性照会も省いたため、唯一の原因とは断定しない。
+この承認済み照会は終了済みで、再試行・実鍵試験への自動接続は行わない。
+
+このAPI結果に基づき、元の`NativeKey.Preflight`にある対応照会のflagsだけを0へ修正した。
+`Check`による非0結果での停止、鍵open／公開鍵export／property read／削除のSilent、
+特に署名のsilent-before／silent-afterは維持する。条件変更後の実鍵試験はNOT_EXECUTEDで、
+そのbuildとexact scopeを固定した別承認が必要である。UI非表示や実鍵作成の成功を先取りしない。
+
+## 承認済み照会の固定scope（実行済み、再使用禁止）
 
 既存診断の`--query-p256-once`は、`P256Query`だけを呼んで終了する独立入口である。
 `Probe.Run`、実鍵試験の途中停止、既存鍵open、hardware属性照会には接続しない。
-既存鍵試験のpreflightとsilent-before／silent-afterのSilentは変更していない。
+比較時点では既存鍵試験のpreflightも不変だった。比較後のsourceでは対応照会のflagsだけを0とし、
+silent-before／silent-afterのSilentは変更していない。
 
 1. Windows x64／現在user／非管理者を確認。不適合ならAPIを呼ばない。
 2. `NCryptOpenStorageProvider(out handle, "Microsoft Platform Crypto Provider", 0)`を最大1回。
@@ -101,7 +123,7 @@ process未終了、timeout、UI発生、malformed／不足出力、非0 exit、A
 `P256QueryResult.Verdict=PASS`は3 APIが0を返した範囲だけで、UI観測や署名能力は含まない。
 照会0／終了・解放確認／UIなしが揃えば、この条件でのP-256対応を記録する。
 旧試験からの環境変化は未統制であり、今回はhardware属性照会も省くため、flagsだけが唯一の原因と断定しない。
-根拠を評価した後だけ、元の鍵試験の対応照会行に限定した修正を検討する。
+今回のAPI結果に基づくsource修正は、元の鍵試験の対応照会行だけに限定した。
 `NTE_NOT_SUPPORTED`は非対応結果として、`NTE_BAD_FLAGS`や他errorとは分離する。
 どの失敗でもerrorを無視して先へ進まず、自動再試行しない。代替案は比較を見送り未証明を保持すること。
 実鍵作成・保護UI・本人署名・cleanup・Hello本人証明・First Sound本番実行は引き続きNOT_PROVEN。
@@ -112,11 +134,12 @@ offline検証は同じ照会coreへ渡すAPI引数と順序、guard前停止、o
 
 2026-09-06の当候補offline検証: Release buildはwarning/error 0、`--selftest`は42件PASS
 （既存27件＋照会15件）、`tests/first-sound-signer-query-contract.test.mjs`は3件PASS。
-照会専用実機commandはNOT_EXECUTED。旧署名試験のbuild／reviewは当候補へ流用しない。
+上記は実行前のoffline証拠であり、実機結果は別節に保存した。旧署名試験のbuild／reviewは当候補へ流用しない。
 
 ---
 
-以下は元の実鍵試験仕様である。上記照会の承認には含まれず、前回の承認も再使用できない。
+以下は次の実鍵試験の候補scopeである。元のscopeから対応照会のflagsだけを0へ変更した。
+上記照会の承認には含まれず、前回の実鍵試験承認も再使用できない。
 
 First Soundへの実接続を増やす前に、候補providerが「確認を伴う署名」と「別processからの
 無操作署名の拒否」を両立するかだけを確認する。既存のWindows Hello PIN設定は変更しない。
@@ -137,7 +160,8 @@ P-256対応という過去の観測だけを本人確認の証明にしない。
 
 ## 別途承認する操作
 
-1. `NCryptOpenStorageProvider`、hardware属性とP-256対応、固定鍵名の不存在をread-only確認。
+1. `NCryptOpenStorageProvider`、hardware属性とP-256対応（`NCryptIsAlgSupported`のflags=0）、固定鍵名の不存在をread-only確認。
+   対応照会でもUI非表示を保証しない。想定外の画面が出た場合はOwnerが入力せずキャンセルし、試験を止める。
    不存在は`NCryptOpenKey`の`NTE_BAD_KEYSET`だけ。既存鍵、権限不足、unknownなら作成も削除もしない。
 2. `NCryptCreatePersistedKey` **最大1回**（flags=0、CurrentUser、上書きなし）。
    `NCryptSetProperty`でExport Policy=0、Key Usage=2、UI Policy/version=1/flags=2、親windowを固定。

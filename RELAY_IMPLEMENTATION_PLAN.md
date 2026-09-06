@@ -303,9 +303,9 @@ zeroizeする。新しいapproval、Run ID、card、ledger、公開command、pro
 
 その前の限定実証として、独立した[`First Sound署名機能probe`](docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md)の
 承認済み1回は2026-09-06、`p256_support / 0x80090009`で鍵作成前に停止した。
-次は同provider／P-256のflags=0照会だけを`--query-p256-once`で比較するsource準備である。
-実provider呼出しは別途exact scope承認後の1回だけとし、元の失敗を保持する。
-比較成功でも実鍵試験へ自動接続せず、既存のproduction blockerを解除しない。
+別途exact scope承認後、`--query-p256-once`1回で同provider／P-256のflags=0照会・解放・終了を確認した。
+UI観測は未確認。元の失敗を保持し、API結果に基づき元の鍵試験の対応照会行だけをflags=0へ修正する。
+変更後の実鍵試験は別承認まで再実行せず、既存のproduction blockerを解除しない。
 
 A1はその前半のauthorization contractをsource-onlyで固定する。First Sound専用packetはS2／S1／S0の
 source、S0 manifestと3 artifact、fresh pair、現在のrecovery-access確認文、対象、12操作と逆操作、

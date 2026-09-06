@@ -37,7 +37,7 @@ internal sealed class NativeKey(nint window) : IProbeBackend, IDisposable
         Check(Api.NCryptOpenStorageProvider(out _provider, Probe.Provider, 0), "provider_open");
         if ((ReadDword(_provider, "Impl Type") & 1) == 0)
             throw new ProbeFailure("hardware_provider_not_confirmed");
-        Check(Api.NCryptIsAlgSupported(_provider, "ECDSA_P256", Silent), "p256_support");
+        Check(Api.NCryptIsAlgSupported(_provider, "ECDSA_P256", 0), "p256_support");
         if (!IsAbsent()) throw new ProbeFailure("existing_key_no_overwrite_no_cleanup");
     }
 
