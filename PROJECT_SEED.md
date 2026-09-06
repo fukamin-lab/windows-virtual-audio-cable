@@ -90,6 +90,12 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 ## Current Suggested Next Mode
 
+First Sound子process portの次は、独立診断`Wvac.FirstSoundSignerProbe`でPlatform provider／P-256の
+UI付き署名とfresh-process silent拒否を最小確認する。source準備とsynthetic検証だけを先行し、
+実鍵1個の作成・利用・削除とOwner画面は[`docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md`](docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md)
+のexact scopeを別途承認後に1回だけ実行する。診断PASSでも本人確認、trust/replay、本番authorityを
+証明したとは扱わず、既存S2／L0の無効状態を維持する。
+
 Gate L0 A1はOwner本人確認署名のpacket／grant／verification／一回消費contractをsource-onlyで固定する。
 次の実行は、Windows Helloの本人確認UI、authoritativeなfresh evidence／exact target内部導出、およびCodexと
 同じuser権限では差替え・削除できないtrust／replay rootの最小成立性確認である。成立後だけ、

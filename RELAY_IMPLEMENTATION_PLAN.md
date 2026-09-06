@@ -301,6 +301,10 @@ zeroizeする。新しいapproval、Run ID、card、ledger、公開command、pro
 ある。残る最小source blockerは、このportと既存の限定operation portを、承認消費後だけ構成される
 単一L0 connectionへ接続すること、およびそのauthority／card初期化境界である。
 
+その前の限定実証として、独立した[`First Sound署名機能probe`](docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md)の
+sourceを準備する。実鍵1個でUI付き署名とfresh-process silent拒否だけを調べ、別承認前は実行しない。
+このprobeはL0 connectionや本番承認ではなく、成功しても既存のproduction blockerを解除しない。
+
 A1はその前半のauthorization contractをsource-onlyで固定する。First Sound専用packetはS2／S1／S0の
 source、S0 manifestと3 artifact、fresh pair、現在のrecovery-access確認文、対象、12操作と逆操作、
 Windows Hello方式、期限、`maxRuns=1`を署名対象に含める。verifierはcaller suppliedの時刻／確認digest／

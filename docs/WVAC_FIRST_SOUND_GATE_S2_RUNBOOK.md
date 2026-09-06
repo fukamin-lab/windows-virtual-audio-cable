@@ -217,6 +217,11 @@ composition, so it performs no real operation by itself.
 
 ## Required Owner approval packet
 
+Before further authority wiring, the separate [signer capability probe](WVAC_FIRST_SOUND_SIGNER_PROBE.md)
+can test one disposable Platform-provider P-256 key under a distinct exact-scope approval. Its source
+tests do not create real keys. Even a live capability PASS does not establish Owner identity, trusted
+display, protected trust/replay state, or production approval readiness. The S2 CLI stays unchanged.
+
 The packet is emitted only when the clean pushed commit has a technically successful pair and the
 Owner's current recovery-access confirmation is bound into that same pair. It must replace every
 variable with the exact current value and include:
