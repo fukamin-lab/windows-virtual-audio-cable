@@ -94,7 +94,8 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 `p256_support / 0x80090009`で鍵作成前に停止した。次は
 [`docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md`](docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md)の
 別途承認された`--query-p256-once`1回でflags=0のP-256対応照会・handle解放・終了を確認した。
-UI観測は未確認。API結果に基づき、元の鍵試験の対応照会行だけをflags=0へ修正する。
+Ownerは画面を観測しておらずUIの有無は不明で、追加回答待ちではない。
+API結果に基づき、元の鍵試験の対応照会行だけをflags=0へ修正済み。次は検証済みbuildを再利用し、事前チェックを含む実鍵1個の試験scopeを提示する。
 実鍵試験の成功は未証明で、変更後のbuildとexact scopeの別承認なしに再試験しない。
 既存S2／L0は無効、本人確認、trust/replay、本番authorityは未証明のまま維持する。
 
