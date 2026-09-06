@@ -94,14 +94,33 @@ internal sealed class NativeKey(nint window) : IProbeBackend, IDisposable
 
     public void ReadBack()
     {
-        if (ReadDword(_key, "Export Policy") != 0 || ReadDword(_key, "Key Usage") != 2 ||
-            ReadDword(_key, "Key Type") != 0 || ReadDword(_key, "Length") != 256)
-            throw new ProbeFailure("key_policy_readback_mismatch");
-        byte[] ui = Get(_key, "UI Policy");
-        if (ui.Length < 8 || BinaryPrimitives.ReadUInt32LittleEndian(ui) != 1 ||
-            BinaryPrimitives.ReadUInt32LittleEndian(ui.AsSpan(4)) != 2)
-            throw new ProbeFailure("ui_policy_readback_mismatch");
+        // Preserve the first mismatching property and its non-secret numeric values.
+        // The order, strict expectations, and first-failure stop are unchanged.
+        RequireDword("Export Policy", 0, ReadDword(_key, "Export Policy"));
+        RequireDword("Key Usage", 2, ReadDword(_key, "Key Usage"));
+        RequireDword("Key Type", 0, ReadDword(_key, "Key Type"));
+        RequireDword("Length", 256, ReadDword(_key, "Length"));
+        RequireUiPolicy(Get(_key, "UI Policy"));
         _publicDigest = Convert.ToHexStringLower(SHA256.HashData(ExportPublic(_key)));
+    }
+
+    // Pure checks shared by the native path and synthetic tests; no provider access.
+    internal static void RequireDword(string property, uint expected, uint actual,
+        string reason = "key_policy_readback_mismatch")
+    {
+        if (actual != expected)
+            throw new ProbeFailure(reason, propertyFailure: new(property, expected, actual));
+    }
+
+    internal static void RequireUiPolicy(byte[] ui)
+    {
+        if (ui.Length < 8)
+            throw new ProbeFailure("ui_policy_readback_mismatch",
+                propertyFailure: new("UI Policy.HeaderLength", 8, (uint)ui.Length));
+        RequireDword("UI Policy.Version", 1, BinaryPrimitives.ReadUInt32LittleEndian(ui),
+            "ui_policy_readback_mismatch");
+        RequireDword("UI Policy.Flags", 2, BinaryPrimitives.ReadUInt32LittleEndian(ui.AsSpan(4)),
+            "ui_policy_readback_mismatch");
     }
 
     public SignResult SignInFreshProcess(SignStage stage)
@@ -121,7 +140,10 @@ internal sealed class NativeKey(nint window) : IProbeBackend, IDisposable
         _deleteAttempted = true;
         // The original successful creation handle stays owned until this one delete.
         // Never reopen by name to delete, retry deletion, or remove a colliding key.
-        uint status = Api.NCryptDeleteKey(_key, Silent);
+        // Source-only candidate: this provider rejected SILENT with NTE_BAD_FLAGS.
+        // Zero is documented, but can show UI and is NOT a proven cleanup on this machine.
+        // A new reviewed scope is required; never use this as a name-based recovery path.
+        uint status = Api.NCryptDeleteKey(_key, 0);
         if (status == 0) _key = 0; // Delete also frees the handle on success.
         Check(status, "owned_key_delete");
     }
@@ -189,14 +211,15 @@ internal sealed class NativeKey(nint window) : IProbeBackend, IDisposable
     private static uint ReadDword(nint handle, string property)
     {
         byte[] bytes = Get(handle, property);
-        if (bytes.Length != 4) throw new ProbeFailure("property_shape");
+        if (bytes.Length != 4) throw new ProbeFailure("property_shape",
+            propertyFailure: new(property + ".ByteLength", 4, (uint)bytes.Length));
         return BinaryPrimitives.ReadUInt32LittleEndian(bytes);
     }
     private static byte[] Get(nint handle, string property)
     {
         byte[] value = new byte[2048];
         Check(Api.NCryptGetProperty(handle, property, value, value.Length, out int size, Silent),
-            "property_read");
+            "property_read", new(property, null, null));
         if (size < 0 || size > value.Length) throw new ProbeFailure("property_size");
         return value[..size];
     }
@@ -207,9 +230,9 @@ internal sealed class NativeKey(nint window) : IProbeBackend, IDisposable
         if (window == 0) throw new ProbeFailure("window_missing");
         Set(key, "HWND Handle", BitConverter.GetBytes(window.ToInt64()));
     }
-    private static void Check(uint status, string reason)
+    private static void Check(uint status, string reason, ProbePropertyFailure? propertyFailure = null)
     {
-        if (status != 0) throw new ProbeFailure(reason, status);
+        if (status != 0) throw new ProbeFailure(reason, status, propertyFailure);
     }
     public void Dispose()
     {

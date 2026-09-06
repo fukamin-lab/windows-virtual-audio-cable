@@ -5,16 +5,22 @@ internal enum SignStage { SilentBefore, Cancel, Approve, SilentAfter }
 internal sealed record SignResult(string Stage, uint Status, int SignatureLength,
     bool Verified, bool KeyMatched, string Api);
 
+internal sealed record ProbePropertyFailure(string Property, uint? Expected, uint? Actual);
+
 internal sealed record ProbeResult(string Schema, string CapabilityVerdict, string Reason,
     string? NativeStatus, bool CreationAttempted, string Cleanup, string? CleanupReason,
     string? CleanupStatus, bool RetryProhibited,
     IReadOnlyList<SignResult> SignAttempts, string ProductionAuthority = "NOT_PROVEN",
-    string HelloIdentity = "NOT_PROVEN", string TrustedDisplayAndReplay = "NOT_PROVEN");
+    string HelloIdentity = "NOT_PROVEN", string TrustedDisplayAndReplay = "NOT_PROVEN",
+    ProbePropertyFailure? PropertyFailure = null, string AbsenceObservation = "not_checked",
+    string? AbsenceReason = null, string? AbsenceStatus = null);
 
-internal sealed class ProbeFailure(string reason, uint? status = null) : Exception
+internal sealed class ProbeFailure(string reason, uint? status = null,
+    ProbePropertyFailure? propertyFailure = null) : Exception
 {
     internal string Reason { get; } = reason;
     internal uint? Status { get; } = status;
+    internal ProbePropertyFailure? PropertyFailure { get; } = propertyFailure;
 }
 
 // A bounded diagnostic transaction, not an approval issuer, grant, or production executor.
@@ -58,6 +64,10 @@ internal sealed class Probe(IProbeBackend backend)
         string cleanup = "not_needed";
         string? cleanupReason = null;
         string? cleanupStatus = null;
+        ProbePropertyFailure? propertyFailure = null;
+        string absenceObservation = "not_checked";
+        string? absenceReason = null;
+        string? absenceStatus = null;
         bool passed = false;
         List<SignResult> results = [];
         try
@@ -85,6 +95,7 @@ internal sealed class Probe(IProbeBackend backend)
         {
             reason = error is ProbeFailure failure ? failure.Reason : "runtime_failure";
             if (error is ProbeFailure { Status: uint code }) status = $"0x{code:X8}";
+            propertyFailure = (error as ProbeFailure)?.PropertyFailure;
         }
         finally
         {
@@ -102,12 +113,21 @@ internal sealed class Probe(IProbeBackend backend)
             }
             if (backend.CreationAttempted)
             {
-                try { cleanup = backend.IsAbsent() ? "absent" : "present"; }
+                try
+                {
+                    absenceObservation = backend.IsAbsent() ? "absent" : "present";
+                    cleanup = absenceObservation;
+                }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
+                    absenceObservation = "unknown";
+                    absenceReason = error is ProbeFailure failure ? failure.Reason : "cleanup_absence_readback_failed";
+                    if (error is ProbeFailure { Status: uint code }) absenceStatus = $"0x{code:X8}";
                     cleanup = "unknown";
                     cleanupReason ??= "cleanup_absence_readback_failed";
                 }
+                // Keep the conservative legacy summary, but never erase the independent observation.
+                // Even an observed absence does not turn a failed deletion into a successful trial.
                 if (deleteFailed) cleanup = "unknown";
                 if (cleanup != "absent")
                 {
@@ -119,6 +139,8 @@ internal sealed class Probe(IProbeBackend backend)
         }
         return new("WVAC_SIGNER_CAPABILITY_PROBE_V1", passed ? "PASS" :
             backend.CreationAttempted ? "FAIL" : "NOT_EXECUTED", reason, status,
-            backend.CreationAttempted, cleanup, cleanupReason, cleanupStatus, true, results);
+            backend.CreationAttempted, cleanup, cleanupReason, cleanupStatus, true, results,
+            PropertyFailure: propertyFailure, AbsenceObservation: absenceObservation,
+            AbsenceReason: absenceReason, AbsenceStatus: absenceStatus);
     }
 }

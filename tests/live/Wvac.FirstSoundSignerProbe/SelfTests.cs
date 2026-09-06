@@ -54,6 +54,53 @@ internal static class SelfTests
             if (!rejected) throw new Exception("invalid child wire accepted");
             count++;
         }
+        // Call the same pure policy checks that NativeKey.ReadBack uses.
+        foreach ((string property, uint expected) in new (string, uint)[]
+                 { ("Export Policy", 0), ("Key Usage", 2), ("Key Type", 0), ("Length", 256) })
+        {
+            NativeKey.RequireDword(property, expected, expected);
+            count++;
+            FakeBackend policy = new() { ReadBackCheck = () =>
+                NativeKey.RequireDword(property, expected, expected + 1) };
+            Check(policy, r => r.Reason == "key_policy_readback_mismatch" && r.NativeStatus is null &&
+                r.PropertyFailure == new ProbePropertyFailure(property, expected, expected + 1) &&
+                policy.Signed.Count == 0 && policy.Deletes == 1 && r.AbsenceObservation == "absent");
+        }
+        NativeKey.RequireUiPolicy([1, 0, 0, 0, 2, 0, 0, 0]);
+        count++;
+        foreach ((byte[] value, string property, uint expected, uint actual) in
+                 new (byte[], string, uint, uint)[]
+                 {
+                     (new byte[7], "UI Policy.HeaderLength", 8, 7),
+                     (new byte[] { 0, 0, 0, 0, 2, 0, 0, 0 }, "UI Policy.Version", 1, 0),
+                     (new byte[] { 1, 0, 0, 0, 0, 0, 0, 0 }, "UI Policy.Flags", 2, 0),
+                 })
+        {
+            FakeBackend policy = new() { ReadBackCheck = () => NativeKey.RequireUiPolicy(value) };
+            Check(policy, r => r.Reason == "ui_policy_readback_mismatch" &&
+                r.PropertyFailure == new ProbePropertyFailure(property, expected, actual) &&
+                policy.Signed.Count == 0 && policy.Deletes == 1);
+        }
+        Check(new FakeBackend { FailAt = "delete" }, r => r.CapabilityVerdict == "FAIL" &&
+            r.Cleanup == "unknown" && r.CleanupReason == "delete" &&
+            r.CleanupStatus == "0x80090020" && r.AbsenceObservation == "absent");
+        Check(new FakeBackend { FailAt = "delete", Residue = true }, r => r.CapabilityVerdict == "FAIL" &&
+            r.Cleanup == "unknown" && r.AbsenceObservation == "present");
+        Check(new FakeBackend { FailAt = "delete", AbsenceFails = true }, r =>
+            r.CleanupStatus == "0x80090020" && r.AbsenceObservation == "unknown" &&
+            r.AbsenceReason == "exact_key_absence_unknown" && r.AbsenceStatus == "0x80090009");
+        Check(new FakeBackend
+        {
+            FailAt = "delete", AbsenceFails = true,
+            ReadBackCheck = () => NativeKey.RequireDword("Key Usage", 2, 0),
+        }, r => r.Reason == "key_policy_readback_mismatch" && r.NativeStatus is null &&
+            r.PropertyFailure == new ProbePropertyFailure("Key Usage", 2, 0) &&
+            r.CleanupStatus == "0x80090020" && r.AbsenceStatus == "0x80090009" &&
+            r.SignAttempts.Count == 0);
+        Check(new FakeBackend { FailAt = "preflight" }, r => r.AbsenceObservation == "not_checked");
+        Check(new FakeBackend { ReadBackCheck = () => throw new ProbeFailure("property_read",
+            0x80090029, new("Key Usage", null, null)) }, r => r.NativeStatus == "0x80090029" &&
+            r.PropertyFailure == new ProbePropertyFailure("Key Usage", null, null) && r.SignAttempts.Count == 0);
         return count;
 
         void Check(FakeBackend fake, Func<ProbeResult, bool> predicate)
@@ -71,6 +118,8 @@ internal static class SelfTests
         internal SignStage? WrongResultAt;
         internal bool Residue;
         internal bool ChildUncertain;
+        internal bool AbsenceFails;
+        internal Action? ReadBackCheck;
         internal int Deletes;
         internal List<SignStage> Signed = [];
         public bool OwnsKey { get; private set; }
@@ -84,7 +133,7 @@ internal static class SelfTests
         }
         public void Configure() => Step("configure");
         public void FinalizeKey() => Step("finalize");
-        public void ReadBack() => Step("readback");
+        public void ReadBack() { Step("readback"); ReadBackCheck?.Invoke(); }
         public SignResult SignInFreshProcess(SignStage stage)
         {
             Signed.Add(stage);
@@ -105,7 +154,12 @@ internal static class SelfTests
             if (ChildUncertain) throw new ProbeFailure("child_exit_unknown");
             Deletes++; Step("delete"); OwnsKey = false;
         }
-        public bool IsAbsent() { Step("absence"); return !Residue && !ChildUncertain; }
+        public bool IsAbsent()
+        {
+            if (AbsenceFails) throw new ProbeFailure("exact_key_absence_unknown", 0x80090009);
+            Step("absence");
+            return !Residue && !ChildUncertain;
+        }
         private void Step(string stage)
         {
             if (FailAt == stage) throw new ProbeFailure(stage, 0x80090020);
