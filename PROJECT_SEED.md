@@ -90,11 +90,12 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 ## Current Suggested Next Mode
 
-First Sound子process portの次は、独立診断`Wvac.FirstSoundSignerProbe`でPlatform provider／P-256の
-UI付き署名とfresh-process silent拒否を最小確認する。source準備とsynthetic検証だけを先行し、
-実鍵1個の作成・利用・削除とOwner画面は[`docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md`](docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md)
-のexact scopeを別途承認後に1回だけ実行する。診断PASSでも本人確認、trust/replay、本番authorityを
-証明したとは扱わず、既存S2／L0の無効状態を維持する。
+独立診断`Wvac.FirstSoundSignerProbe`の承認済み1回は、2026-09-06に
+`p256_support / 0x80090009`で鍵作成前に停止した。次は
+[`docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md`](docs/WVAC_FIRST_SOUND_SIGNER_PROBE.md)の
+`--query-p256-once`で、同provider／P-256のflags=0対応照会だけを別途承認後に1回比較する。
+準備とoffline検証は実provider成功を意味せず、既存の実鍵試験へ自動接続しない。
+既存S2／L0は無効、本人確認、trust/replay、本番authorityは未証明のまま維持する。
 
 Gate L0 A1はOwner本人確認署名のpacket／grant／verification／一回消費contractをsource-onlyで固定する。
 次の実行は、Windows Helloの本人確認UI、authoritativeなfresh evidence／exact target内部導出、およびCodexと

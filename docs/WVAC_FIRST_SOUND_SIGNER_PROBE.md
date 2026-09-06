@@ -1,6 +1,122 @@
 # First Sound署名機能の限定試験
 
-状態: **準備済みsource候補。実鍵・確認画面・実署名はNOT_EXECUTED。**
+状態: **限定試験1回は対応照会で停止。鍵作成・実署名はNOT_EXECUTED。
+flags=0の照会専用経路はsource準備済みであり、実機実行は別途承認待ち。**
+
+## 2026-09-06の観測と今回の切り分け
+
+失敗時source: `113768949914f3754e0c399ae403f70dae053931`。
+同taskでOwnerがexact scopeを承認し、hash照合済みbuildを1回実行した。
+provider openとhardware属性確認の後、
+`NCryptIsAlgSupported(provider, "ECDSA_P256", 0x40)`が`0x80090009`を返して停止した。
+元の限定結果をここに保持し、新しい比較結果で上書きしない。
+
+```json
+{"Schema":"WVAC_SIGNER_CAPABILITY_PROBE_V1","CapabilityVerdict":"NOT_EXECUTED","Reason":"p256_support","NativeStatus":"0x80090009","CreationAttempted":false,"Cleanup":"not_needed","CleanupReason":null,"CleanupStatus":null,"RetryProhibited":true,"SignAttempts":[],"ProductionAuthority":"NOT_PROVEN","HelloIdentity":"NOT_PROVEN","TrustedDisplayAndReplay":"NOT_PROVEN"}
+```
+
+provider照会はexecuted=true、鍵作成・確定・署名・削除は0回。process終了確認済み。
+同名鍵の不存在確認には未到達なので、この結果から同名鍵の不存在を主張しない。
+既存Windows Hello PINの使用はOwner確認済みであり、再登録を求めない。
+
+source照合ではprovider名、`ECDSA_P256`、Silent=0x40、`ncrypt.dll`の呼出先を確認した。
+handleはpointer幅の`nint`、文字列はUnicode、flagsは32-bit `uint`、戻り値は
+32-bit SECURITY_STATUSのbitを保持する`uint`で、`Check`は返された値をそのまま記録する。
+無関係なGetLastErrorを使っていない。別の引数型／戻り値処理の誤りは見つかっていない。
+[公式仕様](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptisalgsupported)は
+flags=0と`NCRYPT_SILENT_FLAG`を許容し、他のerrorがなければ非対応は`NTE_NOT_SUPPORTED`とする。
+[0x80090009はNTE_BAD_FLAGS](https://learn.microsoft.com/en-us/windows/win32/com/com-error-codes-4)である。
+したがってSilent指定と現providerの不一致が有力仮説だが、P-256非対応、Hello不可、TPM故障、
+Windows不具合は確定していない。旧失敗を再取得するための再試行は行わない。
+
+## 次に別途承認する、鍵を使わない照会1回
+
+既存診断の`--query-p256-once`は、`P256Query`だけを呼んで終了する独立入口である。
+`Probe.Run`、実鍵試験の途中停止、既存鍵open、hardware属性照会には接続しない。
+既存鍵試験のpreflightとsilent-before／silent-afterのSilentは変更していない。
+
+1. Windows x64／現在user／非管理者を確認。不適合ならAPIを呼ばない。
+2. `NCryptOpenStorageProvider(out handle, "Microsoft Platform Crypto Provider", 0)`を最大1回。
+3. 成功かつhandleが有効な場合だけ、`NCryptIsAlgSupported(handle, "ECDSA_P256", 0)`を最大1回。
+4. open成功で取得した非zero provider handleを`NCryptFreeObject`で最大1回解放して終了する。
+   [open失敗時はproviderがunload済み](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptopenstorageprovider)
+   なので、out値が非zeroでも後続APIを呼ばない。各APIのSECURITY_STATUSを独立に記録し、
+   解放失敗で元の照会失敗を上書きしない。process crash／強制終了時は明示解放の成功を主張しない。
+
+鍵作成／確定／署名／削除／列挙／既存鍵openは0回。別provider／algorithm／flagsへのfallbackはない。
+certificate／trust／raw TPM NV／driver／device／registry／service／security／audio／reboot操作もない。
+照会結果にかかわらず実鍵試験へ進まない。戻り値、固定provider／algorithm／flags、試行有無だけを出力し、
+handle値、PIN、秘密鍵、machine identifierを記録しない。
+
+flags=0はSilent要求を外すため、UI非表示を保証しない。Windows画面が出たらOwnerがキャンセルし、
+PIN入力、設定変更、再登録は行わない。AIは画面操作を代行しない。UI発生自体を停止事象として記録し、
+APIが成功を返しても「UIなしで照会成功」としない。キャンセルで戻らない場合を含め、起動から60秒で
+今回起動したprocessだけを終了し、追加10秒で終了を確認する。終了不明なら停止し、再起動も再試行もしない。
+診断自身はUIを監視しないため、UIの有無はOwner観測とAPI結果を分ける。
+
+実行前にclean/pushed source SHAと、このbuildのexe/dll/deps/runtimeconfigのSHA-256を固定・照合する。
+旧buildのhashとreviewを流用しない。次は承認後にCodexが使う固定の監視手順であり、今は実行しない。
+`$queryExe`は当該buildの検証済みexe絶対pathだけとする。確認待ちで別taskを作らず、
+照会開始から終了確認まで同じ親taskが所有する。
+
+```powershell
+# 別途exact-scope承認・4 fileのhash照合後だけ実行。引数やpathを別試験へ流用しない。
+$queryStart = [Diagnostics.ProcessStartInfo]::new($queryExe)
+$queryStart.UseShellExecute = $false
+$queryStart.CreateNoWindow = $true
+$queryStart.RedirectStandardOutput = $true
+$queryStart.RedirectStandardError = $true
+$queryStart.ArgumentList.Add('--query-p256-once')
+$queryChild = [Diagnostics.Process]::new()
+$queryChild.StartInfo = $queryStart
+$queryStarted = $false
+$queryKillAttempted = $false
+try {
+    if (-not $queryChild.Start()) { throw 'query_not_started' }
+    $queryStarted = $true
+    $queryOutput = $queryChild.StandardOutput.ReadToEndAsync()
+    $queryError = $queryChild.StandardError.ReadToEndAsync()
+    $queryCompleted = $queryChild.WaitForExit(60000)
+    if (-not $queryCompleted) {
+        $queryKillAttempted = $true
+        $queryChild.Kill()
+        if (-not $queryChild.WaitForExit(10000)) { throw 'query_exit_unknown_no_retry' }
+    }
+    if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($queryOutput, $queryError), 10000)) {
+        throw 'query_output_unknown_no_retry'
+    }
+    [pscustomobject]@{ CompletedWithinTimeout=$queryCompleted; ProcessExited=$true;
+        ExitCode=$queryChild.ExitCode; Output=$queryOutput.Result; Error=$queryError.Result } | ConvertTo-Json -Compress
+} finally {
+    if ($queryStarted -and -not $queryChild.HasExited -and -not $queryKillAttempted) {
+        $queryKillAttempted = $true
+        $queryChild.Kill()
+        if (-not $queryChild.WaitForExit(10000)) { throw 'query_exit_unknown_no_retry' }
+    }
+    $queryChild.Dispose()
+}
+```
+
+process未終了、timeout、UI発生、malformed／不足出力、非0 exit、API errorは比較全体の成功にしない。
+`P256QueryResult.Verdict=PASS`は3 APIが0を返した範囲だけで、UI観測や署名能力は含まない。
+照会0／終了・解放確認／UIなしが揃えば、この条件でのP-256対応を記録する。
+旧試験からの環境変化は未統制であり、今回はhardware属性照会も省くため、flagsだけが唯一の原因と断定しない。
+根拠を評価した後だけ、元の鍵試験の対応照会行に限定した修正を検討する。
+`NTE_NOT_SUPPORTED`は非対応結果として、`NTE_BAD_FLAGS`や他errorとは分離する。
+どの失敗でもerrorを無視して先へ進まず、自動再試行しない。代替案は比較を見送り未証明を保持すること。
+実鍵作成・保護UI・本人署名・cleanup・Hello本人証明・First Sound本番実行は引き続きNOT_PROVEN。
+
+offline検証は同じ照会coreへ渡すAPI引数と順序、guard前停止、open／query／free失敗、
+元error保持、一度限り呼出しを記録用fakeで確認する。別のsource契約testで3つだけのnative import、
+実adapterの引数転送、CLI終了分岐、鍵試験のSilent維持を確認する。これらは実provider成功証拠ではない。
+
+2026-09-06の当候補offline検証: Release buildはwarning/error 0、`--selftest`は42件PASS
+（既存27件＋照会15件）、`tests/first-sound-signer-query-contract.test.mjs`は3件PASS。
+照会専用実機commandはNOT_EXECUTED。旧署名試験のbuild／reviewは当候補へ流用しない。
+
+---
+
+以下は元の実鍵試験仕様である。上記照会の承認には含まれず、前回の承認も再使用できない。
 
 First Soundへの実接続を増やす前に、候補providerが「確認を伴う署名」と「別processからの
 無操作署名の拒否」を両立するかだけを確認する。既存のWindows Hello PIN設定は変更しない。

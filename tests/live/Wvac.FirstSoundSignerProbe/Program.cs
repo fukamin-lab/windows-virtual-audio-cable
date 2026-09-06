@@ -37,6 +37,12 @@ internal static class Program
                 { status = "PASS", tests = count, scope = "synthetic_only", realOperationsPerformed = false }));
                 return 0;
             }
+            if (args.SequenceEqual(["--query-p256-once"]))
+            {
+                P256QueryResult result = P256Query.RunNative();
+                Console.WriteLine(JsonSerializer.Serialize(result));
+                return result.Verdict == "PASS" ? 0 : 2;
+            }
             if (args.SequenceEqual(["--run-single-probe"]))
             {
                 NativeKey.RequireExecutionContext();
