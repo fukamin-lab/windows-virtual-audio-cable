@@ -17,7 +17,17 @@
 
 独立reviewでは主failure・削除failure・不存在観測の分離、元handle削除1回、child終了不明時の抑止を確認。
 旧手順の削除Silent記述が現候補と混同される点を指摘され、履歴として明示した。
-残留readerとrunnerの最終review結果は下記へ追記する。
+残留readerとrunnerを含むcommit `0df6234977bb2628631e07d4582ba97ee9c2b897`の最終独立reviewは、
+blocking/major指摘なし。固定対象・read-only API・absence判定・handle解放・入口分離・
+hash照合・timeout終了・再試行禁止を確認し、source候補を受入可能と判定した。
+PowerShell構文検査と引数なしの案内表示も成功し、実行markerは未作成である。
+現在のlaunch contextはWindows/x64/非管理者をread-only確認済み。
+最終追記は文書だけであり、上記sourceの検証結果を再利用する。
+
+準備済みbuildの4 fileとrunnerのSHA-256は`out/signer-residual-inspection/build-manifest.json`へ固定し、
+全hashの再照合が一致した。manifest SHA-256は
+`25B95F7F3CE3BA96AC0242D488CCCBDBC2BFC87C5DCAE43B206A5F3E06BBD760`。
+buildは上記source commitに対応する。manifestは実機実行の承認を意味しない。
 
 ## 既存ログの再利用
 

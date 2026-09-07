@@ -2,6 +2,10 @@
 
 状態: **DRAFT / SOURCE-ONLY / RESIDUAL UNRESOLVED / NO LIVE AUTHORITY**
 
+2026-09-07追記: 指定PR commitのWindows build・C# selftestと、その後の残留確認準備は
+[`WVAC_SIGNER_WINDOWS_VALIDATION.md`](WVAC_SIGNER_WINDOWS_VALIDATION.md)に記録する。
+下記の「未実施」は2026-09-06のPR作成時点の記録。実機の残留は依然未解決である。
+
 ## 結論
 
 署名試験の再実行ではなく、原因を隠していた既存コードを修正する。
