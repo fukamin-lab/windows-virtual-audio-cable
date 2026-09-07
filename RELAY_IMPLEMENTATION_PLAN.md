@@ -385,13 +385,41 @@ policyの実測を得てから現在方式の継続可否を判断する。CLI s
 `FUNCTIONAL_ALPHA_PASS`前はChappyJoinをread-only参照に限定し、既存VB-CABLE A+B V1 backendを
 変更しない。PASS後、次のdrop-in routeをsource/specと実際のUI設定で照合する。
 
+2026-09-07にprivate `fukamin-lab/ChappyJoin`のGitHub main
+`c3f166d613b368f1b628fc9f8e9a847126c84d0a`をread-only照合した。
+ローカル`meeting-copilot`は古い別snapshotであり、以下はremoteのREADME、
+`docs/CURRENT_WORKSPACE_JA.md`、`docs/OWNER_LOCAL_QUICK_START_JA.md`と現行C#実行経路に基づく。
+動作版、成功package、profile、ログイン、保存設定、音声経路には触れていない。
+
+現在の案内は`Start.cmd → 2`、初期設定は`3`。Edge BetaのChatGPTとChromeのZoom、VB-CABLE A+Bを使用する。
+current資料が示す通常package `recovery-candidate-20260906-222300-e1c203`は起動・正常終了確認まで。
+実会話と復旧後の会話成功は前の`recovery-candidate-20260906-202107-653825`に属する。
+新packageの会話、Windows再ログイン、長時間安定性へ成功範囲を拡張しない。今回の独立実機確認は0回。
+
+| 実際の変更対象（ChappyJoin側、今回は未編集） | 現在の依存とWVAC接続時の要件 |
+| --- | --- |
+| `eng/owner-local-package/Start.ps1` → `src/dotnet/ChappyJoin.OwnerLocal/Program.cs` → `BetaCandidateWorkflow` | 起動前2標本確認から`GateAAudioBaselineEvaluator`を通り、`FindCableB(baseline)`を実際に使用。選択したCable構成をこの一連の入口へ一貫して渡す必要がある |
+| `BetaCandidateAudio.FindCableB`／`Update` | Active renderの`CABLE-B Input (VB-Audio Virtual Cable B)`完全一致1件を選び、専用Betaの3つのapp出力roleへ保存・read back。WVAC B Playbackへの安全な選択と保存済み出力の再照合が必要 |
+| `BetaCandidateSessions` | 検証済みBeta親子processだけを扱い、現在sessionの同じVB名称と出力policyを満たさなければmute。WVAC対応は出力先検出とこの解除条件を同時に整合させる。単純文字列置換や名称偽装は禁止 |
+| `OwnerLocalPolicy`／`GateAAudioBaselineEvaluator`／`VbCableRoleResolver` | A/B各render/captureをVB名称で初期候補化し、flow、Active、distinct endpoint、instance/container lineage、freshness、6 default非重複を再照合する。WVACのdriver/device帰属を根拠とする4 roleの一意な候補化が必要 |
+| `BetaCandidateWorkflow`の終了・復旧と操作案内 | 出力先は専用Betaに保持される。通常終了／異常後の再起動で選択構成と現在endpointを再照合し、旧VB設定や古いWVAC IDへ戻さない。案内と保存結果も選択構成に合わせる |
+
+再利用できるのは4 roleの意味、freshな二重readback、既定不変、process所有の検証、
+出力設定後の再照合、fail-muted、終了・復旧処理の考え方。ChappyJoin固有処理をWVAC driverへ移植しない。
+VB-CABLEとWVACの併存時は利用構成を明示固定し、同名・重複・欠落・wrong flow・帰属不明なら
+送信をmuteしたまま停止する。名前だけで混ぜ合わせたり自動fallbackしたりしない。
+
 1. Zoom output → WVAC A Playback
 2. WVAC A Recording → ChatGPT input
 3. ChatGPT output → WVAC B Playback
 4. WVAC B Recording → Zoom input
 
-ChappyJoinのsource/spec変更が必要なら、このrepositoryから変更せず、別repository判断をOwnerへ求める。
-変更不要なら、exact WVAC artifactとroute、外部送信範囲、meeting/account、mute、rollbackをまとめた
+今回の照合でChappyJoinのsource/spec変更が必要と分かった。このrepositoryからは実装せず、
+単体合格後にChappyJoinの変更・検証用build・実機接続を別途扱う。
+接続時の受入は、併存環境で選択した4 roleのみを使うこと、app出力と入力のreadback、
+mute／解除が選択経路と所有processだけに作用すること、双方向会話で混線／loop／停止後音残りがないこと、
+正常終了・再起動・異常後復旧で保存先を再検証すること、通常／既定音声と従来構成へ戻せること。
+exact WVAC artifactとroute、外部送信範囲、meeting/account、mute、rollbackをまとめた
 別のOwner承認後に、real ChatGPT Voice + Zoomでshort、次に5 real monotonic minutesを各1回実行する。
 結果はWVAC Functional Alphaと分離し、provider成立、両方向、混線／loop／残留、rollbackを報告する。
 

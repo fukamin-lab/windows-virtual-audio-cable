@@ -111,3 +111,17 @@ driver、audio、Windows Hello設定、TPM初期化は操作しない。元の�
 API上はopenしたhandleから削除でき、元handle喪失を技術的削除不能とは扱わない。
 [NCryptDeleteKey](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptdeletekey)と
 [NCryptOpenKey](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptopenkey)を2026-09-07に確認した。
+
+## 最終固定と統合対象
+
+今回採用source commit: `510ef0a`（full SHAはlocal manifest）。このcommitでReleaseを再buildし、
+selftest72件PASS。manifest SHA-256:
+`704028CFE55302723FC3880C232A246DB1F7806BDC936B82D6E7408589D8FCFD`。
+6 fileのhash再照合一致、Windows x64／非管理者、reader process 0、実行marker未作成を確認した。
+この後の計画・記録だけの変更で再buildはせず、このsourceに固定した候補を使う。
+
+最終独立reviewはblocking／major指摘なし。PowerShell構文・引数なし案内もPASS。
+PR #1のheadから既存検証commitを継承した履歴を、追加修正とともに同PR／private mainへ統合する。
+署名／鍵読取り／削除・driver・audio・ChappyJoin実機検証は今回NOT_EXECUTED、CIはworkflow未設定。
+First Sound比較・ChappyJoin現行mainの接続差分は`RELAY_IMPLEMENTATION_PLAN.md`7.1節・8節へ集約した。
+残留はUNKNOWNであり、Gitのclean／同期をcleanup完了やtask rotation条件にしない。
