@@ -2,6 +2,35 @@
 
 状態: ソース検証済み / 残留未解決 / 新規署名試験禁止。Git統合結果は末尾参照。
 
+## 承認済み読取り1回の実結果（2026-09-07）
+
+Ownerの「実行してよい」により、source `510ef0a`、資料HEAD `037f085`、下記manifestを
+再照合し、固定readerを1回だけ実行した。承認はこの1回で消費済み。再実行・削除は未承認。
+
+- `Presence=present`。固定provider／現在user／固定名の鍵は現在存在する。
+- Export Policy=0、Key Usage=2、Key Type=0、Length=256、UI Policy.Version=1、Flags=2。
+  今回の数値は期待値と一致したが、過去の作成handleでの不一致を訂正する証拠ではない。
+- Algorithm Nameは`unexpected_algorithm`。取得API自体のerrorではなく、
+  UTF-16の`ECDSA_P256`＋終端NULとのbyte完全一致を満たさなかった。
+  現readerは不一致の文字列・byte長を保存しないため、実際の名前や表現差はこの結果から復元できない。
+- `ECCPUBLICBLOB`の72-byte、P-256 ECDSA header、32-byte座標長の検査を通り、現在の公開鍵digestを取得した。
+  digestはGit無視のlocal `out/signer-residual-inspection/result.json`にだけ保持する。
+  Algorithm Nameの不一致を上書きせず、過去の作成時所有証明にも使わない。
+- key/providerのFreeStatusは両方`0x00000000`。timeoutなし、reader exitCode=2、processExited=true、
+  終了後の同probe processは0。`Complete=false`を維持する。
+- UIの有無はこの結果に記録されていない。process終了をprovider内部UI終了の証明にしない。
+- 鍵作成・署名・削除・全鍵列挙・Windows／driver／audio／ChappyJoin変更は0回。
+
+一次仕様ではAlgorithm Nameは終端NUL付きUnicode識別子であり、登録済み識別子も許容される。
+したがって不一致だけで「別方式の鍵」「鍵破損」とは断定しない。
+[Microsoft Key Storage Property Identifiers](https://learn.microsoft.com/en-us/windows/win32/seccng/key-storage-property-identifiers)
+
+次の不足は、現在のAlgorithm Nameの具体的な値／長さ。再観測する場合は先に既存readerの
+この診断不足だけをsource/testで直し、新しい対象固定と別承認が必要である。
+現時点で削除条件を確定せず、対象を保持する。署名再試験、flags fallback、既存marker削除は行わない。
+元handleは既に失われているがAPI上の再openは可能。一方、現在対象の削除にはOwnerの新しい
+対象指定が必要であり、現在digestは過去の所有証明不足を解消しない。
+
 ## 現在採用する候補（2026-09-07、incidentを所有する親で照合）
 
 既存PRと検証commit `ffc9c68b374995b91690029e40f3e94bf68bb1d4`を再利用した。

@@ -311,6 +311,11 @@ Ownerは画面を観測しておらずUIの有無は不明で、追加回答待�
 process終了済み、鍵残留はunknown。今は追加鍵操作・再試行・名前だけによる復旧削除を行わず、
 残留状態の安全な解決に必要な対象同定と別scope判断を先にする。既存のproduction blockerを解除しない。
 
+2026-09-07の別承認による固定読取り1回では、現在の同名鍵存在、数値policy一致、公開鍵digest取得、
+handle解放とprocess終了を確認した。Algorithm Nameの比較不一致で`Complete=false`、具体名は未記録。
+過去の作成時不一致・所有証明不足は解消していない。残留未解決のまま保持し、追加読取り・削除・署名へ
+進まない。結果と次の不足は`docs/WVAC_SIGNER_WINDOWS_VALIDATION.md`冒頭に固定する。
+
 A1はその前半のauthorization contractをsource-onlyで固定する。First Sound専用packetはS2／S1／S0の
 source、S0 manifestと3 artifact、fresh pair、現在のrecovery-access確認文、対象、12操作と逆操作、
 Windows Hello方式、期限、`maxRuns=1`を署名対象に含める。verifierはcaller suppliedの時刻／確認digest／

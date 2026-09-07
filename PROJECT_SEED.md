@@ -101,7 +101,9 @@ API結果に基づき対応照会行だけをflags=0へ修正したbuildで、�
 今は新たな署名試験より残留状態の安全な解決を優先する。追加鍵操作・再試行・名前だけによる復旧削除は行わない。
 2026-09-07の指示でPR #1と既存Windows検証を再利用し、診断改善と固定鍵の読取り候補を準備した。
 削除flags=0は保留してSilentを維持する。新候補のbuild・selftest72件・関連test14件はPASS、
-実鍵読取りは未実行。対象・回数・UI・timeout・終了確認・実行対象は
+その後の新しい承認で固定読取りを1回実行し、現在の鍵存在・数値policy一致・公開鍵digest取得・
+handle解放・process終了を確認した。Algorithm Nameのbyte比較は不一致で具体値は未記録、
+`Complete=false`、残留未解決。追加読取り・削除・署名は未承認。対象と実結果は
 [`docs/WVAC_SIGNER_WINDOWS_VALIDATION.md`](docs/WVAC_SIGNER_WINDOWS_VALIDATION.md)へ固定する。
 First Soundの二方式比較とChappyJoin read-only接続調査は現行RELAYへ集約し、
 本人確認／一回消費保護の変更や、動作版ChappyJoinの変更・実行を自動採用しない。
