@@ -4,7 +4,7 @@ internal static class SelfTests
 {
     internal static int Run()
     {
-        int count = P256QueryTests.Run();
+        int count = P256QueryTests.Run() + ResidualInspectionTests.Run();
         Check(new FakeBackend(), r => r.CapabilityVerdict == "PASS" && r.Cleanup == "absent");
         foreach (string point in new[] { "preflight", "create", "configure", "finalize", "readback",
                      "silent-before", "cancel", "approve", "silent-after" })

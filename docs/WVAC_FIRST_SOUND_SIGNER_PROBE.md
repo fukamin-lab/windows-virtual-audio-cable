@@ -4,6 +4,11 @@
 元handleによる削除1回もNTE_BAD_FLAGSで失敗し、鍵残留はunknown。process終了済み。
 追加の鍵操作・再試行・名前だけによる復旧削除は禁止。**
 
+2026-09-07のsource検証と残留確認の準備は
+[`WVAC_SIGNER_WINDOWS_VALIDATION.md`](WVAC_SIGNER_WINDOWS_VALIDATION.md)を参照。
+PR #1の削除flags=0は未実行の候補であり、以下の過去の承認を使用できない。
+残留の読取り専用入口を準備したが、実機では未実行。鍵残留は引き続き未解決である。
+
 ## 修正後の実鍵試験結果と残留の可能性
 
 Ownerの新しい「実行してよい」を受け、資料HEAD `6838f08afe019e50c19ab335630c3794649d0213`、
@@ -91,7 +96,7 @@ flags=0ではこの環境・条件のP-256対応が確認でき、旧フラグ�
 この承認済み照会は終了済みで、再試行・実鍵試験への自動接続は行わない。
 
 このAPI結果に基づき、元の`NativeKey.Preflight`にある対応照会のflagsだけを0へ修正した。
-`Check`による非0結果での停止、鍵open／公開鍵export／property read／削除のSilent、
+当時のsourceでは`Check`による非0結果での停止、鍵open／公開鍵export／property read／削除のSilent、
 特に署名のsilent-before／silent-afterは維持する。条件変更後の実鍵試験はNOT_EXECUTEDで、
 そのbuildとexact scopeを固定した別承認が必要である。UI非表示や実鍵作成の成功を先取りしない。
 
@@ -226,7 +231,7 @@ P-256対応という過去の観測だけを本人確認の証明にしない。
 - `--run-single-probe`は下記のexact scope承認後だけ実行する。開始画面のボタンは誤起動防止であり、
   本番承認を認証する仕組みではない。child用入口も試験用で、実行authorityとして再利用しない。
 
-## 別途承認する操作
+## 過去の試験操作（履歴のみ・再実行の承認ではない）
 
 1. `NCryptOpenStorageProvider`、hardware属性とP-256対応（`NCryptIsAlgSupported`のflags=0）、固定鍵名の不存在をread-only確認。
    対応照会でもUI非表示を保証しない。想定外の画面が出た場合はOwnerが入力せずキャンセルし、試験を止める。
@@ -245,6 +250,9 @@ P-256対応という過去の観測だけを本人確認の証明にしない。
    P-256の固定64-byte bufferを使い、署名size照会のための追加SignHashは行わない。
 5. 子process終了を確認し、**今回の作成成功で得た元のhandle**から`NCryptDeleteKey`を
    `NCRYPT_SILENT_FLAG`付きで**最大1回**実行。固定鍵名の不存在をread-backして終了。
+
+上記5は失敗した旧コードの操作。PR #1の現候補は削除だけをflags=0へ変更する。
+UIが出る可能性と削除成功は未確認で、旧承認は無効。新規署名試験は再開しない。
 
 最初の失敗で後続署名を止め、作成した鍵の後片付けへ進む。silent childは15秒、UI childは120秒で
 timeoutとし、所有するchildだけを終了して終了確認する。key確定のWindows画面はOwnerが完了または
@@ -284,7 +292,7 @@ dotnet build tests/live/Wvac.FirstSoundSignerProbe/Wvac.FirstSoundSignerProbe.cs
 $probe = '.\tests\live\Wvac.FirstSoundSignerProbe\bin\Release\net10.0-windows10.0.26100.0\win-x64\Wvac.FirstSoundSignerProbe.exe'
 & $probe --selftest
 & $probe --plan
-# 上記exact scopeとreview済みbuildのhashを確認して承認後にだけ1回実行:
+# 履歴上の入口。今回の調査で実行禁止。旧scope/承認は利用不可:
 # & $probe --run-single-probe
 ```
 

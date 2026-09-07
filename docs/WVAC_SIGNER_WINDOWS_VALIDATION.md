@@ -1,0 +1,85 @@
+# WVAC署名候補のWindows検証と残留確認の準備
+
+状態: ソース検証済み / 残留未解決 / 新規署名試験禁止 / main未統合。
+
+## 検証したもの
+
+- Draft PR #1のheadは指定commit `1f6bc480dcac4eca36e6cca376fba1512af14017`。
+- baseはローカルmainと同じ`a0939845c4a35047d2d070d119297692d518a001`。
+- canonical mainと既存incident worktreeは開始時clean。reset、stash、既存fileの上書きなし。
+- 別worktree `wvac-signer-validation-20260907`、branch `codex/wvac-signer-validation-20260907`で検証。
+- 添付ZIPの5変更fileは改行をLFへ正規化した全文がPRと一致。ZIPを既存worktreeへ展開していない。
+- Windows x64 / .NET SDK 10.0.400 / Node 22.14.0。
+- 指定commitそのもの: Release build警告0・error0、C# selftest **60/60 PASS**、source-contract **12/12 PASS**。
+- 残留読取り準備追加後: Release build警告0・error0、C# selftest **72/72 PASS**、source-contract **14/14 PASS**。
+- 実行したexe引数は`--selftest`のみ。provider/key/UIへの新しい実機呼出しは0。
+- driver/audio/S2全体の再build・再試験は変更範囲外で未実施。
+
+独立reviewでは主failure・削除failure・不存在観測の分離、元handle削除1回、child終了不明時の抑止を確認。
+旧手順の削除Silent記述が現候補と混同される点を指摘され、履歴として明示した。
+残留readerとrunnerの最終review結果は下記へ追記する。
+
+## 既存ログの再利用
+
+既存incident worktree `9373/windows-virtual-audio-cable`の
+`out/first-sound-signer-flags-zero/single-key-result.json`を読み戻した。
+sourceは`c74013c675f2fac6723cc118daeaecfed0d9731b`、executionCount=1、signAttempts=0、
+exitCode=2、processExited=true、activeProbeProcesses=0、
+reason=`key_policy_readback_mismatch`、cleanup=`unknown`、cleanupStatus=`0x80090009`。
+これは当時の終了記録で、現在の鍵存在を示す観測ではない。
+
+失敗項目の値と作成時公開鍵digestは記録されていない。新しい読取りで過去の値・所有証明を補完しない。
+UI未観測はそのまま保持し、Ownerへの再質問や署名再試験は行わない。
+
+## 今回用意した読取り（未実行）
+
+対象はこのWindows端末の現在user・非管理者process、provider
+`Microsoft Platform Crypto Provider`、鍵名`WVAC.FirstSoundSignerProbe.V1`の既存対象1個だけ。
+
+`ResidualInspection.cs`の専用入口`--inspect-residual-once`は次だけを実行する。
+
+1. Windows/x64/非管理者をAPI呼出し前に確認。
+2. `NCryptOpenStorageProvider` flags=0を最大1回。
+3. `NCryptOpenKey` legacy=0、flags=0x40 (Silent / CurrentUser)を最大1回。
+4. `NTE_BAD_KEYSET`だけを不在とする。他error・handle欠落はunknown。
+5. 存在時、同じhandleからExport Policy、Key Usage、Key Type、Length、Algorithm Name、UI Policyを各1回、Silentで読む。
+   不一致値は保持し、読取errorや不正長も別に残す。UI Policyは数値headerだけを出し、文字列pointerを辿らない。
+6. 同じhandleで`ECCPUBLICBLOB`を固定72-byte bufferへ最大1回、Silentで取得し、公開鍵SHA-256だけを出す。
+7. 成功openで所有したkey/provider handleを各最大1回解放し、解放statusを独立記録する。
+
+鍵作成・署名・削除・設定変更・全鍵列挙・別provider・別名鍵・raw TPM APIは入口に存在しない。
+`Complete=true`は読取りとhandle解放の完了だけで、鍵削除・残留解決・署名方式成功を意味しない。
+`HistoricalOwnership=NOT_PROVEN`は固定。現在の公開鍵digestを過去の作成証明にしない。
+
+実行候補は`Invoke-SignerResidualInspection.ps1 -ExecuteReviewedInspection`。
+引数なしは定数の案内だけで、実機APIも実行記録作成もない。
+runnerは固定4 build fileと自身のSHA-256をlocal manifestで照合してから固定入口を起動する。
+15秒でtimeout、所有するreader processだけを終了し最大5秒の終了確認。出力drainは各最大2秒。
+一度実行開始を試みた後は同じrunnerの再実行を拒否する。markerを消して再試行してはならない。
+結果はGit無視の`out/signer-residual-inspection/result.json`へ保存する。
+
+## 実機操作の判断と停止条件
+
+推奨はまず**この読取り1回だけ**を新しく承認して対象を確定すること。
+今回はcode/build/selftest/review/manifest準備まで。旧承認は使用せず、実機入口は実行しない。
+
+SilentはUI抑止要求だが、この端末での無表示を保証しない。想定外UIが出たら本人は入力せずキャンセルする。
+timeout、process終了不明、API error、不正な出力・長さ、公開鍵取得失敗、handle解放失敗では停止し、
+unknown/未解決を保持する。flags fallback、再試行、削除への自動移行はない。
+リスクはprovider内の読取り処理・一時handle・想定外UIまたは待機であり、永続鍵の変更は要求しない。
+driver、audio、Windows Hello設定、TPM初期化は操作しない。元の残留状態はこの読取りでは変更しない。
+
+- **absentかつ読取り・解放完了:** 現在不在の証拠として残留状態を更新可能。過去の削除API成功へは書き換えない。
+- **presentかつ属性とdigest取得完了:** その現在の対象を新しい削除対象として本人へ提示する。
+  回収候補は、fresh reopenでprovider/current-user/nameと取得済みdigest・属性を再照合し、
+  同じhandleへ`NCryptDeleteKey(..., 0)`を最大1回、続けて固定名の不存在を最大1回確認する操作。
+  削除UIが出る可能性があり、秘密鍵は非exportのため削除は取り消せない。
+  digestがまだ不明なので、この不可逆操作の承認や実装確定を先取りしない。
+- **unknown/一部読取り失敗:** 不在・回収済みにせず、得られた値と不足項目を残して止める。
+
+代替は隔離保持である。ただし残留未解決のままで、完了または安全な引継ぎとは呼ばない。
+現在の対象を削除する判断と、過去から同じ鍵であるとの証明は別である。
+
+API上はopenしたhandleから削除でき、元handle喪失を技術的削除不能とは扱わない。
+[NCryptDeleteKey](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptdeletekey)と
+[NCryptOpenKey](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptopenkey)を2026-09-07に確認した。

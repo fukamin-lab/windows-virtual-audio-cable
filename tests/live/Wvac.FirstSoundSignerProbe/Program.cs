@@ -37,6 +37,12 @@ internal static class Program
                 { status = "PASS", tests = count, scope = "synthetic_only", realOperationsPerformed = false }));
                 return 0;
             }
+            if (args.SequenceEqual(["--inspect-residual-once"]))
+            {
+                ResidualResult result = ResidualInspection.RunNative();
+                Console.WriteLine(JsonSerializer.Serialize(result));
+                return result.Complete ? 0 : 2;
+            }
             if (args.SequenceEqual(["--query-p256-once"]))
             {
                 P256QueryResult result = P256Query.RunNative();
