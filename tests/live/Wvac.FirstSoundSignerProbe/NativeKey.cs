@@ -140,10 +140,9 @@ internal sealed class NativeKey(nint window) : IProbeBackend, IDisposable
         _deleteAttempted = true;
         // The original successful creation handle stays owned until this one delete.
         // Never reopen by name to delete, retry deletion, or remove a colliding key.
-        // Source-only candidate: this provider rejected SILENT with NTE_BAD_FLAGS.
-        // Zero is documented, but can show UI and is NOT a proven cleanup on this machine.
-        // A new reviewed scope is required; never use this as a name-based recovery path.
-        uint status = Api.NCryptDeleteKey(_key, 0);
+        // Keep existing behavior. The flags=0 proposal is deferred pending a separately
+        // reviewed UI/cancellation/termination scope; no retry is authorized here.
+        uint status = Api.NCryptDeleteKey(_key, Silent);
         if (status == 0) _key = 0; // Delete also frees the handle on success.
         Check(status, "owned_key_delete");
     }

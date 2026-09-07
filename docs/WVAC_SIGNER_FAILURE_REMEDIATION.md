@@ -1,10 +1,16 @@
 # WVAC signer failure: source remediation, not another live trial
 
-状態: **DRAFT / SOURCE-ONLY / RESIDUAL UNRESOLVED / NO LIVE AUTHORITY**
+状態: **診断改善採用 / 削除flags=0保留 / SOURCE-ONLY / RESIDUAL UNRESOLVED / NO LIVE AUTHORITY**
 
 2026-09-07追記: 指定PR commitのWindows build・C# selftestと、その後の残留確認準備は
 [`WVAC_SIGNER_WINDOWS_VALIDATION.md`](WVAC_SIGNER_WINDOWS_VALIDATION.md)に記録する。
 下記の「未実施」は2026-09-06のPR作成時点の記録。実機の残留は依然未解決である。
+
+現在の採否: A（設定不一致と主failure・削除・不存在観測の分離）は採用。
+B（削除flags=0）は保留し、実装は従来のSilentへ戻した。一般API仕様の0許容と
+照会成功だけでは、この鍵の削除成功、UIキャンセル、待機中の安全な終了を証明できない。
+元handleを持つ親を強制終了すると回収不明になるため、新たな削除scopeを固める前には採用しない。
+これはSilent再試験の許可ではない。以下の3節は元PRの提案履歴であり、現在の実装条件ではない。
 
 ## 結論
 
@@ -49,7 +55,7 @@ API失敗はNativeStatusへそのまま保持し、property名も失わない。
 観測がabsentでも、削除APIが失敗した試験をPASSに変えない。
 これらは診断JSON V1への追加フィールドであり、旧観測の値を補完するものではない。
 
-### 3. 削除のフラグはAPIごとに扱う
+### 3. 削除のフラグはAPIごとに扱う（元PR提案・現在保留）
 
 `NCryptDeleteKey(_key, Silent)`を、source候補として`NCryptDeleteKey(_key, 0)`へ限定変更。
 MicrosoftのAPI仕様は0を許容し、フラグがprovider依存であることを説明している。

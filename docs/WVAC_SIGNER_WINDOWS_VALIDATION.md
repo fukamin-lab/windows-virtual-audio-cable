@@ -1,6 +1,22 @@
 # WVAC署名候補のWindows検証と残留確認の準備
 
-状態: ソース検証済み / 残留未解決 / 新規署名試験禁止 / main未統合。
+状態: ソース検証済み / 残留未解決 / 新規署名試験禁止。Git統合結果は末尾参照。
+
+## 現在採用する候補（2026-09-07、incidentを所有する親で照合）
+
+既存PRと検証commit `ffc9c68b374995b91690029e40f3e94bf68bb1d4`を再利用した。
+主failure・設定不一致・削除error・存在観測の分離、および固定鍵のread-only readerを採用する。
+削除flags=0は別の動作変更として保留し、`NativeKey.DeleteOwnedKey`はSilentに戻した。
+これは失敗した削除や署名試験の再実行許可ではない。
+runnerは同梱Windows SDK／WinRT DLLを含む6 fileと自身を照合するよう修正した。
+
+この変更後のWindows Release buildは警告0・error0、C# selftest **72/72 PASS**、
+関連source-contract **14/14 PASS**。実行引数は`--selftest`だけで、追加provider/key呼出し0。
+既存ローカル試験結果を読み戻したが、鍵の実存在は新たに観測していない。
+以下の以前の4-file manifestとhashは履歴であり、現在候補へ流用しない。
+現在の実行対象はincident worktree `9373/windows-virtual-audio-cable`内のRelease build、
+同worktreeの`out/signer-residual-inspection/build-manifest.json`とrunnerで固定する。
+manifestはsource commit、6 file、runnerをbindする実体照合用で、Owner承認そのものではない。
 
 ## 検証したもの
 
@@ -63,7 +79,7 @@ UI未観測はそのまま保持し、Ownerへの再質問や署名再試験は�
 
 実行候補は`Invoke-SignerResidualInspection.ps1 -ExecuteReviewedInspection`。
 引数なしは定数の案内だけで、実機APIも実行記録作成もない。
-runnerは固定4 build fileと自身のSHA-256をlocal manifestで照合してから固定入口を起動する。
+現在のrunnerは固定6 build fileと自身のSHA-256をlocal manifestで照合してから固定入口を起動する。
 15秒でtimeout、所有するreader processだけを終了し最大5秒の終了確認。出力drainは各最大2秒。
 一度実行開始を試みた後は同じrunnerの再実行を拒否する。markerを消して再試行してはならない。
 結果はGit無視の`out/signer-residual-inspection/result.json`へ保存する。
@@ -76,15 +92,17 @@ runnerは固定4 build fileと自身のSHA-256をlocal manifestで照合して�
 SilentはUI抑止要求だが、この端末での無表示を保証しない。想定外UIが出たら本人は入力せずキャンセルする。
 timeout、process終了不明、API error、不正な出力・長さ、公開鍵取得失敗、handle解放失敗では停止し、
 unknown/未解決を保持する。flags fallback、再試行、削除への自動移行はない。
+readerのprocess終了はOS provider内部の処理やUIの終了証明ではない。
+timeout後にUIが残った場合も本人が入力せずキャンセルし、終了不明を成功へ昇格しない。
 リスクはprovider内の読取り処理・一時handle・想定外UIまたは待機であり、永続鍵の変更は要求しない。
 driver、audio、Windows Hello設定、TPM初期化は操作しない。元の残留状態はこの読取りでは変更しない。
 
 - **absentかつ読取り・解放完了:** 現在不在の証拠として残留状態を更新可能。過去の削除API成功へは書き換えない。
 - **presentかつ属性とdigest取得完了:** その現在の対象を新しい削除対象として本人へ提示する。
-  回収候補は、fresh reopenでprovider/current-user/nameと取得済みdigest・属性を再照合し、
+  将来の回収検討候補は、fresh reopenでprovider/current-user/nameと取得済みdigest・属性を再照合し、
   同じhandleへ`NCryptDeleteKey(..., 0)`を最大1回、続けて固定名の不存在を最大1回確認する操作。
   削除UIが出る可能性があり、秘密鍵は非exportのため削除は取り消せない。
-  digestがまだ不明なので、この不可逆操作の承認や実装確定を先取りしない。
+  digestがまだ不明で、削除flags=0も保留中なので、この不可逆操作の承認や実装確定を先取りしない。
 - **unknown/一部読取り失敗:** 不在・回収済みにせず、得られた値と不足項目を残して止める。
 
 代替は隔離保持である。ただし残留未解決のままで、完了または安全な引継ぎとは呼ばない。

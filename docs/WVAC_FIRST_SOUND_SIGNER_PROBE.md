@@ -6,7 +6,7 @@
 
 2026-09-07のsource検証と残留確認の準備は
 [`WVAC_SIGNER_WINDOWS_VALIDATION.md`](WVAC_SIGNER_WINDOWS_VALIDATION.md)を参照。
-PR #1の削除flags=0は未実行の候補であり、以下の過去の承認を使用できない。
+PR #1の診断改善は採用し、削除flags=0は保留して元のSilentを維持する。以下の過去の承認を使用できない。
 残留の読取り専用入口を準備したが、実機では未実行。鍵残留は引き続き未解決である。
 
 ## 修正後の実鍵試験結果と残留の可能性

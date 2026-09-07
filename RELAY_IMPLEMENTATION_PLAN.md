@@ -30,7 +30,7 @@ shared modeの実PCMをCable A、Cable B、同時の順に通す`First Sound`で
 3. 既存LiveAudioで足りない場合だけ、順序固定・再試行なしの薄いFirst Sound coordinatorを追加する。
 4. Owner承認の直前に、exact artifact、実機baseline、操作、risk、rollbackを1 packetへ固定する。
 5. 同じtaskがinstallからtest、rollback、security/audio復元まで所有する。
-6. `FUNCTIONAL_ALPHA_PASS`後だけChappyJoinをread-onlyで照合し、別承認のreal E2Eへ進む。
+6. 2026-09-07のOwner指示によりChappyJoinのread-only接続調査を前倒しする。実装・real E2Eは`FUNCTIONAL_ALPHA_PASS`後かつ別承認とする。
 7. その後、実用時の署名／security postureをOwnerが選び、`OWNER_MACHINE_OPERATIONAL_PASS`を判定する。
 
 build、mock、driver load、endpoint列挙だけを実音声PASSへ昇格しない。旧binaryのPASSは
@@ -357,6 +357,28 @@ new approvalへ戻る。INF、Topology、transportを同時に変更しない。
 - driver/device/certificate/run assetを対象限定でrollbackし、securityと通常audioをbaselineへ復元する。
 
 一項目でも未実行なら`NOT_PROVEN`、実行して失敗なら`FAIL`／blockerとする。
+
+### 7.1 First Soundまでの依存関係の再点検（2026-09-07、比較のみ）
+
+P-256 probeは実機変更への本人承認候補であり、音声transportでもWindowsへdriverをロードするための
+catalog／driver署名でもない。署名probeがPASSしても、次の未実装接続は残る。
+
+| 経路 | 再利用できるもの／残作業 | 安全条件と本人負担 |
+| --- | --- | --- |
+| 現在の本人確認署名方式 | S0 package検査、S1 resolver／固定音声試験、S2 recovery card、L0固定port、FirstSoundProcessPortは既存。本人確認signer、信頼できる対象・表示の導出、同一userから改変できないtrust／一回消費保管、承認消費からcard初期化、実`IFirstSoundConnection`と復旧portへの接続が未完成 | exact対象・期限・一回性を機械検証する方針を維持。現在のP-256方式はpolicyとcleanup未成立で、本人操作を伴う再試験が必要になる可能性あり |
+| 本人が必要なOS操作を直接行う限定試験 | packageと通音ハーネスは再利用可能。ただし現行L0を起動できる手順は未成立。各操作の対象固定、記録、再起動を跨ぐ復旧手順、通音ハーネスへの安全な引渡しを別途具体化する必要あり | 立会い・UACだけでは同一userによるscript差替えや承認使い回しを防がない。保護を同等に保つなら追加境界が必要。運用上の本人確認へ置換するなら保護差をOwnerが明示判断する必要があり、操作回数と復旧負担が増える |
+
+現時点では後者を短い確実な近道とは断定できず、自動採用しない。まず残留確認を閉じ、
+policyの実測を得てから現在方式の継続可否を判断する。CLI switchやreadinessを変えて迂回しない。
+`FirstSoundOwnerApprovalProductionV1.IsReady=false`、`L0ProductionComposition.IsEnabled=false`は不変。
+
+- **未実装:** 上表の本人確認・信頼保管・一回消費からcard／real connectionへの接続。
+- **必要な承認:** 今回の固定鍵読取りは別scope。削除は現在対象の識別後に別判断。
+  First Soundにはfresh security pairと現在のrecovery access確認後、対象package・security変更・再起動・
+  install・PCM試験・復旧をまとめたexact scopeが必要。本人直接操作へ保護を変える判断も別。
+- **必要な実機観測:** 鍵存在／属性、採用する本人承認方式の成立、packageロードと4 role識別、
+  shared A／B／同時・5分・混線／残留なし、rollbackとsecurity／通常audio復元。
+  従来のsource PASSをこれらの実機PASSにしない。
 
 ## 8. Gate C0/C1 — ChappyJoin drop-in route
 

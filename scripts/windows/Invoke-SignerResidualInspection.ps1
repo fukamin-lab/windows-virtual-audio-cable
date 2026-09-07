@@ -11,8 +11,8 @@ if (-not $ExecuteReviewedInspection) {
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ($manifest.schema -ne 'WVAC_RESIDUAL_INSPECTION_BUILD_V1') { throw 'manifest schema mismatch' }
 $buildRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../tests/live/Wvac.FirstSoundSignerProbe/bin/Release/net10.0-windows10.0.26100.0/win-x64'))
-$expectedNames = @('Wvac.FirstSoundSignerProbe.exe','Wvac.FirstSoundSignerProbe.dll','Wvac.FirstSoundSignerProbe.deps.json','Wvac.FirstSoundSignerProbe.runtimeconfig.json')
-if ($manifest.files.Count -ne 4) { throw 'manifest file count mismatch' }
+$expectedNames = @('Wvac.FirstSoundSignerProbe.exe','Wvac.FirstSoundSignerProbe.dll','Wvac.FirstSoundSignerProbe.deps.json','Wvac.FirstSoundSignerProbe.runtimeconfig.json','Microsoft.Windows.SDK.NET.dll','WinRT.Runtime.dll')
+if ($manifest.files.Count -ne 6) { throw 'manifest file count mismatch' }
 foreach ($name in $expectedNames) {
     $entry = @($manifest.files | Where-Object name -CEQ $name)
     if ($entry.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $buildRoot $name) -Algorithm SHA256).Hash -cne $entry[0].sha256) {

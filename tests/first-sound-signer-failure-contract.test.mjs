@@ -43,12 +43,12 @@ test('UI policy remains strict and preserves the failed header field', () => {
   assert.doesNotMatch(body, /Api\.|catch/);
 });
 
-test('only the bounded original-handle delete changes to zero flags; there is no fallback', () => {
+test('original-handle delete retains Silent while zero flags are deferred; no fallback', () => {
   const body = between(native, 'public void DeleteOwnedKey()', 'internal static SignResult SignOnce(');
   assert.match(body, /_key == 0 \|\| _deleteAttempted/);
   assert.match(body, /if \(_childExitUnknown\) throw new ProbeFailure\("child_exit_unknown"\)/);
   assert.equal((body.match(/Api\.NCryptDeleteKey\(/g) ?? []).length, 1);
-  assert.match(body, /Api\.NCryptDeleteKey\(_key, 0\)/);
+  assert.match(body, /Api\.NCryptDeleteKey\(_key, Silent\)/);
   assert.ok(body.indexOf('_deleteAttempted = true;') < body.indexOf('Api.NCryptDeleteKey'));
   assert.match(body, /if \(status == 0\) _key = 0;/);
   assert.match(body, /Check\(status, "owned_key_delete"\)/);
