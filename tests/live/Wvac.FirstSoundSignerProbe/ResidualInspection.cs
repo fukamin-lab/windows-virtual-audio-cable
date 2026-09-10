@@ -42,35 +42,7 @@ internal sealed class ResidualInspection(IResidualApi api, Action requireContext
                 ownsKey = true;
                 presence = "present";
                 reason = "observed_current_target";
-                foreach ((string name, uint expected) in new (string, uint)[]
-                         { ("Export Policy", 0), ("Key Usage", 2), ("Key Type", 0), ("Length", 256) })
-                {
-                    byte[]? value = Read(name);
-                    if (value is null) continue;
-                    if (value.Length != 4) { properties.Add(new(name, expected, null, "invalid_shape")); continue; }
-                    uint actual = BinaryPrimitives.ReadUInt32LittleEndian(value);
-                    properties.Add(new(name, expected, actual, actual == expected ? "match" : "mismatch"));
-                }
-                byte[]? algorithm = Read("Algorithm Name");
-                if (algorithm is not null)
-                    properties.Add(ObserveAlgorithm(algorithm));
-                byte[]? ui = Read("UI Policy");
-                if (ui is not null)
-                {
-                    if (ui.Length < 8) properties.Add(new("UI Policy.HeaderLength", 8, (uint)ui.Length, "invalid_shape"));
-                    else
-                    {
-                        AddUi("UI Policy.Version", 1, BinaryPrimitives.ReadUInt32LittleEndian(ui));
-                        AddUi("UI Policy.Flags", 2, BinaryPrimitives.ReadUInt32LittleEndian(ui.AsSpan(4)));
-                    }
-                }
-                byte[] blob = new byte[72];
-                uint exported = api.Export(key, blob, out int size);
-                if (exported != 0) properties.Add(new("CurrentPublicDigest", null, null, "api_error", Hex(exported)));
-                else if (size != 72 || BinaryPrimitives.ReadUInt32LittleEndian(blob) != 0x31534345 ||
-                         BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(4)) != 32)
-                    properties.Add(new("CurrentPublicDigest", null, null, "invalid_shape"));
-                else digest = Convert.ToHexStringLower(SHA256.HashData(blob));
+                digest = ObserveKey(api, key, properties);
             }
         }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -90,6 +62,47 @@ internal sealed class ResidualInspection(IResidualApi api, Action requireContext
         return new("WVAC_SIGNER_RESIDUAL_INSPECTION_V2", presence, reason, nativeStatus,
             properties, digest, keyFree, providerFree, complete);
 
+        string Free(nint handle)
+        {
+            try { return Hex(api.Free(handle)); }
+            catch (Exception error) when (error is not OutOfMemoryException) { return "unknown"; }
+        }
+    }
+
+    // Observe an already owned handle without opening or freeing it. Recovery uses this exact
+    // reader while keeping the handle alive through target comparison and its one deletion.
+    internal static string? ObserveKey(IResidualApi api, nint key, List<ResidualProperty> properties)
+    {
+        foreach ((string name, uint expected) in new (string, uint)[]
+                 { ("Export Policy", 0), ("Key Usage", 2), ("Key Type", 0), ("Length", 256) })
+        {
+            byte[]? value = Read(name);
+            if (value is null) continue;
+            if (value.Length != 4) { properties.Add(new(name, expected, null, "invalid_shape", ByteLength: value.Length)); continue; }
+            uint actual = BinaryPrimitives.ReadUInt32LittleEndian(value);
+            properties.Add(new(name, expected, actual, actual == expected ? "match" : "mismatch"));
+        }
+        byte[]? algorithm = Read("Algorithm Name");
+        if (algorithm is not null) properties.Add(ObserveAlgorithm(algorithm));
+        byte[]? ui = Read("UI Policy");
+        if (ui is not null)
+        {
+            if (ui.Length < 8) properties.Add(new("UI Policy.HeaderLength", 8, (uint)ui.Length, "invalid_shape"));
+            else
+            {
+                AddUi("UI Policy.Version", 1, BinaryPrimitives.ReadUInt32LittleEndian(ui));
+                AddUi("UI Policy.Flags", 2, BinaryPrimitives.ReadUInt32LittleEndian(ui.AsSpan(4)));
+            }
+        }
+        byte[] blob = new byte[72];
+        uint exported = api.Export(key, blob, out int size);
+        if (exported != 0) properties.Add(new("CurrentPublicDigest", null, null, "api_error", Hex(exported)));
+        else if (size != 72 || BinaryPrimitives.ReadUInt32LittleEndian(blob) != 0x31534345 ||
+                 BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(4)) != 32)
+            properties.Add(new("CurrentPublicDigest", null, null, "invalid_shape"));
+        else return Convert.ToHexStringLower(SHA256.HashData(blob));
+        return null;
+
         byte[]? Read(string name)
         {
             byte[] value = new byte[2048];
@@ -100,11 +113,6 @@ internal sealed class ResidualInspection(IResidualApi api, Action requireContext
         }
         void AddUi(string name, uint expected, uint actual) =>
             properties.Add(new(name, expected, actual, actual == expected ? "match" : "mismatch"));
-        string Free(nint handle)
-        {
-            try { return Hex(api.Free(handle)); }
-            catch (Exception error) when (error is not OutOfMemoryException) { return "unknown"; }
-        }
     }
     // Algorithm Name is a terminated Unicode identifier, not necessarily the creation alias.
     // Preserve a bounded, well-formed observation without promoting it to algorithm/authority PASS.

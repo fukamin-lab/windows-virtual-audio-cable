@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-09-05): `ACTIVE / L0 A1 OWNER-VERIFIED APPROVAL CONTRACT SOURCE-ONLY`**
+> **現在の実行状態 (2026-09-11): `ACTIVE / RESIDUAL TARGET IDENTIFIED / RECOVERY SOURCE VALIDATION`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -89,6 +89,14 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 - Windows Driver Verifier、CodeQL/静的解析、必要なHLK項目の範囲を確定する。
 
 ## Current Suggested Next Mode
+
+2026-09-11に診断V2を実機で1回実行し、方式名は`ECDSA`、12 byteと判明した。
+数値policy一致、公開鍵digest取得、両handle解放、process終了を確認し、読取りは`Complete=true`。
+鍵は存在する。現在対象を新しく固定した一回限りの回収を
+[`docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md`](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)へ具体化する。
+新規署名試験は進めない。現行A1のHello KeyCredential表記とP-256限定の不整合を確認したため、
+本人立会いの限定First Soundへ方式変更する選択をOwnerへ提示中であり、既存productionは無効のままである。
+以下はそれ以前の失敗・V1読取りの経緯で、V2の完了した読取りを未実施へ戻すものではない。
 
 独立診断`Wvac.FirstSoundSignerProbe`の承認済み1回は、2026-09-06に
 `p256_support / 0x80090009`で鍵作成前に停止した。次は

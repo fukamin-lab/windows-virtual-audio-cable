@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-05): `ACTIVE / L0 M4 MAIN INTEGRATED / GATE S2 READ-ONLY PAIR NEXT`**
+> **Status (2026-09-11): `ACTIVE / RESIDUAL TARGET IDENTIFIED / RECOVERY SOURCE VALIDATION`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -19,6 +19,11 @@
 - Source-review input: [`review_muse_spark/`](review_muse_spark/)
 
 ## 1. 結論と最短経路
+
+現在は9月11日のV2観測により残存鍵の全allowlist属性と公開鍵digestを取得済みである。
+回収は[`docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md`](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)の
+現在対象1個・同handle再照合・一回削除・別process不在確認へ限定する。新規署名試験は増やさない。
+First Soundの本人立会い方式への変更はOwner選択待ちであり、旧A1／L0を自動有効化しない。
 
 最初の到達点は、配布や長時間proofではなく、Ownerの実機で4 roleを安全に識別し、
 shared modeの実PCMをCable A、Cable B、同時の順に通す`First Sound`である。
@@ -365,6 +370,12 @@ new approvalへ戻る。INF、Topology、transportを同時に変更しない。
 
 ### 7.1 First Soundまでの依存関係の再点検（2026-09-07、比較のみ）
 
+2026-09-11追記: `windows_hello_keycredential_v1`を名乗る現A1はP-256／64-byte署名を固定しているが、
+MicrosoftのKeyCredential実装説明はRSA／SHA256-PKCS1であり、そのまま接続できる根拠がない。
+CNG UI high-protectionのprobeとHelloを同等視しない。V2で残存鍵の方式名と対象は取得できたが、
+この設計不整合、信頼保管、一回消費、実connectionは別の未完成事項である。
+そのため本人立会い方式を第一候補としてOwnerへ選択を提示した。選択前は保護条件を変えない。
+
 P-256 probeは実機変更への本人承認候補であり、音声transportでもWindowsへdriverをロードするための
 catalog／driver署名でもない。署名probeがPASSしても、次の未実装接続は残る。
 
@@ -465,6 +476,10 @@ current gate、next acceptance、未証明事項、OS/security/audio baseline、
 certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
+
+**2026-09-11の現在の次作業:** 現在対象の回収candidateをreview・固定し、本人の方式選択と
+必要な実機協力をまとめる。鍵残留と実行方式を解決する前に、以下の旧M4次手順から
+S2 pairや署名試験を自動再開しない。
 
 M4のclean checkpointとM1からM4までの履歴はprivate canonical `main`へfast-forward統合済みである。
 次はcleanかつpushedな`main`からfresh Gate S2 pairをrunbookどおり実行する。

@@ -49,6 +49,25 @@ internal static class Program
                 Console.WriteLine(JsonSerializer.Serialize(result));
                 return result.Verdict == "PASS" ? 0 : 2;
             }
+            if (args.SequenceEqual(["--delete-current-residual-once"]))
+            {
+                NativeKey.RequireExecutionContext();
+                string digest = ReadCurrentTargetDigest();
+                using ResidualRecoveryJournal journal = ResidualRecoveryJournal.ForNative();
+                ResidualRecoveryResult result = new ResidualRecovery(new ResidualRecoveryNativeApi(),
+                    journal, NativeKey.RequireExecutionContext).Run(digest);
+                Console.WriteLine(JsonSerializer.Serialize(result));
+                return ResidualRecovery.ReturnedCleanly(result) ? 0 : 2;
+            }
+            if (args.SequenceEqual(["--observe-recovery-absence-once"]))
+            {
+                NativeKey.RequireExecutionContext();
+                ResidualRecoveryJournal.ClaimAbsenceNative();
+                ResidualAbsenceResult result = ResidualRecovery.ObserveAbsence(new ResidualNativeApi(),
+                    NativeKey.RequireExecutionContext);
+                Console.WriteLine(JsonSerializer.Serialize(result));
+                return result.Complete && result.Presence == "absent" ? 0 : 2;
+            }
             if (args.SequenceEqual(["--run-single-probe"]))
             {
                 NativeKey.RequireExecutionContext();
@@ -105,6 +124,23 @@ internal static class Program
             }));
             return 3;
         }
+    }
+
+    private static string ReadCurrentTargetDigest()
+    {
+        // Exactly 64 lowercase hexadecimal characters, LF, EOF. No target name/path/flags input.
+        char[] input = new char[66];
+        int count = 0;
+        while (count < input.Length)
+        {
+            int next = Console.In.Read();
+            if (next < 0) break;
+            input[count++] = (char)next;
+        }
+        if (count != 65 || input[64] != '\n') throw new ProbeFailure("invalid_current_target_input");
+        string digest = new(input, 0, 64);
+        ResidualRecovery.RequireDigest(digest);
+        return digest;
     }
 
     private static void RunWindow(string title, string explanation, Action<nint> action)

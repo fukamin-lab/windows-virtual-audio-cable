@@ -17,7 +17,10 @@ V2のrunnerは`out/signer-residual-inspection-v2`とV2 manifest/result schemaを
 方式名`ECDSA`の観測を保存できないことを先にsynthetic testで再現し、修正後は81件PASS。
 Release buildは警告0・error0、関連source-contract 15件とPowerShell構文検査もPASS。
 独立したAstraのread-only reviewで指定5 fileにblocking／major指摘なし。
-この節の時点でV2の実機読取りは未実施である。
+続けてcurrent source／artifactを固定し、V2実機読取り1回を完了した。方式名は`ECDSA`、12 byte。
+数値policy一致、公開鍵digest取得、両handle解放成功、reader／runner exit 0、timeoutなし、終了後probe 0。
+`Complete=true`は読取り完了だけを意味し、鍵はまだ存在する。回収scopeは
+[`WVAC_SIGNER_RESIDUAL_RECOVERY.md`](WVAC_SIGNER_RESIDUAL_RECOVERY.md)を参照する。
 
 ## 承認済み読取り1回の実結果（2026-09-07）
 

@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable
 
-> **現在の実行状態 (2026-09-06): `ACTIVE / FIXED FIRST SOUND CHILD PORT SOURCE-ONLY / L0 COMPOSITION DISABLED`**
+> **現在の実行状態 (2026-09-11): `ACTIVE / RESIDUAL TARGET IDENTIFIED / L0 COMPOSITION DISABLED`**
 >
 > 現在の実行順と承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)です。
@@ -11,6 +11,10 @@
 > 固定First Sound子process portを追加しましたが、L0 production connectionと承認経路には未接続です。
 > M4はfake connectionだけを使い、実run card、Run ID、承認、実行用command、OS／audio操作を作らず、
 > `realOperationsPerformed=false`、`routeReadiness=NOT_PROVEN`を維持します。
+>
+> 9月11日の固定読取りで、残存試験鍵の方式名`ECDSA`、数値属性、公開鍵の識別情報を確認しました。
+> 鍵はまだ存在します。[現在対象の回収手順](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)のsource検証と独立reviewは完了し、実機削除は未実行です。
+> 新しい鍵・署名試験は増やさず、First Soundの本人立会い方式への変更をOwnerへ提示しています。
 
 Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです。
 
