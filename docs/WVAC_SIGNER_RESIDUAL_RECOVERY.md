@@ -48,6 +48,37 @@ privateな完全結果は`out/signer-residual-inspection-v2/result.json`、そ�
 これらはsourceとsynthetic検証であり、実機削除成功ではない。clean sourceからの凍結buildと
 manifest固定は準備scriptで行い、実行前にlocalのmanifestと6実行物を照合する。
 
+2026-09-11にsource `8c9d260eec42f15faaa61b4019f42b353e000b70`から準備scriptを実行済み。
+凍結6 fileの共有読取り保持下で119件PASS、別read-backで6 hash、runner、V2観測fileの一致を確認した。
+専用incident directoryはまだ存在せず、削除起動も未実施である。現在userと公開鍵digestを含む
+manifestの詳細はlocalだけに保持する。以後の文書更新だけを理由にこの実行候補を作り直さない。
+
+## 通音試験のための独立した準備
+
+同じsourceからWDK／SDK `10.0.26100.6584`の固定3 packageを公式配布先より復元した。
+各packageの署名検証に成功し、復元用のtask-local NuGet設定には検証済みMicrosoft authorを固定した。
+OSの証明書storeやシステムのWDK installationは変更していない。
+
+x64 MSBuild `17.14.51`でReleaseをbuildし、警告0・error0。
+`Driver_SpectreMitigation=Spectre`、`SignMode=Off`、`ImportToStore=false`、`InstallMode=None`を保持した。
+32-bit MSBuildではWDKの`InfToolPath`が空となり`stampinf.exe`探索に失敗したため、
+同じ既存Visual Studioのx64 MSBuildを使って解決した。sourceやsecurity設定は変更していない。
+
+生成したdriverはAMD64、`.sys`と`.cat`は未署名。`InfVerif /u`・`/w`とcatalog生成はPASS。
+既存のdevgen／Inf2Cat／signtoolの固定hashは一致する。
+生成packageは旧readinessの固定package hashとは異なるため、自動で旧pinを更新したり、
+旧承認済み実行物と同一扱いしたりしない。実機試験の方式確定後にcurrent-source candidateとして照合する。
+build記録はlocalの`out/toolchain-restore-20260911`、未署名packageは`driver/out/package/Release/Package`にある。
+
+`tests/run-csharp-selftests.ps1 -RetainOutput -OfflineRestore`も完了し、`Wvac.LiveAudio`、
+`Wvac.ProtectedReceipts`、`Wvac.ProofOperator`の3 projectでRelease build／pure selftestはすべてexit 0。
+実行物は`out/software/Release`へ保持した。実driver、実endpoint、実音声の試験は含まない。
+
+同日の非管理者readinessでは対象device／driver package／service／旧test certificate familyは0。
+runtime TESTSIGNINGはOff、HVCIはOn。Secure Boot／BitLocker／configured BCDは権限不足で未確認。
+対象外のファイル操作による再起動待ちがあり、通音試験直前のcurrent-state確認が必要である。
+driver導入・再起動・実音声は未実行で、これは実機試験への承認ではない。
+
 ## 本人の協力と停止条件
 
 実行は本人が対応できる時間にまとめる。Windowsの鍵削除確認が出る可能性がある。

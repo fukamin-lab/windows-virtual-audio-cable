@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-11): `ACTIVE / RESIDUAL TARGET IDENTIFIED / RECOVERY SOURCE VALIDATION`**
+> **Status (2026-09-11): `ACTIVE / RESIDUAL RECOVERY PREPARED / OWNER SCOPE PENDING`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -477,8 +477,9 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-**2026-09-11の現在の次作業:** 現在対象の回収candidateをreview・固定し、本人の方式選択と
-必要な実機協力をまとめる。鍵残留と実行方式を解決する前に、以下の旧M4次手順から
+**2026-09-11の現在の次作業:** 回収candidateのreview・固定は完了した。現在対象1個の不可逆削除scopeを本人と確認し、
+対応可能な時間に固定runnerを1回実行する。First Soundの方式選択は別の未決事項としてまとめて提示する。
+鍵残留と実行方式を解決する前に、以下の旧M4次手順から
 S2 pairや署名試験を自動再開しない。
 
 M4のclean checkpointとM1からM4までの履歴はprivate canonical `main`へfast-forward統合済みである。
