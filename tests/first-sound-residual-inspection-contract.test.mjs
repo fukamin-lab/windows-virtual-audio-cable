@@ -19,3 +19,12 @@ test('residual CLI returns before other native command branches', () => {
   assert.match(branch, /return result.Complete \? 0 : 2;/);
   assert.doesNotMatch(branch, /RunWindow|Sign|Create|Delete/);
 });
+test('diagnostic V2 keeps the old attempt namespace separate and requires its current result schema', () => {
+  const runner = readFileSync(new URL('../scripts/windows/Invoke-SignerResidualInspection.ps1', import.meta.url), 'utf8');
+  assert.match(read('ResidualInspection.cs'), /WVAC_SIGNER_RESIDUAL_INSPECTION_V2/);
+  assert.match(runner, /out\/signer-residual-inspection-v2/);
+  assert.match(runner, /WVAC_RESIDUAL_INSPECTION_BUILD_V2/);
+  assert.match(runner, /WVAC_SIGNER_RESIDUAL_INSPECTION_V2/);
+  assert.match(runner, /\[IO\.FileMode\]::CreateNew/);
+  assert.doesNotMatch(runner, /Remove-Item|Delete\(/);
+});

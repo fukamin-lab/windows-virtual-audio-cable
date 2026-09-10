@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([switch]$ExecuteReviewedInspection)
 $ErrorActionPreference = 'Stop'
-$inspectionRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../out/signer-residual-inspection'))
+$inspectionRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../out/signer-residual-inspection-v2'))
 $manifestPath = Join-Path $inspectionRoot 'build-manifest.json'
 if (-not $ExecuteReviewedInspection) {
     Write-Output 'PREPARED ONLY. Fresh owner approval is required for the fixed read-only inspection. No key API called.'
@@ -9,7 +9,7 @@ if (-not $ExecuteReviewedInspection) {
 }
 # This switch prevents accidental launch; it does not authenticate or replace owner approval.
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-if ($manifest.schema -ne 'WVAC_RESIDUAL_INSPECTION_BUILD_V1') { throw 'manifest schema mismatch' }
+if ($manifest.schema -ne 'WVAC_RESIDUAL_INSPECTION_BUILD_V2') { throw 'manifest schema mismatch' }
 $buildRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../tests/live/Wvac.FirstSoundSignerProbe/bin/Release/net10.0-windows10.0.26100.0/win-x64'))
 $expectedNames = @('Wvac.FirstSoundSignerProbe.exe','Wvac.FirstSoundSignerProbe.dll','Wvac.FirstSoundSignerProbe.deps.json','Wvac.FirstSoundSignerProbe.runtimeconfig.json','Microsoft.Windows.SDK.NET.dll','WinRT.Runtime.dll')
 if ($manifest.files.Count -ne 6) { throw 'manifest file count mismatch' }
@@ -33,7 +33,7 @@ $start.RedirectStandardOutput = $true
 $start.RedirectStandardError = $true
 $child = [Diagnostics.Process]::new()
 $child.StartInfo = $start
-$record = [ordered]@{ schema='WVAC_RESIDUAL_INSPECTION_RUN_V1'; started=$false; timedOut=$false; processExited=$false; exitCode=$null; result=$null; reason='not_started'; retryProhibited=$true }
+$record = [ordered]@{ schema='WVAC_RESIDUAL_INSPECTION_RUN_V2'; started=$false; timedOut=$false; processExited=$false; exitCode=$null; result=$null; reason='not_started'; retryProhibited=$true }
 try {
     if (-not $child.Start()) { throw 'process start failed' }
     $record.started = $true
@@ -49,7 +49,7 @@ try {
         if (-not $stdout.Wait(2000) -or -not $stderr.Wait(2000)) { throw 'output drain incomplete' }
         if ($stdout.Result.Length -gt 16384 -or $stderr.Result.Length -ne 0) { throw 'unexpected output' }
         $result = $stdout.Result | ConvertFrom-Json
-        if ($result.Schema -ne 'WVAC_SIGNER_RESIDUAL_INSPECTION_V1') { throw 'result schema mismatch' }
+        if ($result.Schema -ne 'WVAC_SIGNER_RESIDUAL_INSPECTION_V2') { throw 'result schema mismatch' }
         $record.result = $result
         $record.reason = 'result_received'
     }

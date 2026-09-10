@@ -6,7 +6,7 @@ using System.Text;
 namespace Wvac.FirstSoundSignerProbe;
 
 internal sealed record ResidualProperty(string Property, uint? Expected, uint? Actual,
-    string State, string? NativeStatus = null);
+    string State, string? NativeStatus = null, string? ActualText = null, int? ByteLength = null);
 internal sealed record ResidualResult(string Schema, string Presence, string Reason,
     string? NativeStatus, IReadOnlyList<ResidualProperty> Properties, string? CurrentPublicDigest,
     string? KeyFreeStatus, string? ProviderFreeStatus, bool Complete,
@@ -53,9 +53,7 @@ internal sealed class ResidualInspection(IResidualApi api, Action requireContext
                 }
                 byte[]? algorithm = Read("Algorithm Name");
                 if (algorithm is not null)
-                    properties.Add(new("Algorithm Name", null, null,
-                        algorithm.AsSpan().SequenceEqual(Encoding.Unicode.GetBytes("ECDSA_P256\0"))
-                            ? "ECDSA_P256" : "unexpected_algorithm"));
+                    properties.Add(ObserveAlgorithm(algorithm));
                 byte[]? ui = Read("UI Policy");
                 if (ui is not null)
                 {
@@ -89,7 +87,7 @@ internal sealed class ResidualInspection(IResidualApi api, Action requireContext
             presence == "present" && reason == "observed_current_target" && keyFree == Hex(0) &&
             digest is not null && properties.Count == 7 &&
             properties.All(p => p.State is "match" or "mismatch" or "ECDSA_P256"));
-        return new("WVAC_SIGNER_RESIDUAL_INSPECTION_V1", presence, reason, nativeStatus,
+        return new("WVAC_SIGNER_RESIDUAL_INSPECTION_V2", presence, reason, nativeStatus,
             properties, digest, keyFree, providerFree, complete);
 
         byte[]? Read(string name)
@@ -106,6 +104,27 @@ internal sealed class ResidualInspection(IResidualApi api, Action requireContext
         {
             try { return Hex(api.Free(handle)); }
             catch (Exception error) when (error is not OutOfMemoryException) { return "unknown"; }
+        }
+    }
+    // Algorithm Name is a terminated Unicode identifier, not necessarily the creation alias.
+    // Preserve a bounded, well-formed observation without promoting it to algorithm/authority PASS.
+    private static ResidualProperty ObserveAlgorithm(byte[] value)
+    {
+        const string name = "Algorithm Name";
+        if (value.Length is < 4 or > 258 || value.Length % 2 != 0 ||
+            value[^2] != 0 || value[^1] != 0)
+            return new(name, null, null, "invalid_shape", ByteLength: value.Length);
+        try
+        {
+            string actual = new UnicodeEncoding(false, false, true).GetString(value, 0, value.Length - 2);
+            if (actual.Any(char.IsControl))
+                return new(name, null, null, "invalid_shape", ByteLength: value.Length);
+            return new(name, null, null, actual == "ECDSA_P256" ? "ECDSA_P256" : "mismatch",
+                ActualText: actual, ByteLength: value.Length);
+        }
+        catch (DecoderFallbackException)
+        {
+            return new(name, null, null, "invalid_shape", ByteLength: value.Length);
         }
     }
     private static string Hex(uint value) => $"0x{value:X8}";

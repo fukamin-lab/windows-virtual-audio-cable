@@ -17,6 +17,19 @@ internal static class ResidualInspectionTests
                 r.NativeStatus == $"0x{error:X8}");
         Check(new() { WrongUsage = true }, r => r.Complete && r.Properties.Single(p => p.Property == "Key Usage")
             is { Expected: 2, Actual: 0, State: "mismatch" });
+        Check(new() { AlgorithmBytes = Encoding.Unicode.GetBytes("ECDSA\0") }, r => r.Complete &&
+            r.Properties.Single(p => p.Property == "Algorithm Name") is
+                { State: "mismatch", ActualText: "ECDSA", ByteLength: 12 });
+        Check(new() { AlgorithmBytes = Encoding.Unicode.GetBytes(new string('A', 128) + '\0') }, r =>
+            r.Complete && r.Properties.Single(p => p.Property == "Algorithm Name") is
+                { State: "mismatch", ActualText.Length: 128, ByteLength: 258 });
+        foreach (byte[] malformed in new byte[][]
+                 { [], [0], Encoding.Unicode.GetBytes("ECDSA"), Encoding.Unicode.GetBytes("ECDSA\0tail\0"),
+                   [0x00, 0xD8, 0, 0], Encoding.Unicode.GetBytes("ECDSA\n\0"),
+                   Encoding.Unicode.GetBytes(new string('A', 129) + '\0') })
+            Check(new() { AlgorithmBytes = malformed }, r => !r.Complete &&
+                r.Properties.Single(p => p.Property == "Algorithm Name") is
+                    { State: "invalid_shape", ActualText: null } observation && observation.ByteLength == malformed.Length);
         Check(new() { ReadStatus = 0x80090029 }, r => !r.Complete && r.Presence == "present" &&
             r.Properties.Single(p => p.Property == "Key Usage") is { State: "api_error", NativeStatus: "0x80090029" });
         Check(new() { BadSize = true }, r => !r.Complete && r.Presence == "present" &&
@@ -51,6 +64,7 @@ internal static class ResidualInspectionTests
     {
         internal uint KeyStatus, ReadStatus;
         internal bool WrongUsage, BadSize, BadPublic, FreeFails;
+        internal byte[] AlgorithmBytes = Encoding.Unicode.GetBytes("ECDSA_P256\0");
         internal int Opens, KeyOpens, Reads, Exports;
         internal List<nint> Freed = [];
         public uint OpenProvider(out nint provider) { Opens++; provider = 1; return 0; }
@@ -60,8 +74,7 @@ internal static class ResidualInspectionTests
             Reads++;
             if (property == "Algorithm Name")
             {
-                byte[] algorithm = Encoding.Unicode.GetBytes("ECDSA_P256\0");
-                algorithm.CopyTo(value, 0); size = algorithm.Length; return 0;
+                AlgorithmBytes.CopyTo(value, 0); size = AlgorithmBytes.Length; return 0;
             }
             if (property == "UI Policy")
             {

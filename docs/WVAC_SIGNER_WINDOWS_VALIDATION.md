@@ -2,6 +2,23 @@
 
 状態: ソース検証済み / 残留未解決 / 新規署名試験禁止。Git統合結果は末尾参照。
 
+## 診断不足の修正（2026-09-11、V2）
+
+Ownerの残留問題解決・不要worktree整理の依頼を受け、方式名の具体値を失う診断だけを修正した。
+`Algorithm Name`は最大128文字の終端付きUTF-16として厳密に読む。取得byte長と具体値を残し、
+不正長、欠けた終端、埋込みNUL、control文字、不正UTF-16は`invalid_shape`とする。
+`ECDSA_P256`以外の正常な識別子は、実際の値を持つ`mismatch`として記録する。
+`Complete`は観測・handle解放完了であり、方式適合、過去所有、削除、署名、Helloや実行承認のPASSではない。
+公開ECC blobの固定P-256形式検査、数値policyの期待値、読取API・回数は変えていない。
+
+V2のrunnerは`out/signer-residual-inspection-v2`とV2 manifest/result schemaを使い、
+旧V1のattempt/resultを変更・削除・再使用しない。現コードからのbuildとrunnerをhash照合し、
+新しい診断は固定対象への読取り1回に限定する。鍵作成・署名・削除への自動移行はない。
+方式名`ECDSA`の観測を保存できないことを先にsynthetic testで再現し、修正後は81件PASS。
+Release buildは警告0・error0、関連source-contract 15件とPowerShell構文検査もPASS。
+独立したAstraのread-only reviewで指定5 fileにblocking／major指摘なし。
+この節の時点でV2の実機読取りは未実施である。
+
 ## 承認済み読取り1回の実結果（2026-09-07）
 
 Ownerの「実行してよい」により、source `510ef0a`、資料HEAD `037f085`、下記manifestを
