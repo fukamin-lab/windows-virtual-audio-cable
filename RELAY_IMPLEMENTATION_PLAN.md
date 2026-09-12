@@ -465,7 +465,7 @@ Ownerが受け入れた署名/security postureで日常利用できる状態で�
   clean checkpoint、test、review、push、remote read-back後にfast-forwardで`main`へ統合して削除する。
   task rotationだけを理由に永続branchを増やさない。
 - worktreeがcleanで、active install／rollback／reboot／一時security/audio状態がない。
-- outgoing taskがHOUGA Task Packetを渡し、incoming taskがlive remoteとsafe baselineを照合する。
+- outgoing taskがcommit固定した共通handoff手順の簡潔なpacketを渡し、incoming taskがlive remoteとsafe baselineを照合する。
 
 active mutation中はhandoffしない。L0はinstallから完全復元まで1 taskが所有する。C1とO0の新しい
 system mutationも、それぞれ開始からrollbackまたはaccepted steady stateまで1 taskが所有する。
