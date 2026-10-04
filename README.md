@@ -1,20 +1,18 @@
 # Windows Virtual Audio Cable
 
-> **現在の実行状態 (2026-09-11): `ACTIVE / RESIDUAL TARGET IDENTIFIED / L0 COMPOSITION DISABLED`**
+> **現在の状態 (2026-10-05): `SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
 >
-> 現在の実行順と承認境界は
-> [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md)です。
-> C2-T3、18 trial proof、TPM NV、Owner Trustは履歴であり自動再開しません。
-> current-source build／test／package、First Sound source-validation、Gate S2のsource/selftestを
-> PASSし、Gate L0 M4として固定forward/recovery portと既定disabledのproduction compositionを追加しました。
-> M1からM4までの履歴はprivate canonical `main`へfast-forward統合済みです。ProofOperator内には
-> 固定First Sound子process portを追加しましたが、L0 production connectionと承認経路には未接続です。
-> M4はfake connectionだけを使い、実run card、Run ID、承認、実行用command、OS／audio操作を作らず、
-> `realOperationsPerformed=false`、`routeReadiness=NOT_PROVEN`を維持します。
+> **OwnerのWindows 11で使えることは、まだ確認できていません。通常導入用の署名済み配布物はありません。**
+> WaveRTの早すぎるpacket通知、EOS後の余分な転送、capture時刻を修正し、現行sourceの
+> Release／Debug、core 189件、native 4件、C# 3 project、S2のsoftware検証を完了しました。
+> 実機への導入、4 Active endpoint、shared open、A/B実PCM、5分、復旧は未実行です。
 >
-> 9月11日の固定読取りで、残存試験鍵の方式名`ECDSA`、数値属性、公開鍵の識別情報を確認しました。
-> 鍵はまだ存在します。[現在対象の回収手順](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)のsource検証と独立reviewは完了し、実機削除は未実行です。
-> 新しい鍵・署名試験は増やさず、First Soundの本人立会い方式への変更をOwnerへ提示しています。
+> 9月11日に同定した残存試験鍵は回収未実行で、今回その現在の存在を再読取りしていません。
+> [回収正本](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)の凍結候補とone-shot記録を維持します。
+> First Soundの本人確認方式はOwner選択待ち。A1／L0はdisabled、実connectionは未完成です。
+> [実行計画](RELAY_IMPLEMENTATION_PLAN.md)、[検証結果](docs/WVAC_SOFTWARE_VALIDATION_20261002.md)、
+> [Ownerの判断事項](docs/WVAC_OWNER_HARDWARE_CHECK_REQUEST.md)を参照してください。
+> C2-T3、18 trial proof、TPM NV、Owner Trust、停止済み署名probeは自動再開しません。
 
 Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです。
 
@@ -26,6 +24,37 @@ Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです
 | `Virtual Cable B Playback` | `Virtual Cable B Recording` | Cable B専用 |
 
 Playback endpointへ書かれた48 kHz / 16-bit / stereo PCMを、同じCableのRecording endpointから読み出す設計です。A/Bはbuffer、spin lock、position、generation、counterを共有しません。
+
+## 利用・導入・削除の現在地
+
+対象はWindows 11 x64です。通音確認後は、送信アプリの出力にA Playback、受信アプリの入力に
+A Recordingを選びます。Bも同様です。この説明は意図する使い方であり、今回の実機確認結果ではありません。
+250 msは各Cableのbuffer容量です。実測遅延ではありません。shared modeでのWindows側の変換と、
+driverが直接受理する48 kHz・16-bit・stereoは区別します。
+
+現在の`driver/out/package/Release/Package/`は開発検査用の未署名INF／SYS／CATです。
+ダブルクリック導入や通常利用者向けinstallerは提供していません。利用者用packageにSDK／WDK／Nodeや
+独自の本人認証基盤を要求する設計にはしません。
+
+導入sourceは`InstallWindowPort`でroot device作成とpackage staging/installを分けています。
+`devgen`によるrun固有instanceの作成後、対象INFを`pnputil`で関連付け、read-backします。
+packageの追加だけでdevice作成や4 endpointの利用成功とは扱いません。
+削除sourceはrun固有root instanceを除去し、帰属確認したpublished INFだけを削除します。
+既存の`DriverPackageRollbackPort`等で不明な帰属・使用中・再起動待ちを停止条件として扱い、
+force削除や通常device／既定音声の変更は行いません。これらはsource/selftestの確認で、今回の実機削除成功ではありません。
+
+実行は、署名経路・exact package・security/audio baseline・復旧方法を揃えた別承認後です。
+困ったときは残りの試験を止め、再installや広い名前一致の削除をせず、
+[既存runbook](docs/WVAC_FIRST_SOUND_GATE_S2_RUNBOOK.md)と回収正本へ戻ります。
+従来S2 bindingは旧成果物に固定されており、今回のpackageをそのまま受理しません。
+
+通常配布はSecure Boot／HVCIを維持しTESTSIGNING不要の経路を目標とします。
+local test signingは限定試験用です。Microsoftの現行資料では新しいkernel driverにはDev Portal署名が必要で、
+EVを関連付けたPartner Center、attestationによるテスト配布、HLK／WHCPとWindows Update配布を区別します。
+推奨はFirst Sound後に対象Windows版のHLK／WHCP経路を確定することです。EV購入・申請・公開は未実施です。
+根拠: [署名方針](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-)・
+[署名要件](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs)・
+[attestationの用途と制限](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation)（2026-10-05確認）。
 
 ## Reset前までに記録された技術状態
 
@@ -40,7 +69,7 @@ Playback endpointへ書かれた48 kHz / 16-bit / stereo PCMを、同じCableの
 - test signing／driver load: HVCI有効のx64実機でPnP install・start成功を確認済み
 - 4 endpointの使用可能化、Cable A/B実音声、自己ループなし: 未確認
 
-Git管理する正規build成果物は未署名のままです。本人承認下で隔離したrun copyだけをtest signingしてx64実機へ一時導入し、HVCIを有効に保ったままdriver startまでは確認しました。4 endpointのActive列挙と実音声はまだ成立しておらず、driver load成功だけを実音声成立とは扱いません。
+正規sourceから生成するbuild成果物は未署名のままです。過去には本人承認下で隔離したrun copyだけをtest signingしてx64実機へ一時導入し、HVCIを有効に保ったままdriver startまでは確認しました。4 endpointのActive列挙と実音声はまだ成立しておらず、driver load成功だけを実音声成立とは扱いません。
 
 ## Transport規約
 
@@ -63,6 +92,29 @@ npm test
 ```
 
 このtestはtransport契約、A/B分離、provenance境界に加え、`tests/native/cable_ring_core_test.cpp`をx64 native codeとしてbuild・実行し、`Wvac.LiveAudio`、`Wvac.ProtectedReceipts`、`Wvac.ProofOperator`をRelease buildしてpure `selftest`を実行します。さらに`Wvac.FirstSoundGateS2`を別laneでRelease buildし、OS tempだけを使うDPAPI／Owner+SYSTEM ACL／write-before-mutation／fresh-process resume／unknown outcome／cleanup read-back selftestを実行します。C# laneだけを再実行する場合は`npm run test:csharp`、S2 laneだけなら`npm run test:s2`を使います。native／C# testはWDK build、driver install、実endpoint、実音声の代替ではありません。
+
+全体入口は`tests/run-software-tests.ps1`です。長い継承PATHでnested npmが失敗しないよう、
+起動時に見つかったNode／.NET／GitとWindows toolのPATHを子process内だけに設定し、終了時に戻します。
+Windows PowerShell 5.1で各laneを順に呼び、最初の失敗で終了します。.NET開発証明書の自動生成を抑止します。
+native 4件目は実際のWaveRT method bodyを抽出したhost試験で、OS／DPC／IRQLは模擬です。
+別working directoryからは、このscriptの絶対pathを`powershell.exe -File`または`pwsh -File`へ渡せます。
+今回PS 5.1、PS 7.6.6で入口fixtureを確認しました。空白・日本語を含むcheckout全体でのWDK／full suiteは未検証です。
+
+driver buildはVS 2022 Build Toolsの**x64 MSBuild**と、Project-localのWDK／SDK `10.0.26100.6584`を使用します。
+Nodeは契約検証、.NET 10はuser-mode harness、WDK／SDKはkernel driverとINF／CAT検査に必要です。
+既存の`packages.config`の3 pinをrestoreし、NuGet署名を確認してから実行します。
+
+```powershell
+# repository root。$msbuild は vswhere で確認した MSBuild/Current/Bin/amd64/MSBuild.exe
+& $msbuild driver/VirtualAudioCable.sln /t:Rebuild /p:Configuration=Release /p:Platform=x64 `
+  /p:RestorePackages=false /p:Restore=false /p:SignMode=Off /p:ImportToStore=false `
+  /p:InstallMode=None /p:EnableVerifier=false /m:1 /nr:false
+# Debug確認は /p:Configuration=Debug に変更する
+```
+
+buildは導入・署名・store importを行いません。INF／SYS／CATは`driver/out/package/<Configuration>/Package/`、
+今回の検査ログ・hash・source対応は`out/product-hardening-20261004/`に保存します。
+build失敗はMSBuild log、検証失敗は最初に失敗したlaneを確認し、security設定変更で回避しません。
 
 Gitのwhitespace検査は新規の製品sourceへ適用します。byte単位で固定するMS-PL本文とSysVAD raw blob、および上流との差分を読みやすく保つSysVAD由来のproduct forkだけは、`.gitattributes`の固定pathで行末空白検査から除外します。新規Cable table、transport、INF、testは例外に含めません。raw snapshotはSHA-256検査でも保護します。
 

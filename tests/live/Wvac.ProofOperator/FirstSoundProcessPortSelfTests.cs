@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Wvac.ProtectedReceipts;
 
 namespace Wvac.ProofOperator;
@@ -11,6 +13,11 @@ internal static class FirstSoundProcessPortSelfTests
     internal static void Run()
     {
         RequestAndPassEvidence();
+        SuccessfulMetricsRequireFullProducerRun();
+        SuccessfulMetricsAcceptBoundaries();
+        MetricWireTypesAreRejected();
+        MetricNumericRangesAreRejected();
+        FailedStepsPreservePartialMetrics();
         FailureEvidenceIsPreserved();
         UnsafeProcessOutcomesAreRejected();
         MalformedEvidenceIsRejected();
@@ -44,6 +51,181 @@ internal static class FirstSoundProcessPortSelfTests
         Require(callerSecret.SequenceEqual(Secret()));
         CryptographicOperations.ZeroMemory(callerSecret);
     }
+
+    private static void SuccessfulMetricsRequireFullProducerRun()
+    {
+        foreach (string step in AudioSteps())
+        {
+            int seconds = step == "five_minute_simultaneous" ? 300 : 10;
+            long frames = seconds * 48_000L;
+            (double System, double Unbiased, long Frames)[] invalid =
+            [
+                (1, 1, 1),
+                (0, 0, 0),
+                (seconds - 0.001, seconds, frames),
+                (seconds, seconds - 0.001, frames),
+                (seconds, seconds, frames - 1),
+                (seconds, seconds, frames + 1),
+                (seconds, seconds, frames * 2),
+                (seconds + 1.001, seconds, frames),
+                (seconds, seconds + 1.001, frames),
+            ];
+            foreach (var metrics in invalid)
+            {
+                ExpectEvidenceGateFailure(Completed(0, ReplaceStepMetrics(
+                    PassJson(), step, metrics.System, metrics.Unbiased, metrics.Frames)));
+            }
+        }
+
+        foreach (string step in new[]
+                 { "role_bind", "open_shared_cable_a", "open_shared_cable_b" })
+        {
+            ExpectEvidenceGateFailure(Completed(0,
+                ReplaceStepMetrics(PassJson(), step, 1, 1, 1)));
+        }
+        foreach (long frames in new[] { 0L, 14_399_999L, 14_400_001L, 28_800_000L })
+        {
+            ExpectEvidenceGateFailure(Completed(0,
+                ReplaceStepMetrics(PassJson(), "stop_residual", 1, 1, frames)));
+        }
+
+        // A preceding PASS must be valid even when the final result is a FAIL.
+        ExpectEvidenceGateFailure(Completed(8,
+            ReplaceStepMetrics(FailureJson(), "short_cable_a", 1, 1, 1)));
+    }
+
+    private static void SuccessfulMetricsAcceptBoundaries()
+    {
+        foreach (string step in AudioSteps())
+        {
+            int seconds = step == "five_minute_simultaneous" ? 300 : 10;
+            long frames = seconds * 48_000L;
+            foreach (var clocks in new[]
+                     { (System: seconds + 1d, Unbiased: (double)seconds),
+                       (System: (double)seconds, Unbiased: seconds + 1d) })
+            {
+                ExpectPass(ReplaceStepMetrics(
+                    PassJson(), step, clocks.System, clocks.Unbiased, frames));
+            }
+        }
+        ExpectPass(ReplaceStepMetrics(PassJson(), "stop_residual", 0, 0, 14_400_000));
+        foreach (string step in new[]
+                 { "role_bind", "open_shared_cable_a", "open_shared_cable_b" })
+        {
+            ExpectPass(ReplaceStepMetrics(PassJson(), step, 0, 0, 0));
+        }
+    }
+
+    private static void MetricWireTypesAreRejected()
+    {
+        foreach (string property in new[]
+                 { "system_monotonic_elapsed_seconds", "unbiased_elapsed_seconds", "frames" })
+        {
+            foreach (string value in new[] { "null", "true", "\"1\"", "[]", "{}" })
+            {
+                JsonObject wire = JsonNode.Parse(PassJson())!.AsObject();
+                wire["details"]!["steps"]!.AsArray()[3]![property] = JsonNode.Parse(value);
+                ExpectEvidenceGateFailure(Completed(0, wire.ToJsonString()));
+            }
+        }
+    }
+
+    private static void MetricNumericRangesAreRejected()
+    {
+        foreach (string property in new[]
+                 { "system_monotonic_elapsed_seconds", "unbiased_elapsed_seconds" })
+        {
+            foreach (string rawValue in new[]
+                     { "-1", "1e400", "-1e400", "NaN", "Infinity", "-Infinity" })
+            {
+                ExpectEvidenceGateFailure(Completed(0,
+                    ReplaceStepRawMetric(PassJson(), "short_cable_a", property, rawValue)));
+            }
+        }
+        foreach (string rawValue in new[]
+                 { "-1", "9223372036854775808", "-9223372036854775809",
+                   "480000.5", "1e400", "NaN", "Infinity" })
+        {
+            ExpectEvidenceGateFailure(Completed(0,
+                ReplaceStepRawMetric(PassJson(), "short_cable_a", "frames", rawValue)));
+        }
+    }
+
+    private static string ReplaceStepRawMetric(string wire, string name,
+        string property, string rawValue)
+    {
+        const string marker = "__WVAC_RAW_METRIC__";
+        JsonObject result = JsonNode.Parse(wire)!.AsObject();
+        JsonNode step = result["details"]!["steps"]!.AsArray()
+            .Single(item => item!["step"]!.GetValue<string>() == name)!;
+        step[property] = marker;
+        // Preserve overflowing numbers and invalid JSON tokens on the wire;
+        // the fixture must reach the consumer without the serializer normalizing them.
+        return result.ToJsonString().Replace("\"" + marker + "\"", rawValue,
+            StringComparison.Ordinal) + "\n";
+    }
+
+    private static void FailedStepsPreservePartialMetrics()
+    {
+        foreach (string step in ExpectedSteps())
+        {
+            string reason = step switch
+            {
+                "role_bind" => "role_binding_runtime_failure",
+                "open_shared_cable_a" or "open_shared_cable_b" => "shared_open_failure",
+                "stop_residual" => "stop_residual_runtime_failure",
+                _ => "audio_runtime_failure",
+            };
+            foreach (var metrics in new[]
+                     { (System: 0d, Unbiased: 0d, Frames: 0L),
+                       (System: 1d, Unbiased: 3d, Frames: 32L) })
+            {
+                JsonObject wire = JsonNode.Parse(PassJson())!.AsObject();
+                JsonObject details = wire["details"]!.AsObject();
+                JsonArray steps = details["steps"]!.AsArray();
+                int index = Array.IndexOf(ExpectedSteps(), step);
+                while (steps.Count > index + 1) steps.RemoveAt(steps.Count - 1);
+                steps[index] = JsonNode.Parse(Step(step, "FAIL", reason,
+                    metrics.System, metrics.Unbiased, metrics.Frames));
+                wire["status"] = "first_sound_failure";
+                details["verdict"] = "FAIL";
+                details["reason"] = reason;
+                byte[] secret = Secret();
+                using FirstSoundProcessPort port = new(
+                    new FakeFirstSoundProcessSession(_ => Completed(8, wire.ToJsonString())),
+                    Selector(), secret);
+                FirstSoundProcessEvidence evidence = port.RunOnceAsync(CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Require(!evidence.Passed && evidence.FailedStep == step &&
+                    evidence.Reason == reason);
+                CryptographicOperations.ZeroMemory(secret);
+            }
+        }
+    }
+
+    private static void ExpectPass(string wire)
+    {
+        byte[] secret = Secret();
+        using FirstSoundProcessPort port = new(
+            new FakeFirstSoundProcessSession(_ => Completed(0, wire)), Selector(), secret);
+        Require(port.RunOnceAsync(CancellationToken.None).GetAwaiter().GetResult().Passed);
+        CryptographicOperations.ZeroMemory(secret);
+    }
+
+    private static string ReplaceStepMetrics(string wire, string name,
+        double systemSeconds, double unbiasedSeconds, long frames)
+    {
+        JsonObject result = JsonNode.Parse(wire)!.AsObject();
+        JsonNode step = result["details"]!["steps"]!.AsArray()
+            .Single(item => item!["step"]!.GetValue<string>() == name)!;
+        step["system_monotonic_elapsed_seconds"] = systemSeconds;
+        step["unbiased_elapsed_seconds"] = unbiasedSeconds;
+        step["frames"] = frames;
+        return result.ToJsonString() + "\n";
+    }
+
+    private static string[] AudioSteps() =>
+        ["short_cable_a", "short_cable_b", "short_simultaneous", "five_minute_simultaneous"];
 
     private static void FailureEvidenceIsPreserved()
     {
@@ -277,10 +459,29 @@ internal static class FirstSoundProcessPortSelfTests
         _ => throw new InvalidOperationException("unexpected_first_sound_step"),
     };
 
-    private static string Step(string name, string verdict, string reason) =>
-        "{\"step\":\"" + name + "\",\"system_monotonic_elapsed_seconds\":1," +
-        "\"unbiased_elapsed_seconds\":1,\"frames\":1,\"verdict\":\"" + verdict +
-        "\",\"reason\":\"" + reason + "\"}";
+    private static string Step(string name, string verdict, string reason,
+        double? systemSeconds = null, double? unbiasedSeconds = null, long? frames = null)
+    {
+        int seconds = name switch
+        {
+            "short_cable_a" or "short_cable_b" or "short_simultaneous" => 10,
+            "five_minute_simultaneous" => 300,
+            _ => 0,
+        };
+        bool passed = verdict == "PASS";
+        long expectedFrames = name == "stop_residual" ? 14_400_000 : seconds * 48_000L;
+        return JsonSerializer.Serialize(new
+        {
+            step = name,
+            system_monotonic_elapsed_seconds = systemSeconds ??
+                (passed && seconds != 0 ? seconds : 1),
+            unbiased_elapsed_seconds = unbiasedSeconds ??
+                (passed && seconds != 0 ? seconds : 1),
+            frames = frames ?? (passed ? expectedFrames : 1),
+            verdict,
+            reason,
+        });
+    }
 
     private static string[] ExpectedSteps() =>
     [

@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-09-11): `ACTIVE / RESIDUAL RECOVERY PREPARED / OWNER SCOPE PENDING`**
+> **Status (2026-10-05): `SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN / OWNER METHOD PENDING`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -20,6 +20,12 @@
 
 ## 1. 結論と最短経路
 
+2026-10-04の製品改善依頼を受け、WaveRTのpacket通知／EOS／capture時刻とFirst Sound PASS証拠を修正した。
+Release／Debug warning 0、core 189件、native 4件、C# 3 project、S2のsoftware検証と未署名package検査を完了。
+詳細と証拠の上限は[`docs/WVAC_SOFTWARE_VALIDATION_20261002.md`](docs/WVAC_SOFTWARE_VALIDATION_20261002.md)の10月5日更新を正本とする。
+旧S0 artifact pinは履歴・既存bindingとして保持し、今回の候補へ黙って置換しない。
+ChappyJoinから独立してFirst Soundを優先する。実機導入・通音・復旧は未実行で、A1／L0 disabledを維持する。
+
 現在は9月11日のV2観測により残存鍵の全allowlist属性と公開鍵digestを取得済みである。
 回収は[`docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md`](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)の
 現在対象1個・同handle再照合・一回削除・別process不在確認へ限定する。新規署名試験は増やさない。
@@ -35,7 +41,7 @@ shared modeの実PCMをCable A、Cable B、同時の順に通す`First Sound`で
 3. 既存LiveAudioで足りない場合だけ、順序固定・再試行なしの薄いFirst Sound coordinatorを追加する。
 4. Owner承認の直前に、exact artifact、実機baseline、操作、risk、rollbackを1 packetへ固定する。
 5. 同じtaskがinstallからtest、rollback、security/audio復元まで所有する。
-6. 2026-09-07のOwner指示によりChappyJoinのread-only接続調査を前倒しする。実装・real E2Eは`FUNCTIONAL_ALPHA_PASS`後かつ別承認とする。
+6. ChappyJoinの過去の接続調査は履歴として保持する。今回のFirst Sound・製品完成の前提にはせず、変更・real E2Eは別承認とする。
 7. その後、実用時の署名／security postureをOwnerが選び、`OWNER_MACHINE_OPERATIONAL_PASS`を判定する。
 
 build、mock、driver load、endpoint列挙だけを実音声PASSへ昇格しない。旧binaryのPASSは
@@ -43,7 +49,7 @@ current sourceの証拠に使わない。
 
 ## 2. Authority、履歴、非クリティカル項目
 
-現在の優先順位はOwnerの2026-09-04指示が決める。次はFirst Soundの前提にしない。
+現在の優先順位はOwnerの2026-10-04製品改善依頼に従う。次はFirst Soundの前提にしない。
 
 - 旧C2-T3 Current Release provenance closureの再開
 - exact FriendlyName
@@ -564,6 +570,10 @@ ProofOperator内の`FirstSoundProcessPort`は、既存production process binding
 固定timeout／出力上限をpin-bound childとして一度だけ実行する。戻り値はexact public schema、固定順
 step、producer-consistentなexit／defaults／verdict、完全終了・drain・空stderrを要求し、失敗stepを
 保持する。port自身はapproval、Run ID、RecoveryCard、ledger、public CLI、process launcherを持たない。
+2026-10-02のsource候補では、PASSの10秒／300秒、48 kHzでのexact frame数、両clockの差1秒以内、
+bind／openのframe 0、stop-residualと直前の5分結果のframe一致を追加照合する。FAILのpartial結果は保持する。
+10月2日時点は実行環境の権限制約で未検証だったが、10月5日に現行候補のC# Release build／selftestを完了した。
+106の追加異常・境界入力を含めPASSした。詳細はsoftware検証記録の更新冒頭を参照する。
 L0の`IFirstSoundConnection`と既定disabled compositionには未接続なので、source/selftest PASSは
 real First Soundを実行した証拠ではなく、`routeReadiness=NOT_PROVEN`、
 `realOperationsPerformed=false`を維持する。

@@ -22,6 +22,11 @@ internal sealed record FirstSoundProcessEvidence(
 // Approval, Run ID, RecoveryCard transitions, and production activation remain outside it.
 internal sealed class FirstSoundProcessPort : IDisposable
 {
+    private const int SampleRate = 48_000;
+    private const int ShortSeconds = 10;
+    private const int FiveMinuteSeconds = 300;
+    private const double MaximumClockDeltaSeconds = 1;
+
     private static readonly string[] ExpectedSteps =
     [
         "role_bind",
@@ -222,6 +227,7 @@ internal sealed class FirstSoundProcessPort : IDisposable
         }
 
         bool regularFailureSeen = false;
+        long? fiveMinuteFrames = null;
         string? failedStep = null;
         string finalReason = string.Empty;
         for (int index = 0; index < steps.Length; index++)
@@ -248,15 +254,23 @@ internal sealed class FirstSoundProcessPort : IDisposable
                 throw EvidenceFailure();
             }
 
-            RequireNonNegativeFinite(step["system_monotonic_elapsed_seconds"]);
-            RequireNonNegativeFinite(step["unbiased_elapsed_seconds"]);
-            if (!step["frames"].TryGetInt64(out long frames) || frames < 0)
+            double systemSeconds = RequireNonNegativeFinite(
+                step["system_monotonic_elapsed_seconds"]);
+            double unbiasedSeconds = RequireNonNegativeFinite(step["unbiased_elapsed_seconds"]);
+            if (step["frames"].ValueKind != JsonValueKind.Number ||
+                !step["frames"].TryGetInt64(out long frames) || frames < 0)
             {
                 throw EvidenceFailure();
             }
             string stepVerdict = StrictJson.RequireOneOf(step["verdict"], "PASS", "FAIL");
             string stepReason = StrictJson.RequireString(step["reason"]);
             RequireProducerStepReason(name, stepVerdict, stepReason);
+            if (string.Equals(stepVerdict, "PASS", StringComparison.Ordinal))
+            {
+                RequireSuccessfulStepMetrics(
+                    name, systemSeconds, unbiasedSeconds, frames, fiveMinuteFrames);
+                if (name == "five_minute_simultaneous") fiveMinuteFrames = frames;
+            }
             finalReason = stepReason;
             if (restorationReadback &&
                 !string.Equals(stepVerdict, "FAIL", StringComparison.Ordinal))
@@ -280,6 +294,38 @@ internal sealed class FirstSoundProcessPort : IDisposable
             throw EvidenceFailure();
         }
         return (completePass, failedStep, finalReason);
+    }
+
+    private static void RequireSuccessfulStepMetrics(
+        string step, double systemSeconds, double unbiasedSeconds, long frames,
+        long? fiveMinuteFrames)
+    {
+        if (step is "role_bind" or "open_shared_cable_a" or "open_shared_cable_b")
+        {
+            if (frames != 0) throw EvidenceFailure();
+            return;
+        }
+        if (step == "stop_residual")
+        {
+            // The producer copies the preceding audio count but times this fresh check separately.
+            if (fiveMinuteFrames is null || frames != fiveMinuteFrames.Value)
+                throw EvidenceFailure();
+            return;
+        }
+
+        int seconds = step switch
+        {
+            "short_cable_a" or "short_cable_b" or "short_simultaneous" => ShortSeconds,
+            "five_minute_simultaneous" => FiveMinuteSeconds,
+            _ => throw EvidenceFailure(),
+        };
+        // Simultaneous reports the minimum count of the active cables, never their sum.
+        if (frames != (long)seconds * SampleRate ||
+            systemSeconds < seconds || unbiasedSeconds < seconds ||
+            Math.Abs(systemSeconds - unbiasedSeconds) > MaximumClockDeltaSeconds)
+        {
+            throw EvidenceFailure();
+        }
     }
 
     private static void RequireProducerStepReason(
@@ -330,12 +376,14 @@ internal sealed class FirstSoundProcessPort : IDisposable
         "role_cross_reuse" or "friendly_name_only" or "role_identity_changed" or
         "defaults_changed" or "endpoint_attestation_failure";
 
-    private static void RequireNonNegativeFinite(JsonElement value)
+    private static double RequireNonNegativeFinite(JsonElement value)
     {
-        if (!value.TryGetDouble(out double number) || !double.IsFinite(number) || number < 0)
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out double number) ||
+            !double.IsFinite(number) || number < 0)
         {
             throw EvidenceFailure();
         }
+        return number;
     }
 
     private static OperatorException EvidenceFailure() =>

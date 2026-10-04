@@ -839,7 +839,7 @@ NTSTATUS CMiniportWaveRTStream::SetCurrentWritePositionInternal(_In_  ULONG _ulC
     //
     // Check for eMINIPORT_GLITCH_REPORT - Same WaveRT buffer write during event driven mode.
     //
-    if (m_ulNotificationIntervalMs > 0)
+    if (m_ulNotificationsPerBuffer > 0)
     {
         if (m_ulCurrentWritePosition == _ulCurrentWritePosition)
         {

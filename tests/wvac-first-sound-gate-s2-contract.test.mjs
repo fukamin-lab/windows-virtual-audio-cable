@@ -332,7 +332,10 @@ test('S2 pair runner uses one elevation and two distinct read-only workers', () 
 
 test('S2 has a dedicated synthetic-only runner in the full suite', () => {
   const packageJson = JSON.parse(read(path.join(root, 'package.json')));
-  assert.match(packageJson.scripts.test, /test:s2/u);
+  assert.match(packageJson.scripts.test, /-File tests\/run-software-tests\.ps1$/u);
+  const aggregate = read(path.join(root, 'tests', 'run-software-tests.ps1'));
+  assert.match(aggregate, /'run-native-test\.ps1', 'run-csharp-selftests\.ps1',\s*'run-first-sound-gate-s2-tests\.ps1'/u);
+  assert.match(aggregate, /if \(\$LASTEXITCODE -ne 0\) \{ throw/u);
   assert.equal(
     packageJson.scripts['test:s2'],
     'powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/run-first-sound-gate-s2-tests.ps1',

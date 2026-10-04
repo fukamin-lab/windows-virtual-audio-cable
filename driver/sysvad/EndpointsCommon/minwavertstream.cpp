@@ -172,12 +172,13 @@ Return Value:
     m_pTimer = NULL;
     m_pDpc = NULL;
     m_llPacketCounter = 0;
+    m_llLastNotifiedPacketCounter = 0;
+    m_ullCurrentPacketStartHns = 0;
+    m_ullLastCompletedPacketStartHns = 0;
     m_ullPlayPosition = 0;
     m_ullWritePosition = 0;
     m_ullDmaTimeStamp = 0;
     m_hnsElapsedTimeCarryForward = 0;
-    m_ullLastDPCTimeStamp = 0;
-    m_hnsDPCTimeCarryForward = 0;
     m_ulDmaMovementRate = 0;
     m_byteDisplacementCarryForward = 0;
     m_bLfxEnabled = FALSE;
@@ -208,7 +209,6 @@ Return Value:
 
     m_pPortStream = PortStream_;
     InitializeListHead(&m_NotificationList);
-    m_ulNotificationIntervalMs = 0;
 
     // Initialize the spinlock to synchronize position updates
     KeInitializeSpinLock(&m_PositionSpinLock);
@@ -402,8 +402,6 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
 {
     PAGED_CODE();
 
-    ULONG ulBufferDurationMs = 0;
-
     if ((0 == RequestedSize_) ||
         (RequestedSize_ < m_pWfExt->Format.nBlockAlign) ||
         (RequestedSize_ % m_pWfExt->Format.nBlockAlign != 0))
@@ -452,8 +450,6 @@ NTSTATUS CMiniportWaveRTStream::AllocateBufferWithNotification
     }
     m_ulNotificationsPerBuffer = NotificationCount_;
     m_ulDmaBufferSize = RequestedSize_;
-    ulBufferDurationMs = (RequestedSize_ * 1000) / m_ulDmaMovementRate;
-    m_ulNotificationIntervalMs = ulBufferDurationMs / NotificationCount_;
 
     *AudioBufferMdl_ = pBufferMdl;
     *ActualSize_ = RequestedSize_;
@@ -767,7 +763,6 @@ Done:
 //  Although called at passive level, this routine is non-paged code because
 //  it is called in the streaming path where page faults should be avoided.
 //
-// ISSUE-2014/10/4 Will this work correctly across pause/play?
 #pragma code_seg()
 _IRQL_requires_max_(PASSIVE_LEVEL)
 NTSTATUS CMiniportWaveRTStream::GetReadPacket
@@ -811,9 +806,7 @@ NTSTATUS CMiniportWaveRTStream::GetReadPacket
     KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);
 
     LONGLONG packetCounter = m_llPacketCounter;
-    ULONGLONG ullLinearPosition = m_ullLinearPosition;
-    ULONGLONG hnsElapsedTimeCarryForward = m_hnsElapsedTimeCarryForward;
-    ULONGLONG ullDmaTimeStamp = m_ullDmaTimeStamp;
+    ULONGLONG timeOfAvailablePacketInHns = m_ullLastCompletedPacketStartHns;
 
     KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);
 
@@ -838,18 +831,13 @@ NTSTATUS CMiniportWaveRTStream::GetReadPacket
     // Return next packet number to be read
     *PacketNumber = availablePacketNumber;
 
-    // Compute and return timestamp corresponding to the end of the available packet. In a real hardware
-    // driver, the timestamp would be computed in a driver and hardware specific manner. In this sample
-    // driver, it is extrapolated from the sample driver's internal simulated position correlation
-    // [m_ullLinearPosition @ m_ullDmaTimeStamp] and the sample's internal 64-bit packet counter, subtracting
-    // 1 from the packet counter to compute the time at the start of that last completed packet.
-    ULONGLONG linearPositionOfAvailablePacket = packetCounter * (m_ulDmaBufferSize / m_ulNotificationsPerBuffer);
-    // Need to divide by (1000 * 10000 because m_ulDmaMovementRate is average bytes per sec
-    ULONGLONG carryForwardBytes = (hnsElapsedTimeCarryForward * m_ulDmaMovementRate) / 10000000;
-    ULONGLONG deltaLinearPosition = ullLinearPosition + carryForwardBytes - linearPositionOfAvailablePacket;
-    ULONGLONG deltaTimeInHns = deltaLinearPosition * 10000000 / m_ulDmaMovementRate;
-    ULONGLONG timeOfAvailablePacketInHns = ullDmaTimeStamp - deltaTimeInHns;
-    ULONGLONG timeOfAvailablePacketInQpc = timeOfAvailablePacketInHns * m_ullPerformanceCounterFrequency.QuadPart / 10000000;
+    // The first-sample timestamp is saved when the packet completes. Computing
+    // it from the latest DMA time would incorrectly include time spent paused.
+    // Split whole seconds before multiplying: uptime*higher QPC frequency can
+    // overflow even though the resulting performance-counter value fits.
+    ULONGLONG timeOfAvailablePacketInQpc =
+        (timeOfAvailablePacketInHns / 10000000) * m_ullPerformanceCounterFrequency.QuadPart +
+        (timeOfAvailablePacketInHns % 10000000) * m_ullPerformanceCounterFrequency.QuadPart / 10000000;
 
     *PerformanceCounterValue = timeOfAvailablePacketInQpc;
 
@@ -1062,6 +1050,9 @@ NTSTATUS CMiniportWaveRTStream::SetState
             KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);
             // Reset DMA
             m_llPacketCounter = 0;
+            m_llLastNotifiedPacketCounter = 0;
+            m_ullCurrentPacketStartHns = 0;
+            m_ullLastCompletedPacketStartHns = 0;
             m_ullPlayPosition = 0;
             m_ullWritePosition = 0;
             m_ullLinearPosition = 0;
@@ -1127,25 +1118,10 @@ NTSTATUS CMiniportWaveRTStream::SetState
                 }
 
                 // Pause DMA
-                if (m_ulNotificationIntervalMs > 0)
+                if (m_ulNotificationsPerBuffer > 0)
                 {
                     ExCancelTimer(m_pNotificationTimer, NULL);
                     KeFlushQueuedDpcs(); 
-
-                    // If pin is transitioning from RUN, save the time since last buffer completion event was sent 
-                    // so if the pin goes to RUN state again we can send the buffer completion event at correct time.
-                    if (m_ullLastDPCTimeStamp > 0)
-                    {
-                        LARGE_INTEGER qpc;
-                        LARGE_INTEGER qpcFrequency;
-                        LONGLONG  hnsCurrentTime;
-
-                        qpc = KeQueryPerformanceCounter(&qpcFrequency);
-
-                        // Convert ticks to 100ns units.
-                        hnsCurrentTime = KSCONVERT_PERFORMANCE_TIME(m_ullPerformanceCounterFrequency.QuadPart, qpc);
-                        m_hnsDPCTimeCarryForward = hnsCurrentTime - m_ullLastDPCTimeStamp + m_hnsDPCTimeCarryForward;
-                    }
                 }
 
 #if defined(SYSVAD_BTH_BYPASS) || defined(SYSVAD_USB_SIDEBAND)
@@ -1215,9 +1191,9 @@ NTSTATUS CMiniportWaveRTStream::SetState
                 m_pMiniport->m_KeywordDetector.Run();
             }
             ullPerfCounterTemp = KeQueryPerformanceCounter(&m_ullPerformanceCounterFrequency);
-            m_ullLastDPCTimeStamp = m_ullDmaTimeStamp = KSCONVERT_PERFORMANCE_TIME(m_ullPerformanceCounterFrequency.QuadPart, ullPerfCounterTemp);
+            m_ullDmaTimeStamp = KSCONVERT_PERFORMANCE_TIME(m_ullPerformanceCounterFrequency.QuadPart, ullPerfCounterTemp);
 
-            if (m_ulNotificationIntervalMs > 0)
+            if (m_ulNotificationsPerBuffer > 0)
             {
                 // Set timer for 1 ms. This will cause DPC to run every 1 ms but driver will send out 
                 // notification events only after notification interval. This timer is used by Sysvad to 
@@ -1312,26 +1288,27 @@ VOID CMiniportWaveRTStream::UpdatePosition
     {
         if (m_bEoSReceived)
         {
-            // since EoS flag is set, we'll need to make sure not to read data beyond EOS position.
-            // If driver's current position is less than EoS position, then make sure not to read data beyond EoS.
-            if (m_ullWritePosition <= m_ulCurrentWritePosition)
+            if (m_bLastBufferRendered)
             {
-                ByteDisplacement = min(ByteDisplacement, m_ulCurrentWritePosition - (ULONG)m_ullWritePosition);
+                ByteDisplacement = 0;
             }
-            // If our current position is ahead of EoS position and we'll wrap around after new position then adjust
-            // new position if it crosses EoS.
-            else if ((m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize < m_ullWritePosition)
+            else
             {
-                if ((m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize > m_ulCurrentWritePosition)
-                {
-                    ByteDisplacement = ByteDisplacement - (((ULONG)m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize - m_ulCurrentWritePosition);
-                }
+                // Keep bufferSize as a valid end boundary; reducing it modulo
+                // bufferSize would confuse a full buffer with zero-length EOS.
+                const ULONGLONG bytesToEos = m_ulCurrentWritePosition >= m_ullWritePosition
+                    ? m_ulCurrentWritePosition - m_ullWritePosition
+                    : m_ulDmaBufferSize - m_ullWritePosition + m_ulCurrentWritePosition;
+                ByteDisplacement = static_cast<ULONG>(min(
+                    static_cast<ULONGLONG>(ByteDisplacement), bytesToEos));
             }
         }
 
         // If the last packet was rendered(read in the sample driver's case), send out an etw event.
         if ( m_bEoSReceived && !m_bLastBufferRendered
-            && (m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize == m_ulCurrentWritePosition)
+            && (m_ullWritePosition + ByteDisplacement) % m_ulDmaBufferSize ==
+                m_ulCurrentWritePosition % m_ulDmaBufferSize
+            && (ByteDisplacement != 0 || m_ullWritePosition == m_ulCurrentWritePosition))
         {
             m_bLastBufferRendered = TRUE;
             PADAPTERCOMMON pAdapterComm = m_pMiniport->GetAdapterCommObj();
@@ -1360,7 +1337,40 @@ VOID CMiniportWaveRTStream::UpdatePosition
     // m_ullDmaTimeStamp is updated in both GetPostion and GetLinearPosition calls
     // so m_ullLinearPosition needs to be updated accordingly here
     //
+    const ULONGLONG previousLinearPosition = m_ullLinearPosition;
     m_ullLinearPosition += ByteDisplacement;
+    if (m_ulNotificationsPerBuffer != 0)
+    {
+        // Count only complete packets actually transferred. Position queries
+        // and timer callbacks share this update under m_PositionSpinLock.
+        const ULONG packetBytes = m_ulDmaBufferSize / m_ulNotificationsPerBuffer;
+        const LONGLONG completedPackets = static_cast<LONGLONG>(m_ullLinearPosition / packetBytes);
+        if (m_bCapture && ByteDisplacement != 0)
+        {
+            // This calculation is bounded by the DMA buffer size, not uptime.
+            const auto packetStartTime = [&](ULONGLONG bytesSinceStart) -> ULONGLONG
+            {
+                const ULONGLONG deltaHns = bytesSinceStart * 10000000 / m_ulDmaMovementRate +
+                    m_hnsElapsedTimeCarryForward;
+                return hnsCurrentTime >= deltaHns ? hnsCurrentTime - deltaHns : 0;
+            };
+            if (completedPackets > m_llPacketCounter)
+            {
+                const ULONGLONG lastPacketStart = (completedPackets - 1) * packetBytes;
+                m_ullLastCompletedPacketStartHns = lastPacketStart < previousLinearPosition
+                    ? m_ullCurrentPacketStartHns
+                    : packetStartTime(m_ullLinearPosition - lastPacketStart);
+            }
+            // Retain a partial packet's first sample across PAUSE/RUN. A packet
+            // which starts after resume gets a new timestamp, without the pause.
+            if (m_ullLinearPosition % packetBytes != 0 &&
+                (completedPackets > m_llPacketCounter || previousLinearPosition % packetBytes == 0))
+            {
+                m_ullCurrentPacketStartHns = packetStartTime(m_ullLinearPosition % packetBytes);
+            }
+        }
+        m_llPacketCounter = completedPackets;
+    }
     
     // Update the DMA time stamp for the next call to GetPosition()
     //
@@ -1581,35 +1591,20 @@ TimerNotifyRT
     KIRQL oldIrql;
     KeAcquireSpinLock(&_this->m_PositionSpinLock, &oldIrql);
 
-    qpc = KeQueryPerformanceCounter(&qpcFrequency);
-
-    // Convert ticks to 100ns units.
-    LONGLONG  hnsCurrentTime = KSCONVERT_PERFORMANCE_TIME(_this->m_ullPerformanceCounterFrequency.QuadPart, qpc);
-
-    // Calculate the time elapsed since the last we ran DPC that matched Notification interval. Note that the division by 10000 
-    // to convert to milliseconds may cause us to lose some of the time, so we will carry the remainder forward.
-
-    ULONG TimeElapsedInMS = (ULONG)(hnsCurrentTime - _this->m_ullLastDPCTimeStamp + _this->m_hnsDPCTimeCarryForward)/10000;
-
-    if (TimeElapsedInMS >= _this->m_ulNotificationIntervalMs)
+    if (_this->m_KsState != KSSTATE_RUN || _this->m_ulNotificationsPerBuffer == 0)
     {
-        // Carry forward the time greater than notification interval to adjust time to signal next buffer completion event accordingly.
-        _this->m_hnsDPCTimeCarryForward = hnsCurrentTime - _this->m_ullLastDPCTimeStamp + _this->m_hnsDPCTimeCarryForward - (_this->m_ulNotificationIntervalMs * 10000);
-        // Save the last time DPC ran at notification interval
-        _this->m_ullLastDPCTimeStamp = hnsCurrentTime;
-        bufferCompleted = TRUE;
+        KeReleaseSpinLock(&_this->m_PositionSpinLock, oldIrql);
+        return;
     }
+
+    qpc = KeQueryPerformanceCounter(&qpcFrequency);
+    _this->UpdatePosition(qpc);
+    bufferCompleted = _this->m_llPacketCounter > _this->m_llLastNotifiedPacketCounter;
+    _this->m_llLastNotifiedPacketCounter = _this->m_llPacketCounter;
 
     if (!bufferCompleted && !_this->m_bEoSReceived)
     {
         goto End;
-    }
-
-    _this->UpdatePosition(qpc);
-
-    if (!_this->m_bEoSReceived)
-    {
-        _this->m_llPacketCounter++;
     }
 
 #if defined(SYSVAD_BTH_BYPASS) || defined(SYSVAD_USB_SIDEBAND)

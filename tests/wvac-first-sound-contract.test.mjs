@@ -6,6 +6,8 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '..');
 const live = path.join(root, 'tests', 'live', 'Wvac.LiveAudio');
 const firstSound = fs.readFileSync(path.join(live, 'FirstSound.cs'), 'utf8');
+const endpointSet = fs.readFileSync(path.join(live, 'EndpointSet.cs'), 'utf8');
+const streamingAnalysis = fs.readFileSync(path.join(live, 'StreamingSignalAnalysis.cs'), 'utf8');
 const program = fs.readFileSync(path.join(live, 'Program.cs'), 'utf8');
 const attestation = fs.readFileSync(path.join(live, 'EndpointAttestation.cs'), 'utf8');
 const collector = fs.readFileSync(
@@ -18,6 +20,20 @@ const processPort = fs.readFileSync(
   path.join(proofOperator, 'FirstSoundProcessPort.cs'), 'utf8');
 const provenance = fs.readFileSync(
   path.join(root, 'tools', 'WvacSourceArtifactProvenance.mjs'), 'utf8');
+
+test('first sound consumer duration constants stay aligned with the PCM producer', () => {
+  function constant(source, name) {
+    const match = source.match(new RegExp(`\\bconst (?:int|double) ${name} = ([\\d_]+);`));
+    assert.ok(match, `missing numeric constant ${name}`);
+    return Number(match[1].replaceAll('_', ''));
+  }
+  for (const name of ['ShortSeconds', 'FiveMinuteSeconds']) {
+    assert.equal(constant(processPort, name), constant(firstSound, name));
+  }
+  assert.equal(constant(processPort, 'SampleRate'), constant(endpointSet, 'SampleRate'));
+  assert.equal(constant(processPort, 'MaximumClockDeltaSeconds'),
+    constant(streamingAnalysis, 'MaximumClockDeltaSeconds'));
+});
 
 test('first sound role binding is package-owned, active, flow-correct, and strongly named', () => {
   assert.match(firstSound, /internal sealed record FirstSoundRoleCandidate/);
