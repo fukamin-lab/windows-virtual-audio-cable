@@ -13,6 +13,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Wvac.ProtectedReceipts\Wvac.ProtectedReceipts.csproj" />
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Wvac.FirstSoundGateS2</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
   <ItemGroup Condition="'$(WvacSourceCommit)' != '' and '$(WvacSourceTree)' != ''">
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">

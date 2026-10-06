@@ -1,13 +1,15 @@
-# WVAC実機確認 — Ownerの方式選択と次の準備
+# WVAC実機確認 — 本人立会い方式の準備と別承認
 
-2026-10-05更新。**ソフト検証は完了。Owner実機で使えることは、まだ確認できていない。**
+2026-10-06更新。**本人立会い方式を選択済み。固定音声childへの接続はソフト検証済みだが、実機で使えることは未確認。**
 10月2日のsource-only build承認待ちは、今回の製品改善依頼と実行結果で解消した。
 現在の検証は[結果記録](WVAC_SOFTWARE_VALIDATION_20261002.md)を参照する。
 この文書はdriver導入・鍵削除・security変更の実行承認ではない。
 
-## 今必要な判断はFirst Soundの方式
+## 本人立会い方式を選択済み
 
-推奨は**本人立会いの限定試験**。本人が対象と操作範囲を確認し、必要なWindows確認画面に対応する。
+Ownerの今回の指示は「本人立会い方式で、まず接続実装とソフト検証を進めて。
+実機操作は、具体的な変更内容と復旧手順を見てから別途承認する。」である。
+採用するのは**本人立会いの限定試験**。本人が対象と操作範囲を確認し、必要なWindows確認画面に対応する。
 Codexが対象を照合し、固定試験、停止、復旧、結果確認を担当する。手動buildやagent間の転記は求めない。
 
 | 比較 | 本人立会いの限定試験（推奨） | 従来の機械的な本人認証を維持 |
@@ -15,14 +17,22 @@ Codexが対象を照合し、固定試験、停止、復旧、結果確認を担
 | 本人確認 | このチャットで具体的な操作範囲を承認し、当日立ち会う | 従来方式の本人認証・改変防止を満たす |
 | 維持する保護 | exact source/package、4 role帰属、直前baseline、単一run、最初の失敗で停止、対象限定rollback、security/audio復元 | 左記に加え従来の機械的なauthority要件 |
 | 保護の違い | 同一Windowsユーザーによる改変に対する従来の機械的防御を保証しない。操作範囲の確認と立会いで扱う | 同一ユーザー改変への防御を維持するため、未完成の認証・接続部分の解決が必要 |
-| 次のsource作業 | 既存thin coordinatorへ最小の実connectionを接続し、必要な失敗・復旧試験を実施 | 未完成のauthority／接続をその要件内で再評価する。旧proofを自動再開しない |
+| sourceの現在地 | 固定音声child portへの接続とsynthetic失敗・復旧試験済み。platform操作と承認後の構築は残る | 現在は未採用。旧proofを自動再開しない |
 
-選択肢は「本人立会い」「従来保護を維持」「保留」。**選択だけでA1／L0を有効化したり、実機操作を行ったりしない。**
-現状のA1／L0はdisabled、実connectionは未完成である。
+**この方式選択とソフト作業の承認で、A1／L0を有効化したり実機操作を行ったりしない。**
+現状のA1／L0はdisabledである。新しいapproval issuer、実run card、公開live commandは作っていない。
+
+音声接続は、既存coordinatorが`started`を保存・読戻しし、leaseを保持する同期呼出し内だけで一度実行できる。
+独立したrun／source／artifact／approval／process pinと、実取得済みdriver selectorを照合する。
+正常終了・drain済みのPASS／FAILだけを保護証拠へ記録し、FAILはforwardを閉じて復旧へ進める。
+例外、cancel、timeout、drain不足、結果保存失敗は再実行せず`outcome_unknown`へ照合する。
+unknown childの停止証明が未実装のため、その場合は最終復元・cleanupをBLOCKEDに保つ。
+これはソフトの状態遷移試験であり、実process停止、driver削除、security/audio復元の成功ではない。
 
 ## 実機操作は準備後に別承認
 
-方式決定後、Codexが選んだ方式のsource／試験を完成させ、次の操作を具体化して1つの短いpacketにまとめる。
+Codexが残るplatform操作・承認後の構築・unknown childの停止証明を実装／検証し、
+current artifact bindingとfresh baselineを揃え、次の操作を具体化して1つの短いpacketにまとめる。
 各項目の承認は分ける。未確定の操作を包括承認で済ませない。
 
 1. **残存試験鍵の回収**：9月11日に同定した対象1個。既存の

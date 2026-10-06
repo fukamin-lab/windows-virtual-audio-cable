@@ -1,11 +1,15 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-09-11): `ACTIVE / RESIDUAL RECOVERY PREPARED / OWNER SCOPE PENDING`**
+> **現在の実行状態 (2026-10-06): `ACTIVE / WITNESSED AUDIO CONNECTION SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
 > [`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)と旧V3は履歴であり、
 > C2-T3、18 trial proof、TPM NV、Owner Trustをそこから自動再開してはならない。
+>
+> Ownerは本人立会い方式を選び、接続実装とソフト検証を承認した。実機操作は具体的な変更と復旧手順を
+> 確認してから別途承認する。固定音声childへのsource接続は実装・synthetic検証済みだが、実機用platform
+> 操作、承認後の構築、current artifact bindingは未完成。A1／L0 disabled、旧pinと凍結probeを維持する。
 
 このファイルは、汎用Windows OSS Virtual Audio Cableの目的、完了条件、書込み範囲、制約、検証方法を歴史的に保持する。
 
@@ -90,12 +94,21 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 ## Current Suggested Next Mode
 
+2026-10-06の現行指示は本人立会い方式での接続実装とソフト検証である。
+固定音声childへの接続済みsliceから、unknown childの停止証明、実機platform操作と承認後の構築を
+source／synthetic試験として進める。旧artifactの自動repin、A1／L0 activation、実機変更は行わない。
+具体的な変更内容・復旧手順、current package、fresh security/audio baselineを揃えてから別承認とする。
+以下の9月11日の診断とA1の次手順は履歴であり、本人立会い方式の実行権限には使わない。
+
+### 2026-09-11診断と旧A1経路の履歴
+
 2026-09-11に診断V2を実機で1回実行し、方式名は`ECDSA`、12 byteと判明した。
 数値policy一致、公開鍵digest取得、両handle解放、process終了を確認し、読取りは`Complete=true`。
 鍵は存在する。現在対象を新しく固定した一回限りの回収を
 [`docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md`](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)へ具体化し、検証・review・実行物固定を完了した。実機削除は未実行。
 新規署名試験は進めない。現行A1のHello KeyCredential表記とP-256限定の不整合を確認したため、
-本人立会いの限定First Soundへ方式変更する選択をOwnerへ提示中であり、既存productionは無効のままである。
+2026-10-06にOwnerが本人立会いの限定First Soundを選び、接続実装とソフト検証を指示した。
+既存productionは無効のままであり、実機の変更内容と復旧手順への別承認が必要である。
 以下はそれ以前の失敗・V1読取りの経緯で、V2の完了した読取りを未実施へ戻すものではない。
 
 独立診断`Wvac.FirstSoundSignerProbe`の承認済み1回は、2026-09-06に

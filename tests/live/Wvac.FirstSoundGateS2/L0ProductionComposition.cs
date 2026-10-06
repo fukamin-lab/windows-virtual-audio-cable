@@ -32,7 +32,7 @@ internal sealed record L0ApprovalReadiness(bool technicalPreflightReady,
 internal interface IFirstSoundConnection
 {
     L0ApprovalReadiness GetApprovalReadiness();
-    L0PortExecution ExecuteForward(L0ForwardOperation operation);
+    L0PortExecution ExecuteForward(L0ForwardOperation operation, IL0ExecutionContext? context = null);
     L0PortExecution ExecuteRecovery(L0RecoveryOperation operation);
     L0PortReconciliation ReconcileForward(L0ForwardOperation operation);
     L0PortReconciliation ReconcileRecovery(L0RecoveryOperation operation);
@@ -48,8 +48,8 @@ internal sealed class L0FixedForwardPort
         _connection = connection ?? throw new ArgumentNullException(nameof(connection));
     }
 
-    internal L0PortExecution Execute(string operation) =>
-        _connection.ExecuteForward(Parse(operation));
+    internal L0PortExecution Execute(string operation, IL0ExecutionContext? context = null) =>
+        _connection.ExecuteForward(Parse(operation), context);
 
     internal L0PortReconciliation Reconcile(string operation) =>
         _connection.ReconcileForward(Parse(operation));
@@ -122,8 +122,8 @@ internal sealed class L0FixedCoordinatorPort : IL0CoordinatorPort
         _recovery = recovery ?? throw new ArgumentNullException(nameof(recovery));
     }
 
-    public L0PortExecution Execute(string operation) => L0FixedForwardPort.IsOperation(operation)
-        ? _forward.Execute(operation)
+    public L0PortExecution Execute(string operation, IL0ExecutionContext context) => L0FixedForwardPort.IsOperation(operation)
+        ? _forward.Execute(operation, context)
         : _recovery.Execute(operation);
 
     public L0PortReconciliation Reconcile(string operation) => L0FixedForwardPort.IsOperation(operation)

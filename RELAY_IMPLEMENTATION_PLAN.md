@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-10-05): `SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN / OWNER METHOD PENDING`**
+> **Status (2026-10-06): `WITNESSED AUDIO CONNECTION SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -22,14 +22,17 @@
 
 2026-10-04の製品改善依頼を受け、WaveRTのpacket通知／EOS／capture時刻とFirst Sound PASS証拠を修正した。
 Release／Debug warning 0、core 189件、native 4件、C# 3 project、S2のsoftware検証と未署名package検査を完了。
-詳細と証拠の上限は[`docs/WVAC_SOFTWARE_VALIDATION_20261002.md`](docs/WVAC_SOFTWARE_VALIDATION_20261002.md)の10月5日更新を正本とする。
+詳細と証拠の上限は[`docs/WVAC_SOFTWARE_VALIDATION_20261002.md`](docs/WVAC_SOFTWARE_VALIDATION_20261002.md)の現行更新を正本とする。
 旧S0 artifact pinは履歴・既存bindingとして保持し、今回の候補へ黙って置換しない。
 ChappyJoinから独立してFirst Soundを優先する。実機導入・通音・復旧は未実行で、A1／L0 disabledを維持する。
 
 現在は9月11日のV2観測により残存鍵の全allowlist属性と公開鍵digestを取得済みである。
 回収は[`docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md`](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)の
 現在対象1個・同handle再照合・一回削除・別process不在確認へ限定する。新規署名試験は増やさない。
-First Soundの本人立会い方式への変更はOwner選択待ちであり、旧A1／L0を自動有効化しない。
+2026-10-06にOwnerが本人立会い方式を選び、接続実装とソフト検証を指示した。
+coordinatorのdurable開始状態から固定First Sound child portへ接続し、PASS／FAILの保護証拠と
+再起動後の再実行禁止をsynthetic検証した。実機platform操作、承認後の構築、current artifact bindingと
+unknown childの停止証明は未完成である。旧A1／L0を自動有効化せず、実機操作は別承認とする。
 
 最初の到達点は、配布や長時間proofではなく、Ownerの実機で4 roleを安全に識別し、
 shared modeの実PCMをCable A、Cable B、同時の順に通す`First Sound`である。
@@ -483,8 +486,14 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-**2026-09-11の現在の次作業:** 回収candidateのreview・固定は完了した。現在対象1個の不可逆削除scopeを本人と確認し、
-対応可能な時間に固定runnerを1回実行する。First Soundの方式選択は別の未決事項としてまとめて提示する。
+**2026-10-06の次作業:** 本人立会い方式は選択済み。接続実装とソフト検証を継続し、
+unknown childの停止証明、実機platform操作と承認後の構築をsource／synthetic試験で完成させる。
+current packageとのbinding、fresh security/audio baseline、操作内容と復旧手順を揃えてから別承認を得る。
+残存鍵回収、署名、security変更、導入／試験／復元は未承認であり実行しない。
+
+**以下は2026-09-11の次作業と旧M4手順の履歴:** 回収candidateのreview・固定は完了した。
+当時は現在対象1個の不可逆削除scopeを本人と確認し、対応可能な時間に固定runnerを1回実行する計画だった。
+First Soundの方式選択も当時は未決だった。
 鍵残留と実行方式を解決する前に、以下の旧M4次手順から
 S2 pairや署名試験を自動再開しない。
 

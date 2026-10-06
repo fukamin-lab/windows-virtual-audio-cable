@@ -1,6 +1,55 @@
-# WVAC software作業結果 — 2026-10-05更新
+# WVAC software作業結果 — 2026-10-06更新
 
-## 現在の結果（2026-10-04～05 JST）
+## 現在の結果（2026-10-06 JST）
+
+**WITNESSED AUDIO CONNECTION SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN**。
+Ownerが本人立会い方式を選び、接続実装とソフト検証を指示した。実機操作は具体的な変更内容と
+復旧手順を確認してから別途承認する。driver／device／audio／security、鍵・証明書操作は未実行。
+
+開始commitはprivate canonicalの`150734e89384b91e71d74264d9d079a4fc4e5cd7`、
+branchは`codex/wvac-product-hardening`。同じ隔離worktreeのみを編集した。
+
+| 接続変更 | 実装・確認した動作 |
+| --- | --- |
+| coordinator → 固定child port | lease内で`started`をdurable保存・読戻しした後だけ実行contextを発行。同期port終了で失効する |
+| 独立scope照合 | run／source／tree／artifact／approval、approved process pin、実取得済みdriver selectorと前工程を一致確認する |
+| 実process用constructor | 既存`PinBoundProcessSession`とone-shot `FirstSoundProcessPort`を再利用。fake sessionはsynthetic temp storeだけで構築する |
+| PASS／FAIL証拠 | 既存strict parserで正常終了・drain済み結果を検証し、verdict／reason／failed step／exit code／public-result digestを保護保存する |
+| verified FAIL | `first_sound_test=failed`、forward closed。`completed`への付替えと証拠metadata／digest改変を拒否し、既存復旧順へ進む |
+| 保存失敗／再開 | launch前保存失敗はchild 0回。結果保存失敗や再起動後は再launchせずfresh reconciliationだけへ進む |
+| 結果不明 | malformed／例外／cancel／timeout／drain不足／不正PASSはunknown扱い。実child停止の証明は未実装のため最終復元・cleanupをBLOCKEDに保つ |
+
+`InternalsVisibleTo`はS2 assemblyだけへ追加した。assembly friend自体を同一user改変へのsecurity境界や
+Owner承認とは扱わない。既存A1 `IsReady=false`、L0 `IsEnabled=false`、旧artifact pinを維持し、
+公開live CLI、承認issuer、実Run ID／card、platform mutation materializerは追加していない。
+typed evidenceを持たない旧V1は読取り互換を保つ。新しい`failed` stateは旧consumerに拒否され、実cardを自動移行しない。
+
+| 検証 | 結果／ローカル証拠（`out/witnessed-connection-20261006/`） |
+| --- | --- |
+| core全回帰 | 189/189 PASS、FAIL/SKIP 0。`core.log` |
+| S2 wrapper | Release build、synthetic selftest、policy／integrity selftest PASS。`s2-wrapper.log` |
+| 新接続matrix | PASS／FAIL、6種のunknown、8種のbinding不一致、開始／結果保存失敗、期限切れcontext、revision差替え、FAIL改変、stdin／secret消去。syntheticのみ |
+| C# 3 project | LiveAudio／ProtectedReceipts／ProofOperatorのRelease buildとpure selftestすべてPASS。`csharp-wrapper.log` |
+| 文書contract | 19/19 PASS。`docs-contract.log` |
+| 独立review | GPT-6-Astraが12変更fileと3追加fileの接続境界をread-only review。blocking findingなし、追加必須修正なし。reviewer自身のtest実行なし |
+| live First Sound／復旧 | NOT_EXECUTED／NOT_PROVEN |
+
+driver source／build input 40 fileとRelease／Debugの6 artifact hashは既存manifestと一致した。
+今回driverを変更しておらず、10月5日のnative／WDK／package検査を適用範囲内で再利用する。
+manifestのdriver sourceは`150734e8`のままであり、新接続のcommitへbuild証拠を付替えない。
+元checkoutのimport対象8 fileとAGENTSのhashも変わっていない。
+
+fresh非管理者read-only readinessではWVAC device／package／service／store-folder／legacy binary residue 0、
+legacy certificate family 0、pending rebootなし、runtime TESTSIGNING off、HVCI configured/running、KMCI strict。
+Secure Boot／configured BCD／BitLockerは読取不能でUNKNOWN。普通の6 default role／volume／muteの
+fresh pairも未取得。legacy family 0を歴史的CurrentUser残存鍵の不在証明にしない。
+`read-only-readiness.json`は変更しない単一標本であり、実機試験用preflightや復元の証拠ではない。
+
+残るsource作業はunknown childの停止証明、実機platform操作、承認後のscope構築である。
+current packageとのbinding、fresh security/audio baseline、残存鍵／署名・security／install-test-rollbackの
+具体的な変更と復旧手順を揃えてから別承認とする。現在のaudio接続の検証を実機接続完了や通音PASSに昇格しない。
+
+## 2026-10-04～05 JSTのdriver改善結果
 
 **SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN**。下段の10月2日の制約・失敗は履歴であり、
 今回のsource-only作業はOwnerの製品改善依頼の範囲で完了した。実機導入・音声試験は未実行。
@@ -80,7 +129,7 @@ source commit/treeとbuild input、toolchain、artifact対応はローカル`sou
 - read-only readinessではWVAC device／package／service／legacy store residue 0、pending rebootなし、
   runtime TESTSIGNING off、HVCI実行中、KMCI strict。Secure Boot／configured BCD／BitLockerは権限不足で未確認。
   9月11日に同定したCurrentUser試験鍵は今回再読取りしていない。legacy store 0で当該鍵不在とは言わない。
-- 残る順序は、Ownerの試験方式選択 → その方式に沿う最小の実connection → 対象固定とfresh baseline →
+- 当時の残る順序は、Ownerの試験方式選択 → その方式に沿う最小の実connection → 対象固定とfresh baseline →
   残存鍵／署名・security／install-test-rollbackの個別承認。従来S2の旧artifact bindingは自動更新しない。
 
 ## 2026-10-02の履歴（以下は当日の結果）

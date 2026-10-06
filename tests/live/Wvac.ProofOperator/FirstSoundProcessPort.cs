@@ -44,6 +44,13 @@ internal sealed class FirstSoundProcessPort : IDisposable
     private byte[]? _digestKey;
     private int _attempted;
 
+    // The connection need not gain access to ProtectedReceipts internals to reuse this port.
+    internal FirstSoundProcessPort(IFirstSoundProcessSession session, string runId,
+        string deviceInstanceId, string publishedInf, ReadOnlySpan<byte> digestKey)
+        : this(session, new EndpointSelectorAsset(runId, deviceInstanceId, publishedInf), digestKey)
+    {
+    }
+
     internal FirstSoundProcessPort(
         IFirstSoundProcessSession session,
         EndpointSelectorAsset selector,
@@ -134,7 +141,7 @@ internal sealed class FirstSoundProcessPort : IDisposable
         }
     }
 
-    private static FirstSoundProcessEvidence Validate(JsonElement root, int exitCode)
+    internal static FirstSoundProcessEvidence Validate(JsonElement root, int exitCode)
     {
         try
         {

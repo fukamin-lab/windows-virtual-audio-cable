@@ -183,11 +183,12 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
   assert.match(coordinator, /internal interface IL0CoordinatorPort/u);
   assert.match(coordinator, /using RecoveryCardLease lease/u);
   assert.match(coordinator,
-    /card\.Begin\(operation\);\s*_store\.Save\(card\);\s*\n\s*L0PortExecution receipt = _port\.Execute/u);
+    /card\.Begin\(operation\);\s*_store\.Save\(card\);\s*L0PortExecution receipt;\s*using \(CurrentExecutionContext[\s\S]*?context\.ReadStartedCard\(operation\);\s*receipt = _port\.Execute\(operation, context\)/u);
   assert.match(coordinator, /L0ActionKind\.ReconcileStarted => Reconcile/u);
   assert.match(coordinator, /L0ActionKind\.Blocked => Result\(decision, cardUpdated: false\)/u);
-  assert.match(coordinator, /systemMutated = false/u);
-  assert.match(coordinator, /realOperationsPerformed = false/u);
+  assert.match(coordinator, /systemMutated = SystemMutated/u);
+  assert.match(coordinator, /realOperationsPerformed = RealOperationsPerformed/u);
+  assert.match(coordinator, /bool SystemMutated = false, bool RealOperationsPerformed = false/u);
   assert.doesNotMatch(coordinator,
     /Process\.Start|System\.Diagnostics|File\.|Directory\.|Registry|X509Store|CngKey|AudioClient|Wvac\.LiveAudio|ProofOperator|DllImport|LibraryImport/iu);
   assert.match(coordinatorSelfTests, /synthetic_execute_failure/u);

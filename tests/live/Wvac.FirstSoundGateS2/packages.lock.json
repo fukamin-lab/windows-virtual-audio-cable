@@ -16,6 +16,15 @@
         "dependencies": {
           "NAudio.Core": "2.3.0"
         }
+      },
+      "wvac.proofoperator": {
+        "type": "Project",
+        "dependencies": {
+          "Wvac.ProtectedReceipts": "[1.0.0, )"
+        }
+      },
+      "wvac.protectedreceipts": {
+        "type": "Project"
       }
     },
     "net10.0-windows10.0.26100/win-x64": {}

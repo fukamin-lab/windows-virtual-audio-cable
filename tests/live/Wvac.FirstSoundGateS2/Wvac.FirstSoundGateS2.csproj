@@ -12,6 +12,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Wvac.ProofOperator\Wvac.ProofOperator.csproj" />
     <PackageReference Include="NAudio.Wasapi" Version="[2.3.0]" />
     <PackageReference Include="NAudio.Core" Version="[2.3.0]" />
   </ItemGroup>

@@ -44,6 +44,7 @@ internal static class SelfTests
         bool l0CoordinatorShellMatrix = false;
         bool l0ProductionCompositionMatrix = false;
         bool ownerVerifiedApprovalMatrix = false;
+        bool witnessedConnectionMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -224,6 +225,7 @@ internal static class SelfTests
             l0CoordinatorShellMatrix = L0CoordinatorShellSelfTests.Run(store);
             l0ProductionCompositionMatrix = L0ProductionCompositionSelfTests.Run(store);
             ownerVerifiedApprovalMatrix = FirstSoundOwnerApprovalV1SelfTests.Run(root);
+            witnessedConnectionMatrix = WitnessedFirstSoundConnectionSelfTests.Run(store, root);
 
             bool passed = writeBeforeMutation && freshProcessResume && freshPrivateSelectors &&
                           retryRejected && concurrentBeginRejected && reconciledForwardRejected &&
@@ -233,7 +235,7 @@ internal static class SelfTests
                           forwardClosureMatrix && finalRestorationBlocked &&
                           staleRevisionRejected && l0ActionPlannerMatrix &&
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
-                          ownerVerifiedApprovalMatrix &&
+                          ownerVerifiedApprovalMatrix && witnessedConnectionMatrix &&
                           cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
@@ -258,6 +260,7 @@ internal static class SelfTests
                 l0CoordinatorShellSyntheticMatrix = l0CoordinatorShellMatrix,
                 l0ProductionCompositionDisabledSyntheticMatrix = l0ProductionCompositionMatrix,
                 ownerVerifiedApprovalSyntheticMatrix = ownerVerifiedApprovalMatrix,
+                witnessedFirstSoundConnectionSyntheticMatrix = witnessedConnectionMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,
                 ownerSystemAcl = true,

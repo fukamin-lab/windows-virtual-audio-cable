@@ -65,7 +65,7 @@ internal static class L0ProductionCompositionSelfTests
         ];
         foreach ((string name, L0RecoveryOperation operation) in expectedRecovery)
         {
-            L0PortExecution receipt = coordinatorPort.Execute(name);
+            L0PortExecution receipt = recovery.Execute(name);
             if (receipt.ObligationCreated)
             {
                 throw new GateS2Exception("l0_recovery_port_mismatch");
@@ -135,7 +135,7 @@ internal static class L0ProductionCompositionSelfTests
                 _ownerRecoveryAccessConfirmed);
         }
 
-        public L0PortExecution ExecuteForward(L0ForwardOperation operation)
+        public L0PortExecution ExecuteForward(L0ForwardOperation operation, IL0ExecutionContext? context = null)
         {
             Calls++;
             ForwardOperations.Add(operation);

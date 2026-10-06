@@ -1,5 +1,34 @@
 # WVAC First Sound Gate S2 runbook
 
+## 2026-10-06 witnessed-mode source extension
+
+The Owner selected a witnessed limited run and authorized connection implementation and software
+verification only. Actual machine operations require a separate review of exact changes and recovery.
+The source connects the coordinator's current durable `started` transition to the existing fixed,
+one-shot First Sound process port. The execution context expires when the synchronous port returns;
+the connection checks independent run/source/tree/artifact/approval/process bindings and the acquired
+driver selector before calling the child. The native constructor requires a `PinBoundProcessSession`;
+the fake-session factory accepts only a synthetic temp store. Neither is an approval issuer.
+
+A strict, exited and drained child result is stored as protected typed evidence, including verdict,
+reason, failed step, exit code and public-result digest. A validated FAIL sets only `first_sound_test`
+to `failed`, closes forward execution and permits the existing recovery order. A FAIL cannot be
+relabeled `completed`. Older V1 evidence without this extension remains readable; older consumers
+reject the new `failed` state, and no real card is migrated automatically.
+
+Exceptions, cancellation, timeout, incomplete drain, malformed results or failed result persistence
+leave `started`. Fresh reconciliation never launches a child, records `outcome_unknown` and keeps
+an unresolved stop obligation. Targeted recovery may proceed, but final restoration and cleanup
+remain blocked until a later exact child-stop proof can close that obligation. The current extension
+does not implement that proof or claim that an unknown child has stopped.
+
+Platform operations and post-approval materialization remain unconnected. A1 and L0 production
+activation remain disabled. The historical S0/S1 bindings below are unchanged and reject the newer
+unsigned driver candidate. Do not use the old preflight command as admission for that candidate or
+silently replace its pins. No new live CLI, approval, Run ID, real card, certificate/key, package
+signature, device, security or audio operation was created by this source slice. The detailed source
+verification is in [the current validation record](WVAC_SOFTWARE_VALIDATION_20261002.md).
+
 ## Purpose and boundary
 
 Gate S2 prepares one Owner decision for a single First Sound run. It does not install a driver,

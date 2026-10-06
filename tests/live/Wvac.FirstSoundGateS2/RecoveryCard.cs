@@ -55,6 +55,7 @@ internal sealed class RecoveryCard
     internal const string Started = "started";
     internal const string Completed = "completed";
     internal const string OutcomeUnknown = "outcome_unknown";
+    internal const string Failed = "failed"; // Only a drained, validated First Sound FAIL.
     internal const int ForwardOperationCount = 6;
 
     internal static readonly IReadOnlyList<RecoveryOperationDefinition> Operations =
@@ -214,8 +215,28 @@ internal sealed class RecoveryCard
         }
         step.ProtectedEvidence = ProtectEvidence(operation, obligationCreated, false,
             evidenceBase64);
+        if (operation == "first_sound_test" && ConsumePrivateRecoveryState(
+                state => state.Evidence[operation].FirstSound?.Verdict == "FAIL"))
+        {
+            step.ProtectedEvidence = null;
+            throw new GateS2Exception("first_sound_failure_requires_failed_state");
+        }
         step.ObligationCreated = obligationCreated;
         if (operation != "final_restoration") step.State = Completed;
+    }
+
+    internal void FailFirstSound(string evidenceBase64)
+    {
+        RecoveryStep step = RequireStarted("first_sound_test");
+        step.ProtectedEvidence = ProtectEvidence(step.Name, false, false, evidenceBase64);
+        if (!ConsumePrivateRecoveryState(state => state.Evidence[step.Name].FirstSound?.Verdict == "FAIL"))
+        {
+            step.ProtectedEvidence = null;
+            throw new GateS2Exception("first_sound_failure_evidence_required");
+        }
+        step.State = Failed;
+        step.ObligationCreated = false;
+        Payload.ForwardClosed = true;
     }
 
     internal void Reconcile(string operation, string resolution, bool obligationCreated,
@@ -333,7 +354,9 @@ internal sealed class RecoveryCard
             RecoveryStep step = Payload.Steps[index];
             RecoveryOperationDefinition definition = Operations[index];
             if (step.Name != definition.Name || step.InverseIntent != definition.InverseIntent ||
-                step.State is not (NotStarted or Started or Completed or OutcomeUnknown) ||
+                step.State is not (NotStarted or Started or Completed or OutcomeUnknown or Failed) ||
+                (step.State == Failed && (step.Name != "first_sound_test" ||
+                    step.ObligationCreated || !Payload.ForwardClosed)) ||
                 (step.ObligationCreated && !definition.MayCreateObligation &&
                  step.State != OutcomeUnknown))
             {
@@ -394,7 +417,7 @@ internal sealed class RecoveryCard
         foreach (RecoveryStep step in Payload.Steps.Take(ForwardOperationCount))
         {
             if (!terminalSeen && step.State == Completed) continue;
-            if (!terminalSeen && step.State is Started or OutcomeUnknown)
+            if (!terminalSeen && step.State is Started or OutcomeUnknown or Failed)
             {
                 terminalSeen = true;
                 continue;
@@ -479,8 +502,12 @@ internal sealed class RecoveryCard
             {
                 clear = CurrentUserDpapi.Unprotect(encrypted);
                 bool outcomeUnknown = step.State == OutcomeUnknown;
-                evidence.Add(step.Name, PrivateRecoveryCodec.DecodeEvidence(clear, step.Name,
-                    step.ObligationCreated, outcomeUnknown, payload));
+                PrivateStepEvidenceV1 decoded = PrivateRecoveryCodec.DecodeEvidence(clear, step.Name,
+                    step.ObligationCreated, outcomeUnknown, payload);
+                if (step.State == Failed && decoded.FirstSound?.Verdict != "FAIL" ||
+                    step.State == Completed && decoded.FirstSound?.Verdict == "FAIL")
+                    throw new GateS2Exception("first_sound_state_evidence_mismatch");
+                evidence.Add(step.Name, decoded);
             }
             finally
             {
@@ -597,6 +624,11 @@ internal sealed class RecoveryCardStore
     };
 
     private readonly string _root;
+
+    internal bool IsSyntheticTestStore => _root.StartsWith(
+        Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) +
+        Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+        Path.GetFileName(_root).StartsWith("wvac-s2-synthetic-", StringComparison.Ordinal);
 
     internal RecoveryCardStore(string root)
     {

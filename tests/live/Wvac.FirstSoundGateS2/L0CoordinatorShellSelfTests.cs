@@ -215,7 +215,7 @@ internal static class L0CoordinatorShellSelfTests
         return result.Action == action && result.Operation == operation &&
                result.CardUpdated == cardUpdated &&
                properties.SetEquals(["action", "operation", "reason", "cardUpdated",
-                   "systemMutated", "realOperationsPerformed"]) &&
+                   "systemMutated", "realOperationsPerformed", "firstSoundVerdict"]) &&
                !json.Contains(runId, StringComparison.OrdinalIgnoreCase) &&
                !json.Contains(SelfTests.SyntheticTargetEndpointIds[0], StringComparison.Ordinal) &&
                !json.Contains(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase) &&
@@ -239,7 +239,7 @@ internal static class L0CoordinatorShellSelfTests
         internal bool AllExecutionsObservedDurableStartedState { get; private set; } = true;
         internal int TotalCalls => ExecutionCalls.Count + ReconciliationCalls.Count + SampleCalls.Count;
 
-        public L0PortExecution Execute(string operation)
+        public L0PortExecution Execute(string operation, IL0ExecutionContext context)
         {
             ExecutionCalls.Add(operation);
             RecoveryCard card = _store.Load(_runId);

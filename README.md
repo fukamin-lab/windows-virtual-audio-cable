@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable
 
-> **現在の状態 (2026-10-05): `SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
+> **現在の状態 (2026-10-06): `WITNESSED AUDIO CONNECTION SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
 >
 > **OwnerのWindows 11で使えることは、まだ確認できていません。通常導入用の署名済み配布物はありません。**
 > WaveRTの早すぎるpacket通知、EOS後の余分な転送、capture時刻を修正し、現行sourceの
@@ -9,9 +9,11 @@
 >
 > 9月11日に同定した残存試験鍵は回収未実行で、今回その現在の存在を再読取りしていません。
 > [回収正本](docs/WVAC_SIGNER_RESIDUAL_RECOVERY.md)の凍結候補とone-shot記録を維持します。
-> First Soundの本人確認方式はOwner選択待ち。A1／L0はdisabled、実connectionは未完成です。
+> Ownerは本人立会い方式を選び、接続実装とソフト検証を指示しました。
+> coordinatorから固定First Sound child portへの接続を実装し、synthetic検証を通しました。
+> 実機用platform操作・承認後の構築は未接続です。A1／L0はdisabledを維持し、実機操作は別承認です。
 > [実行計画](RELAY_IMPLEMENTATION_PLAN.md)、[検証結果](docs/WVAC_SOFTWARE_VALIDATION_20261002.md)、
-> [Ownerの判断事項](docs/WVAC_OWNER_HARDWARE_CHECK_REQUEST.md)を参照してください。
+> [実機操作の準備と承認境界](docs/WVAC_OWNER_HARDWARE_CHECK_REQUEST.md)を参照してください。
 > C2-T3、18 trial proof、TPM NV、Owner Trust、停止済み署名probeは自動再開しません。
 
 Windows 11 x64向けの、汎用・独立2系統のOSS Virtual Audio Cableです。
