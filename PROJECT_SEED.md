@@ -1,5 +1,12 @@
 # Windows Virtual Audio Cable — Project Seed
 
+> 2026-10-06 continuation: 最新のOwner指示「全部許可だすからそのまま進めろ」を引継ぎ元から受領。
+> 下記の「準備後に別承認」という待ち条件はこの最新指示で更新された。同じroutine承認を聞き直さず、
+> 対象・baseline・risk・復旧を具体化して現在のWVAC Goalを継続する。無関係な削除・課金・公開・共有、
+> guard/sandbox変更へ広げない。復旧手段への実アクセスと安全な現状態は許可から推定しない。
+> 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
+
+
 > **現在の実行状態 (2026-10-06): `ACTIVE / WITNESSED STOP RECOVERY SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は

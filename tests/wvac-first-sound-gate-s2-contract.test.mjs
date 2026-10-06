@@ -148,6 +148,7 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
       'selftest',
       'audio-snapshot',
       'machine-key-snapshot',
+      'artifact-candidate-readback',
     ],
   );
   assert.match(card, /not_started/);

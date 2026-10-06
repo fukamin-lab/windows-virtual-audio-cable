@@ -43,6 +43,7 @@ internal static class Program
                 "selftest" => RunSelfTest(),
                 "audio-snapshot" => RunAudioSnapshot(),
                 "machine-key-snapshot" => RunMachineKeySnapshot(),
+                "artifact-candidate-readback" => RunArtifactCandidateReadback(),
                 _ => Emit(false, "invalid", "rejected", "invalid_arguments", false, null),
             };
         }
@@ -55,6 +56,16 @@ internal static class Program
             // Exception text can contain a path, SID, endpoint ID, or private request value.
             return Emit(false, "request", "rejected", "runtime_failure", false, null);
         }
+    }
+
+    private static int RunArtifactCandidateReadback()
+    {
+        ArtifactCandidateReadbackRequest request = ReadRequest<ArtifactCandidateReadbackRequest>();
+        using WitnessedArtifactCandidate candidate = WitnessedArtifactCandidate.OpenCurrent(request.WorkRoot,
+            new(request.ExpectedToolingCommit, request.ExpectedToolingTree),
+            new(request.ObservedToolingCommit, request.ObservedToolingTree));
+        return Emit(true, "artifact-candidate-readback", "unsigned_candidate_read_only", "pass", false,
+            candidate.PublicDetails, scope: "read_only_source_artifact");
     }
 
     private static int RunSelfTest()
@@ -276,3 +287,6 @@ internal static class Program
 }
 
 internal sealed record SnapshotRequest(string KeyBase64);
+
+internal sealed record ArtifactCandidateReadbackRequest(string WorkRoot, string ExpectedToolingCommit,
+    string ExpectedToolingTree, string ObservedToolingCommit, string ObservedToolingTree);

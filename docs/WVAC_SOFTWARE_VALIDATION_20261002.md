@@ -1,5 +1,56 @@
 # WVAC software作業結果 — 2026-10-06更新
 
+## 2026-10-06 current unsigned candidate custody
+
+**SOURCE/ARTIFACT READ-ONLY UNIT VALIDATED / FIRST SOUND NOT_PROVEN**.
+The latest Owner instruction relayed during this continuation is 「全部許可だすからそのまま進めろ」.
+It supersedes the earlier routine separate-approval wait. Target/baseline/risk/recovery still require
+concrete evidence; permission does not establish current recovery access or live success.
+
+The new fixed `WitnessedArtifactCandidateProfile` and custody reader are independent of old S0/S1,
+V1 recovery artifact pins and ProofOperator authority. They bind the retained manifest, 40 build
+inputs and six artifacts, hold file/ancestor identities and both exact package namespace leases,
+and reject missing/extra/reparse/hash/size/identity changes and lost custody. The manifest is an
+opaque fixed digest, not a source of caller-chosen hashes. Candidate-only diagnostic output states
+`unsignedCandidateOnly=true`, `liveAdmission=false`, `toolingBindingOnly=true` and
+`gitRemoteStateVerifiedByReader=false`. The parent verifies Git/remote state independently.
+Driver build provenance remains `150734e8`; it is not moved to current tooling HEAD.
+
+Evidence under `out/witnessed-candidate-20261006/`:
+
+- `core.log`: 189/189 PASS, FAIL/SKIP0; public read-only command contract synchronized.
+- `build-fixed.log`, `selftest-fixed.log`: warning0/error0 build and full synthetic selftest PASS,
+  including candidate hash/size/manifest/identity/reparse/missing/extra/lost-custody/disposal matrix,
+  separate tooling mismatch, and historical V1 rejecting the current candidate.
+- `s2-wrapper-final.log`: final Release build, synthetic selftest, policy/integrity selftest PASS; realOperationsPerformed=false/systemMutated=false.
+- `docs-contract-final.log`: 33/33 related source/S2/First Sound contract PASS.
+- `custody-diagnostic.log`: actual retained 47-file read-only inspection PASS on the final reader
+  behavior, with held identity confirmation before return and binding digest. The tooling values
+  here bind the incoming checkpoint only; the diagnostic itself does not verify current Git state.
+- Initial `s2-wrapper.log` failed at synthetic selftest. Independent read-only Astra review found
+  one blocking P2: a suffix-based Package check also applied to source `driver/Package`. Parent
+  changed it to the explicit two artifact directories and reran the affected checks. The reviewer
+  reported no other P1/P2 findings but did not run tests or reread that final two-path correction.
+- The initial actual reader returned runtime_failure; the fixed precommit read returned
+  candidate_custody_invalid. Their specific causes were not established. A later fresh collection
+  passed; no guard was removed or repaired lease reused. Diagnostic failure now identifies only
+  fixed logical IDs, without private absolute paths, and preserves the same permanent rejection.
+
+No driver changes, real run/card, key/certificate/signature, device/install, security/reboot or real
+PCM operation was performed. Old A1/L0 remain disabled and old pins unchanged. Current non-admin
+readiness again found target device/package/service/store/binary residue0, pendingReboot=false,
+runtime TESTSIGNING=false, HVCI configured/running and KMCI strict. Secure Boot/configured BCD/
+BitLocker and a fresh ordinary/default audio pair remain UNKNOWN/uncollected. Legacy family0 is
+not a proof of absence for the historical residual CurrentUser signer key.
+
+The current [connection graph](WVAC_WITNESSED_CONNECTION_GRAPH.md) defines the remaining materializer,
+new payload/version, explicit current process catalog and narrow platform/recovery evidence. The
+whole legacy install/session graph still depends on historical receipt authority and another
+product's observer. Reuse only its fixed actions/readers; do not fabricate old authority or silently
+substitute package constants. Signed package bytes belong to a separate run-owned staged copy and
+must receive new exact signature/package evidence. Current candidate custody is not live admission.
+
+
 ## 現在の結果（2026-10-06 JST、停止証拠slice）
 
 **WITNESSED STOP RECOVERY SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN**。
