@@ -31,6 +31,18 @@ then confirms every held identity before returning and before reporting the bind
 custody permanently invalidates that object. Source `driver/Package` is an ordinary source directory;
 only the two explicit `driver/out/package/{Release,Debug}/Package` directories require membership3.
 
+`WitnessedCandidateIdentityReader` opens those directories with the existing genuine identity reader
+as ordinary Directory bindings, then acquires one genuine namespace lease per package. Revalidation
+checks the held directory identity and exact membership under that same namespace lease; it never
+acquires a replacement namespace lease. Other file/directory bindings use the unchanged reader.
+An acquisition exception, requested break, changed membership or failed identity confirmation rejects
+and releases ownership; restoring a namespace afterwards cannot repair the invalid candidate.
+The previous reader's revalidation reacquired membership leases. Postcommit readback actually
+reported a Release package break; its native completion status and exact cause were not observed.
+Avoiding reacquisition removes that custody transition without asserting the original failure's cause.
+Windows documents that oplock completion can transfer a lock to a new handle, but that is a possible
+mechanism here, not a measured status: [FSCTL_REQUEST_OPLOCK](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_request_oplock).
+
 The read-only diagnostic `artifact-candidate-readback` accepts a root and separate expected/observed
 tooling commit/tree fields over strict stdin JSON. Their equality is a binding check, not Git/remote
 verification; output explicitly says `toolingBindingOnly=true` and

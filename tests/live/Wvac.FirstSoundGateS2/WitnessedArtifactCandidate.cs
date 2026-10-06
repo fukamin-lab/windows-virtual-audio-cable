@@ -23,7 +23,7 @@ internal sealed class WitnessedArtifactCandidate : IDisposable
 
     internal static WitnessedArtifactCandidate OpenCurrent(string root,
         WitnessedToolingSource expectedTooling, WitnessedToolingSource observedTooling) =>
-        OpenCore(root, expectedTooling, observedTooling, new WindowsFixedFileIdentityReader());
+        OpenCore(root, expectedTooling, observedTooling, new WitnessedCandidateIdentityReader());
 
     internal static WitnessedArtifactCandidate OpenForSoftwareVerification(string root,
         RecoveryCardStore syntheticStore, WitnessedToolingSource expectedTooling,

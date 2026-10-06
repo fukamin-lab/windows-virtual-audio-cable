@@ -20,6 +20,50 @@ internal static class WitnessedArtifactCandidateSelfTests
             Require(candidate.BindingSha256.Length == 64, "candidate_valid");
             Require(WitnessedArtifactCandidateProfile.Files.Count == 47, "candidate_fixed_count");
         }
+        SoftwareNamespaces namespaces = new();
+        SoftwareReader directoryReader = new();
+        using (WitnessedArtifactCandidate continuous = WitnessedArtifactCandidate.OpenForSoftwareVerification(fixture,
+            store, tooling, tooling, new WitnessedCandidateIdentityReader(directoryReader, namespaces)))
+        {
+            continuous.RequireCurrent();
+            _ = continuous.BindingSha256;
+            continuous.RequireCurrent();
+            Require(namespaces.Acquisitions == 2, "candidate_one_namespace_lease_per_package");
+            namespaces.Broken = true;
+            ExpectFailure(continuous.RequireCurrent);
+            namespaces.Broken = false;
+            ExpectFailure(continuous.RequireCurrent);
+        }
+        Require(namespaces.Disposals == 2 && directoryReader.Leases.All(lease => lease.Disposed),
+            "candidate_continuous_custody_cleanup");
+        foreach (bool throwOnAcquire in new[] { false, true })
+        {
+            SoftwareNamespaces failed = new() { Broken = !throwOnAcquire, ThrowOnAcquire = throwOnAcquire };
+            SoftwareReader reader = new();
+            ExpectFailure(() => WitnessedArtifactCandidate.OpenForSoftwareVerification(fixture,
+                store, tooling, tooling, new WitnessedCandidateIdentityReader(reader, failed)));
+            Require(failed.Acquisitions == 1 && failed.Disposals == (throwOnAcquire ? 0 : 1) &&
+                reader.Leases.All(lease => lease.Disposed), "candidate_namespace_open_failure_cleanup");
+        }
+        foreach (bool directoryChanged in new[] { false, true })
+        {
+            SoftwareNamespaces held = new();
+            SoftwareReader reader = new();
+            string foreign = Path.Combine(fixture, "driver/out/package/Release/Package/foreign.bin");
+            using (WitnessedArtifactCandidate candidate = WitnessedArtifactCandidate.OpenForSoftwareVerification(fixture,
+                store, tooling, tooling, new WitnessedCandidateIdentityReader(reader, held)))
+            {
+                if (directoryChanged) reader.Broken = true;
+                else File.WriteAllBytes(foreign, []);
+                ExpectFailure(candidate.RequireCurrent);
+                if (directoryChanged) reader.Broken = false;
+                else File.Delete(foreign);
+                ExpectFailure(candidate.RequireCurrent);
+                Require(held.Acquisitions == 2, "candidate_no_namespace_reacquisition_after_loss");
+            }
+            Require(held.Disposals == 2 && reader.Leases.All(lease => lease.Disposed),
+                "candidate_namespace_loss_cleanup");
+        }
         SoftwareReader changedTooling = new();
         ExpectFailure(() => Open(changedTooling, tooling, tooling with { Tree = new('3', 40) }));
         Require(changedTooling.Leases.Count == 0, "candidate_tooling_checked_first");
@@ -78,6 +122,26 @@ internal static class WitnessedArtifactCandidateSelfTests
         if (!condition) throw new GateS2Exception(reason);
     }
 
+    private sealed class SoftwareNamespaces : IDirectoryNamespaceLeaseFactory
+    {
+        internal int Acquisitions;
+        internal int Disposals;
+        internal bool Broken;
+        internal bool ThrowOnAcquire;
+        public IDirectoryNamespaceLease Acquire(string path)
+        {
+            Acquisitions++;
+            if (ThrowOnAcquire) throw new GateS2Exception("synthetic_namespace_acquire_failed");
+            return new Names(this);
+        }
+        private sealed class Names(SoftwareNamespaces owner) : IDirectoryNamespaceLease
+        {
+            public Task BreakRequested => Task.Delay(Timeout.Infinite);
+            public CancellationToken BreakCancellationToken => CancellationToken.None;
+            public bool IsBreakRequested => owner.Broken;
+            public void Dispose() => owner.Disposals++;
+        }
+    }
     private sealed class SoftwareReader(string mode = "ok") : IFixedFileIdentityReader
     {
         internal List<SoftwareLease> Leases { get; } = [];

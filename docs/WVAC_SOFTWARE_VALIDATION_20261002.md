@@ -23,17 +23,34 @@ Evidence under `out/witnessed-candidate-20261006/`:
   including candidate hash/size/manifest/identity/reparse/missing/extra/lost-custody/disposal matrix,
   separate tooling mismatch, and historical V1 rejecting the current candidate.
 - `s2-wrapper-final.log`: final Release build, synthetic selftest, policy/integrity selftest PASS; realOperationsPerformed=false/systemMutated=false.
-- `docs-contract-final.log`: 33/33 related source/S2/First Sound contract PASS.
-- `custody-diagnostic.log`: actual retained 47-file read-only inspection PASS on the final reader
-  behavior, with held identity confirmation before return and binding digest. The tooling values
-  here bind the incoming checkpoint only; the diagnostic itself does not verify current Git state.
+- `docs-contract-final.log` and follow-up `docs-contract-continuous.log`: 33/33 related source/S2/First Sound contract PASS, FAIL/SKIP0.
+- `custody-diagnostic.log`: one actual retained 47-file read-only inspection PASS on the original
+  reader. This was not a stable final result: `candidate-readback-final.log` after commit `9987694a`
+  reproduced `candidate_custody_invalid:break:witnessed-candidate/dir/driver/out/package/Release/Package`.
+  The earlier PASS does not supersede this later rejection.
+- The follow-up `WitnessedCandidateIdentityReader` uses one genuine namespace lease per package
+  throughout repeated directory-identity and exact-membership confirmation. It leaves historical
+  readers/pins unchanged and permanently rejects lost custody; it never reacquires a namespace lease
+  during confirmation. `build-continuous.log` has warning0/error0 and
+  `candidate-readback-continuous-precommit.log` confirms the actual 47 retained files on this adapter.
+  This precommit read binds caller-supplied `9987694a` tooling fields; it does not authenticate the
+  changed source or remote HEAD. Final source/remote verification must be recorded separately.
+- `s2-wrapper-continuous.log`: follow-up Release build, full synthetic selftest and policy/integrity
+  PASS; build/selftest/policy/integrity exit0, realOperationsPerformed=false/systemMutated=false.
+  New namespace matrix verifies exactly two acquisitions despite repeated confirmation, acquisition
+  exception/initial break cleanup, later directory/membership loss, permanent rejection after
+  restoration, and disposal of original leases.
+- A bounded additional read-only review by the existing Astra consultant covered the new namespace
+  adapter and its two call/test changes because the real postcommit break was a new material failure.
+  It found no P1/P2 blocking findings or concrete cleanup/authority defect. It did not execute tests,
+  independently verify native behavior/the actual PASS, or establish the old break's cause.
 - Initial `s2-wrapper.log` failed at synthetic selftest. Independent read-only Astra review found
   one blocking P2: a suffix-based Package check also applied to source `driver/Package`. Parent
   changed it to the explicit two artifact directories and reran the affected checks. The reviewer
   reported no other P1/P2 findings but did not run tests or reread that final two-path correction.
 - The initial actual reader returned runtime_failure; the fixed precommit read returned
   candidate_custody_invalid. Their specific causes were not established. A later fresh collection
-  passed; no guard was removed or repaired lease reused. Diagnostic failure now identifies only
+  passed before the later postcommit rejection. No guard was removed or repaired lease reused. Diagnostic failure identifies only
   fixed logical IDs, without private absolute paths, and preserves the same permanent rejection.
 
 No driver changes, real run/card, key/certificate/signature, device/install, security/reboot or real
