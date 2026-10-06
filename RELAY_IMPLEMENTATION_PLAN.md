@@ -1,6 +1,6 @@
 # WVAC First Soundリレー実装計画 V4
 
-> **Status (2026-10-06): `WITNESSED AUDIO CONNECTION SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-06): `WITNESSED STOP RECOVERY SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -31,8 +31,11 @@ ChappyJoinから独立してFirst Soundを優先する。実機導入・通音�
 現在対象1個・同handle再照合・一回削除・別process不在確認へ限定する。新規署名試験は増やさない。
 2026-10-06にOwnerが本人立会い方式を選び、接続実装とソフト検証を指示した。
 coordinatorのdurable開始状態から固定First Sound child portへ接続し、PASS／FAILの保護証拠と
-再起動後の再実行禁止をsynthetic検証した。実機platform操作、承認後の構築、current artifact bindingと
-unknown childの停止証明は未完成である。旧A1／L0を自動有効化せず、実機操作は別承認とする。
+再起動後の再実行禁止をsynthetic検証した。結果JSONの検証前に、同じ保持Job／process handleで終了・drainを
+確認した証拠を保護保存し、fresh再開時も同じrun／source／artifact／approval／process pin／取得済みdriver selectorへ
+照合する。音声結果はunknownのまま停止義務だけを閉じ、他の復旧義務と2安定標本を維持する。
+証拠欠落・drain不明・曖昧な開始状態はBLOCKEDで、PID／名前検索や新sessionの起動で補わない。
+実機platform操作、承認後の構築、current artifact bindingは未完成。旧A1／L0を自動有効化せず、実機操作は別承認とする。
 
 最初の到達点は、配布や長時間proofではなく、Ownerの実機で4 roleを安全に識別し、
 shared modeの実PCMをCable A、Cable B、同時の順に通す`First Sound`である。
@@ -487,7 +490,9 @@ certificate/private key、private audioは含めない。
 ## 11. このcheckpoint後のnext exact action
 
 **2026-10-06の次作業:** 本人立会い方式は選択済み。接続実装とソフト検証を継続し、
-unknown childの停止証明、実機platform操作と承認後の構築をsource／synthetic試験で完成させる。
+今回、保護保存済みのexact停止・drain証拠によるunknown停止義務照合をsource／synthetic試験で検証した。
+次は実機platform操作、承認後の構築とcurrent artifact bindingを完成させる。
+停止証拠保存前の親crash、runner例外、drain不明は復旧完了扱いにせず、BLOCKEDと再launch禁止を維持する。
 current packageとのbinding、fresh security/audio baseline、操作内容と復旧手順を揃えてから別承認を得る。
 残存鍵回収、署名、security変更、導入／試験／復元は未承認であり実行しない。
 

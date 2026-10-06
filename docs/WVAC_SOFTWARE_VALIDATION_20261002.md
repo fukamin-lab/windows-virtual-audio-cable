@@ -1,6 +1,45 @@
 # WVAC software作業結果 — 2026-10-06更新
 
-## 現在の結果（2026-10-06 JST）
+## 現在の結果（2026-10-06 JST、停止証拠slice）
+
+**WITNESSED STOP RECOVERY SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN**。
+開始commitは`a02d651b6c3333f7f2008b7c467d9756018ed046`、同じ隔離worktreeと作業branchだけを使用した。
+実機platform、承認後の構築、current artifact bindingは次のsource作業である。
+
+| 変更 | 確認した動作 |
+| --- | --- |
+| exact child停止・drainの分離 | 既存runnerの保持Job／process handle、Job空、exit／input channel／stdout／stderr drain確認を、音声結果の判定と分離する |
+| 先行する保護保存 | 結果JSON判定前に同じcardへDPAPI保護保存し、active context／lease／revisionで読戻す。別の永続台帳は作らない |
+| unknownの停止義務 | saved proofがrun／source／tree／artifact／approval／process pin／実取得済みdriver selectorと一致する場合だけ閉じる。音声結果はunknown、他の復旧義務と2標本を維持する |
+| 証拠がない場合 | 親crash前の未保存、runner例外、drain不足、alive、曖昧な開始状態はBLOCKED。新sessionで再launchせず、PID／名前検索で停止を推定しない |
+| 旧V1の互換 | 新しいouter nullable fieldだけをnull時省略。旧wire欠落field＋旧digestのLoad→Save→再Loadと別OS process読戻しを検査する |
+
+新matrixは9種のunknown、別run／pin不一致、metadata改変、証拠欠落、期限切れcontext、
+結果保存失敗前後、別OS processによるDPAPI／全card読戻し、再launch 0回を含む。
+独立GPT-6-Astra reviewが旧card hash互換のP1を発見し、親が`card_hash_mismatch`を実行再現した。
+property限定のnull省略で修正し、追認でblocking解消・追加必須修正なし。
+reviewerは試験を実行しておらず、最終S2 wrapperのbuild／selftest／policy／integrityは親がPASSを確認した。
+証拠は`out/witnessed-stop-20261006/`。実process停止、実audio、driver削除、security/audio復元の成功ではない。
+
+| 検証 | 結果／ローカル証拠（`out/witnessed-stop-20261006/`） |
+| --- | --- |
+| core最終回帰 | 189/189 PASS、FAIL/SKIP 0。`core.log` |
+| S2最終wrapper | Release build／synthetic selftest／policy／integrity PASS。旧wire digest fixtureと別OS process読戻しを含む。`s2-wrapper.log` |
+| C# 3 project | LiveAudio／ProtectedReceipts／ProofOperatorのRelease buildとpure selftestすべてPASS。`csharp-wrapper.log` |
+| 独立review | 8 source/test fileのread-only reviewと1回の修正追認。旧card hash互換P1を再現・修正、blocking解消。`review-summary.md`／`reviewed-source-hashes.json` |
+| 保全・provenance | review source 8／driver input 40／artifact 6／元checkout 8がhash一致、元AGENTS不変。`final-hash-readback.json` |
+| live First Sound／実停止／実復旧 | NOT_EXECUTED／NOT_PROVEN |
+
+C# wrapper初回は`OfflineRestore`と出力先の組合せを事前guardが拒否し、試験未開始だった。
+`csharp-output-policy.log`に保持し、guardを変えず標準の専用tempモードで上記検証を完走した。
+
+旧A1／L0 disabled、旧artifact pin、凍結probe／消費済みreaderを維持し、公開live CLI、approval issuer、
+実Run ID／card、鍵／証明書／署名／driver／device／Windows security操作は追加・実行していない。
+停止証拠を持たない旧V1は読み取り可能で、新extensionを使うカードを旧consumerへ渡さない。
+実cardの移行は行わない。未変更driver 40 input／6 artifactは既存manifestと一致し、
+`150734e8`の高コストnative／WDK／package証拠を範囲内で再利用する。
+
+## 音声接続sliceの結果（2026-10-06 JST、停止証拠追加前）
 
 **WITNESSED AUDIO CONNECTION SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN**。
 Ownerが本人立会い方式を選び、接続実装とソフト検証を指示した。実機操作は具体的な変更内容と

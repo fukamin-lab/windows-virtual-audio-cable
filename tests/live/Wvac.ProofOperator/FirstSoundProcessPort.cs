@@ -11,6 +11,11 @@ internal interface IFirstSoundProcessSession
         CancellationToken cancellationToken);
 }
 
+// A terminal observation of the same fixed invocation, independent of audio/result validity.
+// The runner derives this from its held job/process handles and bounded stream/channel drains.
+internal sealed record FirstSoundProcessStopEvidence(string Status, long StdoutBytes,
+    string StdoutSha256, long StderrBytes, string StderrSha256);
+
 internal sealed record FirstSoundProcessEvidence(
     bool Passed,
     string Reason,
@@ -66,7 +71,8 @@ internal sealed class FirstSoundProcessPort : IDisposable
     }
 
     internal async ValueTask<FirstSoundProcessEvidence> RunOnceAsync(
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<FirstSoundProcessStopEvidence>? onStopped = null)
     {
         if (Interlocked.Exchange(ref _attempted, 1) != 0)
         {
@@ -81,6 +87,16 @@ internal sealed class FirstSoundProcessPort : IDisposable
             request = FixedProcessCatalog.CreateFirstSound(_selector, key);
             using ProcessExecutionResult result = await _session.RunAsync(
                 request, cancellationToken).ConfigureAwait(false);
+            // Persist stop proof before parsing the public result. A missing/uncertain observation
+            // is never upgraded by a PID/name search, session disposal or a later fresh session.
+            if (result.ProcessMayHaveRun && !result.ProcessMayBeAlive && !result.ExitDrainUncertain &&
+                result.Status is ProcessExecutionStatus.Completed or ProcessExecutionStatus.TimedOut or
+                    ProcessExecutionStatus.Cancelled or ProcessExecutionStatus.OutputLimitExceeded or
+                    ProcessExecutionStatus.SecretChannelUnavailable)
+            {
+                onStopped?.Invoke(new(result.Status.ToString(), result.StdoutBytes,
+                    result.StdoutSha256, result.StderrBytes, result.StderrSha256));
+            }
             RequireCompleted(result);
             JsonElement publicResult = ParseSingleJsonLine(result.Stdout);
             return Validate(publicResult, result.ExitCode!.Value);

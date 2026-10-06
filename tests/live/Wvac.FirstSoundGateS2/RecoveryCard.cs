@@ -40,6 +40,9 @@ internal sealed class RecoveryCardPayload
     public required string ProtectedBaseline { get; set; }
     public required List<RecoveryStep> Steps { get; set; }
     public required List<string> RestorationSamples { get; set; }
+    // Optional historical V1 extension; retained independently from the audio verdict.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProtectedFirstSoundStop { get; set; }
 }
 
 internal sealed class RecoveryCardEnvelope
@@ -257,6 +260,47 @@ internal sealed class RecoveryCard
         Payload.ForwardClosed = true;
     }
 
+    internal void RecordFirstSoundStop(string evidenceBase64)
+    {
+        _ = RequireStarted("first_sound_test");
+        if (Payload.ProtectedFirstSoundStop is not null ||
+            Payload.Steps.Take(5).Any(step => step.State != Completed))
+            throw new GateS2Exception("first_sound_stop_state_invalid");
+        string protectedEvidence = ProtectEvidence("first_sound_test", false, false, evidenceBase64);
+        Payload.ProtectedFirstSoundStop = protectedEvidence;
+        try { _ = ReadFirstSoundStop(); }
+        catch { Payload.ProtectedFirstSoundStop = null; throw; }
+    }
+
+    internal PrivateFirstSoundStopV1? ReadFirstSoundStop()
+    {
+        if (Payload.ProtectedFirstSoundStop is null) return null;
+        if (Payload.Steps[5].State == NotStarted ||
+            Payload.Steps.Take(5).Any(step => step.State != Completed))
+            throw new GateS2Exception("first_sound_stop_state_invalid");
+        byte[] encrypted = DecodePrivate(Payload.ProtectedFirstSoundStop);
+        byte[] clear = [];
+        try
+        {
+            clear = CurrentUserDpapi.Unprotect(encrypted);
+            PrivateStepEvidenceV1 evidence = PrivateRecoveryCodec.DecodeEvidence(clear,
+                "first_sound_test", false, false, ReadPrivatePayload());
+            PrivateFirstSoundStopV1 stop = evidence.FirstSoundStop
+                ?? throw new GateS2Exception("first_sound_stop_evidence_required");
+            bool exact = ConsumePrivateRecoveryState(state =>
+                state.Evidence.TryGetValue("driver_install", out PrivateStepEvidenceV1? driver) &&
+                driver.IsDriverExact() && driver.Selectors.DeviceInstanceId == stop.DeviceInstanceId &&
+                driver.Selectors.PublishedInf == stop.PublishedInf);
+            if (!exact) throw new GateS2Exception("first_sound_stop_selector_mismatch");
+            return stop;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(clear);
+            CryptographicOperations.ZeroMemory(encrypted);
+        }
+    }
+
     internal void AddRestorationSample(string digest)
     {
         RequireSha(digest);
@@ -301,6 +345,10 @@ internal sealed class RecoveryCard
                 }
             }
         }
+        // Audio outcome remains unknown. Only the separate exact invocation stop obligation
+        // closes; all driver/certificate/security/audio restoration obligations still apply.
+        if (Payload.Steps[5].State == OutcomeUnknown && ReadFirstSoundStop() is not null)
+            unresolved.Remove("first_sound_test");
         return unresolved.Order(StringComparer.Ordinal).ToArray();
     }
 
@@ -409,6 +457,7 @@ internal sealed class RecoveryCard
         }
         foreach (string digest in Payload.RestorationSamples) RequireSha(digest);
         _ = ConsumePrivateRecoveryState(static state => state.Payload.Version);
+        _ = ReadFirstSoundStop();
     }
 
     private void ValidateForwardStateShape()
@@ -504,6 +553,8 @@ internal sealed class RecoveryCard
                 bool outcomeUnknown = step.State == OutcomeUnknown;
                 PrivateStepEvidenceV1 decoded = PrivateRecoveryCodec.DecodeEvidence(clear, step.Name,
                     step.ObligationCreated, outcomeUnknown, payload);
+                if (decoded.FirstSoundStop is not null)
+                    throw new GateS2Exception("first_sound_stop_requires_separate_evidence");
                 if (step.State == Failed && decoded.FirstSound?.Verdict != "FAIL" ||
                     step.State == Completed && decoded.FirstSound?.Verdict == "FAIL")
                     throw new GateS2Exception("first_sound_state_evidence_mismatch");

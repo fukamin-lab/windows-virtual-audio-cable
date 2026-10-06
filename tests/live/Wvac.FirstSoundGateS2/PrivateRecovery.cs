@@ -223,6 +223,7 @@ internal sealed class PrivateStepEvidenceV1
     public required PrivateStepSelectorsV1 Selectors { get; set; }
     // Optional for historical V1 evidence; required by the new connection and failed state.
     public PrivateFirstSoundResultV1? FirstSound { get; set; }
+    public PrivateFirstSoundStopV1? FirstSoundStop { get; set; }
 
     internal void Validate(string expectedOperation, bool obligationCreated,
         bool outcomeUnknown, PrivateRecoveryPayloadV1 payload)
@@ -241,6 +242,13 @@ internal sealed class PrivateStepEvidenceV1
             if (expectedOperation != "first_sound_test" || obligationCreated || outcomeUnknown)
                 throw new GateS2Exception("private_evidence_invalid");
             FirstSound.Validate(ReadbackSha256);
+        }
+        if (FirstSoundStop is not null)
+        {
+            if (expectedOperation != "first_sound_test" || obligationCreated || outcomeUnknown ||
+                FirstSound is not null || Selectors.Any)
+                throw new GateS2Exception("private_evidence_invalid");
+            FirstSoundStop.Validate(ReadbackSha256);
         }
         ValidateOptionalSelectors(payload);
 

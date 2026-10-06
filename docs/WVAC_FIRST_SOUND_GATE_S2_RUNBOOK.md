@@ -17,10 +17,19 @@ relabeled `completed`. Older V1 evidence without this extension remains readable
 reject the new `failed` state, and no real card is migrated automatically.
 
 Exceptions, cancellation, timeout, incomplete drain, malformed results or failed result persistence
-leave `started`. Fresh reconciliation never launches a child, records `outcome_unknown` and keeps
-an unresolved stop obligation. Targeted recovery may proceed, but final restoration and cleanup
-remain blocked until a later exact child-stop proof can close that obligation. The current extension
-does not implement that proof or claim that an unknown child has stopped.
+leave `started`. Before public-result validation, the fixed port can report a separate terminal
+stop observation only when its existing runner confirms the held job/process handles are stopped,
+the job is empty and input/output channels have drained. The active coordinator context durably
+saves this observation as separate DPAPI evidence on the same card and rereads its revision.
+Fresh reconciliation never launches a child and always records `outcome_unknown`. A valid saved
+stop capsule closes only that invocation's stop obligation after exact run/source/tree/artifact/
+approval/process-pin/acquired-driver-selector matching. The audio verdict remains unknown; all
+other recovery obligations and two stable restoration samples remain required.
+A parent crash before stop persistence, runner exception, missing capsule, incomplete drain or
+ambiguous start still blocks final restoration/cleanup. No PID/name search, session disposal,
+new session or driver/audio restoration substitutes for this proof. Historical V1 cards omit
+the new nullable outer field and keep their original digest; no real card is migrated.
+This source slice verifies synthetic state and recovery only, not actual process termination.
 
 Platform operations and post-approval materialization remain unconnected. A1 and L0 production
 activation remain disabled. The historical S0/S1 bindings below are unchanged and reject the newer

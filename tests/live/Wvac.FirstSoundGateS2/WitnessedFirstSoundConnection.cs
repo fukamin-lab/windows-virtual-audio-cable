@@ -98,7 +98,13 @@ internal sealed class WitnessedFirstSoundConnection : IFirstSoundConnection, IDi
         if (!selectorBound) throw new GateS2Exception("first_sound_selector_mismatch");
         if (card.Payload.ForwardClosed || card.Payload.Steps.Take(5).Any(step => step.State != RecoveryCard.Completed))
             throw new GateS2Exception("first_sound_predecessors_incomplete");
-        FirstSoundProcessEvidence result = _audio.RunOnceAsync(_cancellation).AsTask().GetAwaiter().GetResult();
+        FirstSoundProcessEvidence result = _audio.RunOnceAsync(_cancellation, observed =>
+        {
+            PrivateFirstSoundStopV1 stop = PrivateFirstSoundStopV1.From(observed, _binding);
+            PrivateStepEvidenceV1 proof = Evidence("first_sound_test", stop.Digest());
+            proof.FirstSoundStop = stop;
+            context.RecordFirstSoundStop(PrivateRecoveryCodec.EncodeRequest(proof));
+        }).AsTask().GetAwaiter().GetResult();
         string json = result.PublicResult.GetRawText();
         byte[] bytes = Encoding.UTF8.GetBytes(json);
         try
@@ -124,7 +130,12 @@ internal sealed class WitnessedFirstSoundConnection : IFirstSoundConnection, IDi
         _binding.RequireCard(card);
         if (card.Payload.Steps[5].State != RecoveryCard.Started)
             throw new GateS2Exception("first_sound_reconciliation_state_invalid");
-        // No child call or success inference. Process stop/drain proof is a later separate obligation.
+        PrivateFirstSoundStopV1? stop = card.ReadFirstSoundStop();
+        if (stop is not null && (stop.ProcessPinSetSha256 != _binding.ProcessPinSetSha256 ||
+            stop.DeviceInstanceId != _binding.DeviceInstanceId || stop.PublishedInf != _binding.PublishedInf))
+            throw new GateS2Exception("first_sound_stop_binding_mismatch");
+        // No child call or success inference. Durable exact stop proof closes only the stop
+        // obligation; absence stays recovery-only and blocks final restoration/cleanup.
         return new(RecoveryCard.OutcomeUnknown, true, PrivateRecoveryCodec.EncodeRequest(Evidence(
             "first_sound_test", RecoveryCard.Sha256Hex(Encoding.UTF8.GetBytes("first_sound_outcome_unknown")))));
     }

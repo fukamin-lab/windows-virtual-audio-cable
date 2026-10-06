@@ -1,6 +1,6 @@
 # WVAC実機確認 — 本人立会い方式の準備と別承認
 
-2026-10-06更新。**本人立会い方式を選択済み。固定音声childへの接続はソフト検証済みだが、実機で使えることは未確認。**
+2026-10-06更新。**本人立会い方式を選択済み。固定音声child接続と停止証拠によるunknown復旧義務照合はソフト検証済みだが、実機で使えることは未確認。**
 10月2日のsource-only build承認待ちは、今回の製品改善依頼と実行結果で解消した。
 現在の検証は[結果記録](WVAC_SOFTWARE_VALIDATION_20261002.md)を参照する。
 この文書はdriver導入・鍵削除・security変更の実行承認ではない。
@@ -26,12 +26,16 @@ Codexが対象を照合し、固定試験、停止、復旧、結果確認を担
 独立したrun／source／artifact／approval／process pinと、実取得済みdriver selectorを照合する。
 正常終了・drain済みのPASS／FAILだけを保護証拠へ記録し、FAILはforwardを閉じて復旧へ進める。
 例外、cancel、timeout、drain不足、結果保存失敗は再実行せず`outcome_unknown`へ照合する。
-unknown childの停止証明が未実装のため、その場合は最終復元・cleanupをBLOCKEDに保つ。
+同じ保持Job／process handleで確認した終了・drain証拠を、結果JSONの判定前に保護保存する。
+再開時にその証拠とrun／source／artifact／approval／process pin／取得済みdriver selectorが一致する場合だけ、
+音声結果をunknownのまま停止義務を閉じる。他の復旧義務と2安定標本は省略しない。
+証拠保存前の親crash、runner例外、drain不明は最終復元・cleanupをBLOCKEDに保つ。
+PIDやprocess名の不在、新session、driver削除、通常audio復元を停止証拠へ読み替えない。
 これはソフトの状態遷移試験であり、実process停止、driver削除、security/audio復元の成功ではない。
 
 ## 実機操作は準備後に別承認
 
-Codexが残るplatform操作・承認後の構築・unknown childの停止証明を実装／検証し、
+Codexが残るplatform操作・承認後の構築を実装／検証し、証拠欠落時の停止境界を具体化し、
 current artifact bindingとfresh baselineを揃え、次の操作を具体化して1つの短いpacketにまとめる。
 各項目の承認は分ける。未確定の操作を包括承認で済ませない。
 

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Wvac.ProofOperator;
 
 namespace Wvac.FirstSoundGateS2;
@@ -10,14 +11,18 @@ internal static class WitnessedFirstSoundConnectionSelfTests
 
     internal static bool Run(RecoveryCardStore store, string root)
     {
+        LegacyCardWithoutStopField(store, root);
         VerifiedResult(store, passed: true);
         VerifiedResult(store, passed: false);
-        foreach (string mode in new[] { "malformed", "exception", "cancel", "timeout", "drain", "invalid_pass" })
+        foreach (string mode in new[] { "malformed", "exception", "cancel", "timeout", "cancel_drained", "drain", "alive", "invalid_pass", "ambiguous" })
             UncertainResult(store, mode);
         BindingFailures(store);
         SavingFailures(store, root);
         ExpiredAndStaleContext(store);
         EvidenceCannotChangeVerdict(store);
+        StopProofCannotBeRebound(store);
+        StopProofPrecedesResultSave(store, root);
+        StopProofFreshProcess(store, root);
         return true;
     }
 
@@ -96,13 +101,18 @@ internal static class WitnessedFirstSoundConnectionSelfTests
             "exception" => throw new InvalidOperationException("synthetic_process_failure"),
             "cancel" => throw new OperationCanceledException(cancellation.Token),
             "timeout" => ProcessResult(ProcessExecutionStatus.TimedOut, null, [], false, false),
+            "cancel_drained" => ProcessResult(ProcessExecutionStatus.Cancelled, null, [], false, false),
+            "alive" => ProcessResult(ProcessExecutionStatus.Completed, 0, [], true, false),
+            "ambiguous" => ProcessResult(ProcessExecutionStatus.StartFailed, null, [], false, false),
             "drain" => ProcessResult(ProcessExecutionStatus.Completed, 0, Encoding.UTF8.GetBytes(Wire(true)), false, true),
             "invalid_pass" => CompletedBytes(Wire(true).Replace("14400000", "1", StringComparison.Ordinal), 0),
             _ => throw new InvalidOperationException(),
         });
         using (WitnessedFirstSoundConnection connection = Connect(store, binding, session, cancellation.Token))
             ExpectFailure(() => new L0Coordinator(store, Port(connection)).Advance(run));
+        bool stopped = mode is "malformed" or "timeout" or "cancel_drained" or "invalid_pass";
         Require(store.Load(run).Payload.Steps[5].State == RecoveryCard.Started && session.Calls == 1, "uncertain_started");
+        Require((store.Load(run).ReadFirstSoundStop() is not null) == stopped, "uncertain_stop_proof");
         SoftwareSession restartedSession = new(() => Completed(true));
         using WitnessedFirstSoundConnection restarted = Connect(store, binding, restartedSession);
         CapturePort port = Port(restarted);
@@ -111,8 +121,21 @@ internal static class WitnessedFirstSoundConnectionSelfTests
             store.Load(run).Payload.Steps[5].State == RecoveryCard.OutcomeUnknown, "restart_no_child");
         for (int i = 6; i < 11; i++) _ = new L0Coordinator(store, port).Advance(run);
         L0CoordinatorResult blocked = new L0Coordinator(store, port).Advance(run);
-        Require(blocked.Action == L0ActionKind.Blocked && blocked.Reason == "unresolved_obligations" &&
-            !store.Load(run).CleanupAllowed && restartedSession.Calls == 0, "uncertain_restoration_blocked");
+        Require(store.Load(run).Payload.Steps[5].State == RecoveryCard.OutcomeUnknown &&
+            restartedSession.Calls == 0, "unknown_not_audio_pass");
+        if (!stopped)
+        {
+            Require(blocked.Action == L0ActionKind.Blocked && blocked.Reason == "unresolved_obligations" &&
+                !store.Load(run).CleanupAllowed, "uncertain_restoration_blocked");
+            return;
+        }
+        Require(blocked.Action == L0ActionKind.BeginRecovery && blocked.Operation == "final_restoration",
+            "stopped_unknown_recovery");
+        _ = new L0Coordinator(store, port).Advance(run);
+        _ = new L0Coordinator(store, port).Advance(run);
+        Require(store.Load(run).CleanupAllowed && restartedSession.Calls == 0, "stopped_unknown_cleanup");
+        _ = new L0Coordinator(store, port).Advance(run);
+        ExpectFailure(() => store.Load(run));
     }
 
     private static void BindingFailures(RecoveryCardStore store)
@@ -194,15 +217,135 @@ internal static class WitnessedFirstSoundConnectionSelfTests
         ExpectFailure(() => Connect(RecoveryCardStore.Production(), binding, new(() => Completed(true))));
     }
 
+    private static void LegacyCardWithoutStopField(RecoveryCardStore store, string root)
+    {
+        (string run, _) = Prepare(store);
+        string path = Path.Combine(root, run, "recovery-card.json");
+        JsonObject envelope = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        JsonObject payload = envelope["payload"]!.AsObject();
+        // Exact historical V1 wire shape: the newly added field is absent, not explicit null.
+        payload.Remove("protectedFirstSoundStop");
+        byte[] oldPayload = Encoding.UTF8.GetBytes(payload.ToJsonString());
+        try { envelope["payloadSha256"] = RecoveryCard.Sha256Hex(oldPayload); }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(oldPayload); }
+        File.WriteAllText(path, envelope.ToJsonString());
+        RecoveryCard legacy = store.Load(run);
+        Require(legacy.Payload.ProtectedFirstSoundStop is null &&
+            legacy.Payload.Steps[5].State == RecoveryCard.NotStarted, "legacy_stop_wire_load");
+        store.Save(legacy);
+        JsonObject saved = JsonNode.Parse(File.ReadAllText(path))!["payload"]!.AsObject();
+        Require(!saved.ContainsKey("protectedFirstSoundStop") &&
+            store.Load(run).ReadFirstSoundStop() is null, "legacy_stop_wire_save");
+        Require(SelfTests.RunFreshProcess(root, run, "selftest-private-consume",
+            "fresh_private_selectors_recovered"), "legacy_stop_wire_fresh_process");
+    }
+
+    private static void StopProofCannotBeRebound(RecoveryCardStore store)
+    {
+        (string run, WitnessedFirstSoundBinding binding) = Prepare(store);
+        using (WitnessedFirstSoundConnection connection = Connect(store, binding,
+            new(() => CompletedBytes("{}", 0))))
+            ExpectFailure(() => new L0Coordinator(store, Port(connection)).Advance(run));
+        RecoveryCard original = store.Load(run);
+        Require(original.ReadFirstSoundStop() is not null, "malformed_stop_proof_missing");
+        (string otherRun, _) = Prepare(store);
+        RecoveryCard other = store.Load(otherRun);
+        other.Begin("first_sound_test");
+        other.Payload.ProtectedFirstSoundStop = original.Payload.ProtectedFirstSoundStop;
+        ExpectFailure(() => store.Save(other));
+        Require(store.Load(otherRun).Payload.Steps[5].State == RecoveryCard.NotStarted, "foreign_stop_persisted");
+        using WitnessedFirstSoundConnection wrongPin = Connect(store,
+            binding with { ProcessPinSetSha256 = new string('b', 64) }, new(() => Completed(true)));
+        ExpectFailure(() => new L0Coordinator(store, Port(wrongPin)).Advance(run));
+        Require(store.Load(run).Payload.Steps[5].State == RecoveryCard.Started, "wrong_pin_reconciled");
+
+        PrivateFirstSoundStopV1 proof = original.ReadFirstSoundStop()!;
+        string digest = proof.Digest();
+        proof.Status = "Rejected";
+        ExpectFailure(() => proof.Validate(proof.Digest()));
+        proof.Status = "Completed";
+        proof.StdoutBytes = -1;
+        ExpectFailure(() => proof.Validate(proof.Digest()));
+        proof.StdoutBytes = 2;
+        proof.StderrBytes = 1;
+        ExpectFailure(() => proof.Validate(digest));
+        // Recomputed hashes still cannot relabel an ordinary step/result as stop proof.
+        PrivateStepEvidenceV1 evidence = original.ConsumePrivateRecoveryState(state => state.Evidence["driver_install"]);
+        evidence.FirstSoundStop = proof;
+        ExpectFailure(() => evidence.Validate("driver_install", true, false,
+            original.ConsumePrivateRecoveryState(state => state.Payload)));
+
+        original.Payload.ProtectedFirstSoundStop = null;
+        store.Save(original);
+        using WitnessedFirstSoundConnection missing = Connect(store, binding, new(() => Completed(true)));
+        _ = new L0Coordinator(store, Port(missing)).Advance(run);
+        Require(store.Load(run).UnresolvedObligations().Contains("first_sound_test"), "missing_stop_closed");
+
+        (string goodRun, WitnessedFirstSoundBinding goodBinding) = Prepare(store);
+        CapturePort? captured = null;
+        using WitnessedFirstSoundConnection good = Connect(store, goodBinding, new(() => Completed(true)));
+        captured = Port(good);
+        _ = new L0Coordinator(store, captured).Advance(goodRun);
+        ExpectFailure(() => captured.Context!.RecordFirstSoundStop(SelfTests.PrivateEvidence("first_sound_test", goodRun)));
+    }
+
+    private static void StopProofFreshProcess(RecoveryCardStore store, string root)
+    {
+        (string run, WitnessedFirstSoundBinding binding) = Prepare(store);
+        SoftwareSession initialSession = new(() => CompletedBytes("{}", 0));
+        using (WitnessedFirstSoundConnection initial = Connect(store, binding, initialSession))
+            ExpectFailure(() => new L0Coordinator(store, Port(initial)).Advance(run));
+        Require(store.Load(run).ReadFirstSoundStop() is not null, "fresh_process_stop_not_saved");
+        // Existing guarded synthetic child loads, decrypts and validates the full card in another
+        // OS process. It does not launch LiveAudio or mutate the card.
+        Require(SelfTests.RunFreshProcess(root, run, "selftest-private-consume",
+            "fresh_private_selectors_recovered"), "fresh_process_stop_decode");
+        SoftwareSession restartedSession = new(() => Completed(true));
+        using WitnessedFirstSoundConnection restarted = Connect(store, binding, restartedSession);
+        _ = new L0Coordinator(store, Port(restarted)).Advance(run);
+        Require(store.Load(run).Payload.Steps[5].State == RecoveryCard.OutcomeUnknown &&
+            store.Load(run).ReadFirstSoundStop() is not null &&
+            !store.Load(run).UnresolvedObligations().Contains("first_sound_test") &&
+            initialSession.Calls == 1 && restartedSession.Calls == 0, "fresh_process_stop_no_relaunch");
+    }
+
+    private static void StopProofPrecedesResultSave(RecoveryCardStore store, string root)
+    {
+        (string run, WitnessedFirstSoundBinding binding) = Prepare(store);
+        string path = Path.Combine(root, run, "recovery-card.json");
+        FileAttributes attributes = File.GetAttributes(path);
+        SoftwareSession session = new(() => Completed(true));
+        using WitnessedFirstSoundConnection connection = Connect(store, binding, session);
+        CapturePort port = Port(connection);
+        port.AfterExecute = () =>
+        {
+            Require(store.Load(run).ReadFirstSoundStop() is not null, "stop_not_durable_before_result");
+            File.SetAttributes(path, attributes | FileAttributes.ReadOnly);
+        };
+        try { ExpectFailure(() => new L0Coordinator(store, port).Advance(run)); }
+        finally { File.SetAttributes(path, attributes); }
+        Require(store.Load(run).Payload.Steps[5].State == RecoveryCard.Started &&
+            store.Load(run).ReadFirstSoundStop() is not null, "result_save_lost_stop");
+        SoftwareSession restartedSession = new(() => Completed(true));
+        using WitnessedFirstSoundConnection restarted = Connect(store, binding, restartedSession);
+        _ = new L0Coordinator(store, Port(restarted)).Advance(run);
+        Require(store.Load(run).Payload.Steps[5].State == RecoveryCard.OutcomeUnknown &&
+            !store.Load(run).UnresolvedObligations().Contains("first_sound_test") &&
+            session.Calls == 1 && restartedSession.Calls == 0, "result_save_stop_reconciliation");
+    }
+
     private sealed class CapturePort(IL0CoordinatorPort inner) : IL0CoordinatorPort
     {
         internal IL0ExecutionContext? Context { get; private set; }
         internal Action? BeforeExecute { get; set; }
+        internal Action? AfterExecute { get; set; }
         public L0PortExecution Execute(string operation, IL0ExecutionContext context)
         {
             Context = context;
             BeforeExecute?.Invoke();
-            return inner.Execute(operation, context);
+            L0PortExecution result = inner.Execute(operation, context);
+            AfterExecute?.Invoke();
+            return result;
         }
         public L0PortReconciliation Reconcile(string operation) => inner.Reconcile(operation);
         public string CollectRestorationSample(string operation) => inner.CollectRestorationSample(operation);

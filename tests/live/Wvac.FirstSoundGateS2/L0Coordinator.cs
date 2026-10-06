@@ -26,6 +26,7 @@ internal interface IL0ExecutionContext
 {
     L0ExecutionBinding Binding { get; }
     RecoveryCard ReadStartedCard(string operation);
+    void RecordFirstSoundStop(string evidenceBase64);
 }
 
 internal sealed record L0PortReconciliation(string Resolution, bool ObligationCreated,
@@ -87,6 +88,7 @@ internal sealed class L0Coordinator
             _ = context.ReadStartedCard(operation);
             receipt = _port.Execute(operation, context)
                 ?? throw new GateS2Exception("port_invalid");
+            card = context.ReadStartedCard(operation);
         }
         if (receipt.FirstSoundFailed)
         {
@@ -144,7 +146,7 @@ internal sealed class L0Coordinator
         string operation) : IL0ExecutionContext, IDisposable
     {
         private bool _active = true;
-        public L0ExecutionBinding Binding { get; } = L0ExecutionBinding.From(card);
+        public L0ExecutionBinding Binding { get; private set; } = L0ExecutionBinding.From(card);
 
         public RecoveryCard ReadStartedCard(string requestedOperation)
         {
@@ -155,6 +157,15 @@ internal sealed class L0Coordinator
                 current.Payload.Steps.Single(step => step.Name == operation).State != RecoveryCard.Started)
                 throw new GateS2Exception("l0_execution_context_stale");
             return current;
+        }
+
+        public void RecordFirstSoundStop(string evidenceBase64)
+        {
+            RecoveryCard current = ReadStartedCard("first_sound_test");
+            current.RecordFirstSoundStop(evidenceBase64);
+            store.Save(current);
+            Binding = L0ExecutionBinding.From(current);
+            _ = ReadStartedCard("first_sound_test");
         }
 
         public void Dispose() => _active = false;

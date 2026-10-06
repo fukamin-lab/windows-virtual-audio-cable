@@ -1,6 +1,6 @@
 # Windows Virtual Audio Cable — Project Seed
 
-> **現在の実行状態 (2026-10-06): `ACTIVE / WITNESSED AUDIO CONNECTION SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-06): `ACTIVE / WITNESSED STOP RECOVERY SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -8,8 +8,9 @@
 > C2-T3、18 trial proof、TPM NV、Owner Trustをそこから自動再開してはならない。
 >
 > Ownerは本人立会い方式を選び、接続実装とソフト検証を承認した。実機操作は具体的な変更と復旧手順を
-> 確認してから別途承認する。固定音声childへのsource接続は実装・synthetic検証済みだが、実機用platform
-> 操作、承認後の構築、current artifact bindingは未完成。A1／L0 disabled、旧pinと凍結probeを維持する。
+> 確認してから別途承認する。固定音声child接続と、同じ保持Job／process handleから得た停止・drain証拠の
+> 保護保存／unknown停止義務照合はsource実装・synthetic検証済み。証拠欠落・drain不明はBLOCKEDのまま。
+> 実機用platform操作、承認後の構築、current artifact bindingは未完成。A1／L0 disabled、旧pinと凍結probeを維持する。
 
 このファイルは、汎用Windows OSS Virtual Audio Cableの目的、完了条件、書込み範囲、制約、検証方法を歴史的に保持する。
 

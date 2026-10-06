@@ -301,7 +301,7 @@ internal static class SelfTests
         }
     }
 
-    private static bool RunFreshProcess(string root, string runId, string command,
+    internal static bool RunFreshProcess(string root, string runId, string command,
         string expectedState)
     {
         string executable = Environment.ProcessPath
