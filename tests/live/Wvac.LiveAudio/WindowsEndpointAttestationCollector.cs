@@ -393,6 +393,13 @@ internal static class WindowsEndpointAttestationCollector
     }
 
     internal static EndpointAttestationSnapshot CaptureTargetEndpoint(MMDevice endpoint,
+        DataFlow observedFlow, MMDeviceEnumerator enumerator) =>
+        CaptureEndpointIdentity(endpoint, observedFlow, enumerator) with
+        { VolumeReady = EndpointSet.IsVolumeReady(endpoint) };
+
+    // Ownership capture has no First Sound volume-readiness claim. Its caller reads
+    // finite scalar/mute separately, including muted and zero-volume baselines.
+    internal static EndpointAttestationSnapshot CaptureEndpointIdentity(MMDevice endpoint,
         DataFlow observedFlow, MMDeviceEnumerator enumerator)
     {
         var endpointContainer = ReadStrictProperty<Guid>(endpoint, MmDeviceContainerId);
@@ -436,10 +443,13 @@ internal static class WindowsEndpointAttestationCollector
             friendlyName,
             ReadStrictProperty<uint>(endpoint, NeverSetAsDefaultEndpoint),
             ReadStrictProperty<uint>(endpoint, SupportsEventDrivenMode),
-            EndpointSet.SupportsContractFormat(endpoint), EndpointSet.IsVolumeReady(endpoint));
+            EndpointSet.SupportsContractFormat(endpoint), false);
     }
 
-    private static EndpointAttestationSnapshot ShallowEndpoint(MMDevice endpoint,
+    internal static StrictProperty<Guid> ReadEndpointContainer(MMDevice endpoint) =>
+        ReadStrictProperty<Guid>(endpoint, MmDeviceContainerId);
+
+    internal static EndpointAttestationSnapshot ShallowEndpoint(MMDevice endpoint,
         DataFlow observedFlow, StrictProperty<Guid> container) => new(
         endpoint.ID, string.Empty, container, StrictProperty<string>.Missing(),
         StrictProperty<Guid>.Missing(), StrictProperty<Guid>.Missing(),

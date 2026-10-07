@@ -1,5 +1,48 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 distinct native ownership reader source
+
+**NATIVE OWNERSHIP READER SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
+The existing sole writer continued at `afe1a385` after a supported same-directory fork repaired
+task permission continuity. Current permissions, live private repository/branch/HEAD, clean
+worktree and retained40 inputs/6 artifacts were read back before edits. No global setting changed.
+
+LiveAudio now contains a distinct internal read-only four-role ownership/baseline lease. It holds
+the same four MMDevice objects and notification registration, brackets observations with strong
+root identity/epoch readbacks, and rejects target overlap with the supplied ordinary inventory or
+six default roles. Finite scalar/mute controls, including muted and zero baselines, are returned in
+a separate private observation. A new HMAC domain binds ownership without volume/mute or localized
+labels. Control reads have a two-pass equality check; they are observed stable samples, not atomic
+OS-state guarantees. Churn, wrong binding and partial query failure return no sample and permanently
+revoke the lease. Owned keys are zeroized on disposal. No endpoint/setter or signature claim escapes.
+
+The strict common root/container/filter/topology/policy/format core returns a distinct ownership
+result. Legacy attestation still requires unmuted scalar>=0.99 through the unchanged IsVolumeReady
+function, and the old HMAC envelope/identity/public schema remain unchanged. S2's scalar0.25 and
+legacy shared PCM gain0.995..1.005 are an unresolved child/signal-contract edge; API scalar is not
+observed signal gain. No optional legacy override, old receipt authority, production token or CLI
+was added. The reader is not yet connected to the S2 preparation/process boundary.
+
+Evidence under `out/current-endpoint-ownership-20261007/`: Release build warning0/error0;
+LiveAudio full selftest PASS with ten executed ownership assertion groups. They cover baseline
+values/identity separation, invalid/missing/duplicate controls, wrong root/filter/role/format/policy,
+ordinary/default exclusion, permanent churn revocation, partial query failure, selector replay,
+input validation, key ownership/disposal and the legacy boundary. Core regression189/189 passed;
+the final related documentation/live contracts are recorded separately in the local evidence.
+The unrelated S2/ProofOperator source and retained driver inputs are unchanged, so their prior
+software/WDK evidence retains only its existing unchanged-input scope.
+
+One read-only GPT-6-Astra consultant inspected the architecture and actual diff. It found no major
+ownership/custody/legacy-compatibility break, and requested moving the final root read after both
+control passes and removing a fixed-true statement from the assertion count. Parent corrected both
+and reran affected checks. The reviewer did not execute tests or reread those final small corrections.
+
+All reader tests used fake read-only sources. Actual COM target custody/notifications, four target
+endpoints, signatures, installed package ownership, privileged preparation, child/PCM and live
+admission remain NOT_EXECUTED/NOT_PROVEN. No driver/device/certificate/key/security/reboot or
+default/ordinary audio mutation occurred. Pending reboot and unknown privileged security/recovery
+facts remain live-baseline blockers; no entries or frozen probes were cleared or retried.
+
 ## 2026-10-07 current First Sound process custody
 
 **CURRENT PROCESS CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

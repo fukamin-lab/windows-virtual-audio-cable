@@ -26,7 +26,15 @@ the token checks the witnessed card, open forward state, durable First Sound sta
 Candidate/process breaks reach the fixed runner. Dispose during execution keeps custody until
 terminal evidence; survival or drain uncertainty quarantines all resources even without a break.
 Ordinary audio has a strict private read-only primitive preserving the original scalar volume.
-Native target ownership/actions, signatures, privileged preparation and live admission remain absent.
+LiveAudio now contains a distinct read-only native four-role ownership/baseline lease. It retains
+four MMDevice objects and notification custody, checks root/container/filter/topology and exact
+ordinary inventory/six default-role exclusion, and reads finite scalar/mute values including zero
+and muted baselines. Its separate identity HMAC excludes volume/mute. It exposes no endpoint object,
+setter, signature/package claim or admission token. This reader is not yet connected to S2.
+The S2 target protocol's 0.25 scalar is incompatible with legacy First Sound's unmuted >=0.99 gate;
+legacy shared PCM analysis also requires measured gain 0.995..1.005. Actual quarter-volume signal
+gain is unobserved. Do not weaken V1 or label a software fixture a real First Sound PASS.
+Native actions, signature verification, privileged preparation and live admission remain absent.
 The old native session rejects witnessed cards. No real card,
 certificate/key/signature, device, security/reboot or audio mutation was performed. See the current
 [connection graph](WVAC_WITNESSED_CONNECTION_GRAPH.md) and validation record for remaining edges.

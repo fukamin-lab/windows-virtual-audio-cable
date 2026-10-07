@@ -333,6 +333,45 @@ internal static class EndpointAttestationValidator
     public static EndpointAttestationEvaluation Validate(EndpointAttestationSelector selector,
         RootAttestationSnapshot root, IReadOnlyList<EndpointAttestationSnapshot> inventory)
     {
+        var identity = EndpointOwnershipContractValidator.Validate(selector, root, inventory);
+        if (!identity.Matched)
+            return new EndpointAttestationEvaluation(false, identity.FailureReason,
+                identity.RootContractMatched, identity.TargetEndpointCount,
+                identity.ActiveTargetEndpointCount, identity.ContainerBindingMatched,
+                identity.RuntimeTopologyContractMatched, false, identity.TargetEndpoints);
+        if (identity.TargetEndpoints.Any(endpoint => !endpoint.VolumeReady))
+            return EndpointAttestationEvaluation.Fail(
+                AttestationFailureReason.PolicyFormatVolumeMismatch, true,
+                identity.TargetEndpointCount, identity.ActiveTargetEndpointCount, true, true,
+                targets: identity.TargetEndpoints);
+        return new EndpointAttestationEvaluation(true, AttestationFailureReason.None, true,
+            identity.TargetEndpointCount, identity.ActiveTargetEndpointCount, true, true, true,
+            identity.TargetEndpoints);
+    }
+}
+
+// Distinct ownership-purpose result. It cannot be returned as a V1 First Sound PASS.
+internal sealed record EndpointOwnershipEvaluation(
+    bool Matched, AttestationFailureReason FailureReason, bool RootContractMatched,
+    int TargetEndpointCount, int ActiveTargetEndpointCount, bool ContainerBindingMatched,
+    bool RuntimeTopologyContractMatched, bool PolicyFormatMatched,
+    IReadOnlyList<EndpointAttestationSnapshot> TargetEndpoints)
+{
+    public static EndpointOwnershipEvaluation Fail(AttestationFailureReason reason,
+        bool rootContractMatched = false, int targetEndpointCount = 0,
+        int activeTargetEndpointCount = 0, bool containerBindingMatched = false,
+        bool runtimeTopologyContractMatched = false, bool policyFormatMatched = false,
+        IReadOnlyList<EndpointAttestationSnapshot>? targets = null) =>
+        new(false, reason, rootContractMatched, targetEndpointCount, activeTargetEndpointCount,
+            containerBindingMatched, runtimeTopologyContractMatched, policyFormatMatched,
+            targets ?? Array.Empty<EndpointAttestationSnapshot>());
+}
+
+internal static class EndpointOwnershipContractValidator
+{
+    public static EndpointOwnershipEvaluation Validate(EndpointAttestationSelector selector,
+        RootAttestationSnapshot root, IReadOnlyList<EndpointAttestationSnapshot> inventory)
+    {
         var rootProperties = new object[]
         {
             root.HardwareIds, root.MatchingDeviceId, root.ClassName, root.ServiceName,
@@ -340,11 +379,11 @@ internal static class EndpointAttestationValidator
         };
         if (rootProperties.Any(property => !GetPresent(property)))
         {
-            return EndpointAttestationEvaluation.Fail(AttestationFailureReason.RootPropertyMissing);
+            return EndpointOwnershipEvaluation.Fail(AttestationFailureReason.RootPropertyMissing);
         }
         if (rootProperties.Any(property => !GetTypeExact(property)))
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.RootPropertyTypeMismatch);
         }
         if (!StringComparer.OrdinalIgnoreCase.Equals(root.DeviceInstanceId,
@@ -363,27 +402,27 @@ internal static class EndpointAttestationValidator
             !StringComparer.OrdinalIgnoreCase.Equals(root.DriverInfPath.Value,
                 selector.PublishedInf))
         {
-            return EndpointAttestationEvaluation.Fail(AttestationFailureReason.RootIdentityMismatch);
+            return EndpointOwnershipEvaluation.Fail(AttestationFailureReason.RootIdentityMismatch);
         }
         if ((root.Status & EndpointAttestationContract.DnStarted) == 0 ||
             (root.Status & EndpointAttestationContract.DnHasProblem) != 0 ||
             root.ProblemNumber != 0)
         {
-            return EndpointAttestationEvaluation.Fail(AttestationFailureReason.RootStatusInvalid);
+            return EndpointOwnershipEvaluation.Fail(AttestationFailureReason.RootStatusInvalid);
         }
         if (root.ContainerId.Value == Guid.Empty)
         {
-            return EndpointAttestationEvaluation.Fail(AttestationFailureReason.RootContainerInvalid);
+            return EndpointOwnershipEvaluation.Fail(AttestationFailureReason.RootContainerInvalid);
         }
 
         if (inventory.Any(endpoint => !endpoint.EndpointContainerId.Present))
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.EndpointPropertyMissing, true);
         }
         if (inventory.Any(endpoint => !endpoint.EndpointContainerId.TypeExact))
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.EndpointPropertyTypeMismatch, true);
         }
 
@@ -394,13 +433,13 @@ internal static class EndpointAttestationValidator
         var activeCount = targets.Count(endpoint => endpoint.State == DeviceState.Active);
         if (targets.Length != EndpointAttestationContract.Roles.Count)
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.TargetEndpointCountInvalid, true,
                 targets.Length, activeCount, targets: targets);
         }
         if (activeCount != targets.Length)
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.TargetEndpointStateInvalid, true,
                 targets.Length, activeCount, targets: targets);
         }
@@ -414,13 +453,13 @@ internal static class EndpointAttestationValidator
         }).ToArray();
         if (endpointProperties.Any(property => !GetPresent(property)))
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.EndpointPropertyMissing, true,
                 targets.Length, activeCount, targets: targets);
         }
         if (endpointProperties.Any(property => !GetTypeExact(property)))
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.EndpointPropertyTypeMismatch, true,
                 targets.Length, activeCount, targets: targets);
         }
@@ -432,7 +471,7 @@ internal static class EndpointAttestationValidator
                 selector.DeviceInstanceId));
         if (!containerBinding)
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.ContainerBindingMismatch, true,
                 targets.Length, activeCount, targets: targets);
         }
@@ -444,7 +483,7 @@ internal static class EndpointAttestationValidator
             !AllDistinct(targets.Select(endpoint => endpoint.ReferenceString.Value),
                 StringComparer.Ordinal))
         {
-            return EndpointAttestationEvaluation.Fail(AttestationFailureReason.DuplicateIdentity,
+            return EndpointOwnershipEvaluation.Fail(AttestationFailureReason.DuplicateIdentity,
                 true, targets.Length, activeCount, true, targets: targets);
         }
 
@@ -466,7 +505,7 @@ internal static class EndpointAttestationValidator
                 roles.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal);
         if (!topologyMatched)
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.TopologyContractMismatch, true,
                 targets.Length, activeCount, true, targets: targets);
         }
@@ -474,15 +513,15 @@ internal static class EndpointAttestationValidator
         var readinessMatched = targets.All(endpoint =>
             endpoint.NeverDefaultPolicy.Value == EndpointAttestationContract.NeverDefaultPolicy &&
             endpoint.EventDrivenPolicy.Value == EndpointAttestationContract.EventDrivenPolicy &&
-            endpoint.FormatSupported && endpoint.VolumeReady);
+            endpoint.FormatSupported);
         if (!readinessMatched)
         {
-            return EndpointAttestationEvaluation.Fail(
+            return EndpointOwnershipEvaluation.Fail(
                 AttestationFailureReason.PolicyFormatVolumeMismatch, true,
                 targets.Length, activeCount, true, true, targets: targets);
         }
 
-        return new EndpointAttestationEvaluation(true, AttestationFailureReason.None, true,
+        return new EndpointOwnershipEvaluation(true, AttestationFailureReason.None, true,
             targets.Length, activeCount, true, true, true, targets);
     }
 
@@ -974,7 +1013,7 @@ internal static class EndpointAttestationSelfTests
         return new EndpointAttestationSelfTestResult(checks.Values.All(value => value), checks);
     }
 
-    private static RootAttestationSnapshot GoodRoot(EndpointAttestationSelector selector,
+    internal static RootAttestationSnapshot GoodRoot(EndpointAttestationSelector selector,
         Guid container) => new(selector.DeviceInstanceId,
         StrictProperty<IReadOnlyList<string>>.Exact([EndpointAttestationContract.HardwareId]),
         StrictProperty<string>.Exact(EndpointAttestationContract.HardwareId),
@@ -984,7 +1023,7 @@ internal static class EndpointAttestationSelfTests
         StrictProperty<string>.Exact(selector.PublishedInf),
         StrictProperty<Guid>.Exact(container), EndpointAttestationContract.DnStarted, 0);
 
-    private static EndpointAttestationSnapshot[] GoodEndpoints(
+    internal static EndpointAttestationSnapshot[] GoodEndpoints(
         EndpointAttestationSelector selector, Guid container) =>
         EndpointAttestationContract.Roles.Select((role, index) => new EndpointAttestationSnapshot(
             $"endpoint-{index}", $"filter-{index}", StrictProperty<Guid>.Exact(container),

@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-07): `CURRENT PROCESS CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-07): `NATIVE OWNERSHIP READER SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -45,7 +45,9 @@ coordinatorのdurable開始状態から固定First Sound child portへ接続し�
 2026-10-07にはunsigned candidateと区別したwitnessed recovery payload／cardとrecovery-only materializer、
 4 role各音量・muteのdurable attempt、owned selectorを照合する復旧証拠、fresh二重最終標本を実装し、
 途中失敗／別process再開／old sample replay／同一boot拒否をsynthetic検証した。
-現行process catalog/session、native ownership・固定primitive／live admissionは未完成。
+現行process catalog/sessionと独立native 4-role所有権readerをsource実装した。
+readerのS2接続、署名・privileged preparation・固定primitive／live admissionは未完成。
+25%調整と旧First Soundの99%以上・PCM gain条件は別の未解決edgeとして維持する。
 旧A1／L0 disabledを維持し、最新のOwner許可を聞き直さず、未確定の実機baseline・復旧アクセスを確定する。
 
 最初の到達点は、配布や長時間proofではなく、Ownerの実機で4 roleを安全に識別し、
