@@ -147,6 +147,7 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
     [
       'selftest',
       'selftest-preparation-records',
+      'selftest-security-readbacks',
       'audio-snapshot',
       'machine-key-snapshot',
       'artifact-candidate-readback',

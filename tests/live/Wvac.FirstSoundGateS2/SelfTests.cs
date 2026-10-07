@@ -53,6 +53,7 @@ internal static class SelfTests
         bool witnessedModuleAssociationMatrix = false;
         bool witnessedPostChildCustodyMatrix = false;
         bool witnessedPreparationCapsuleMatrix = false;
+        bool securityReadbackSoftwareMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -241,6 +242,7 @@ internal static class SelfTests
             witnessedOwnershipBridgeMatrix = WitnessedOwnershipBridgeSelfTests.Run(store, root);
             witnessedPostChildCustodyMatrix = WitnessedPostChildCustodySelfTests.Run(store, root);
             witnessedPreparationCapsuleMatrix = WitnessedPreparationCapsuleSelfTests.Run(store, root);
+            securityReadbackSoftwareMatrix = SecurityReadbackSelfTests.Run(store);
             NamespaceFixtureSelfTests.Run();
             namespaceFixtureMatrix = true;
 
@@ -253,7 +255,7 @@ internal static class SelfTests
                           staleRevisionRejected && l0ActionPlannerMatrix &&
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
                           ownerVerifiedApprovalMatrix && witnessedConnectionMatrix && witnessedArtifactCandidateMatrix &&
-                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && witnessedPostChildCustodyMatrix && witnessedPreparationCapsuleMatrix && namespaceFixtureMatrix &&
+                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && witnessedPostChildCustodyMatrix && witnessedPreparationCapsuleMatrix && securityReadbackSoftwareMatrix && namespaceFixtureMatrix &&
                           cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
@@ -286,6 +288,8 @@ internal static class SelfTests
                 witnessedOwnershipBridgeSyntheticMatrix = witnessedOwnershipBridgeMatrix,
                 witnessedPostChildCustodySyntheticMatrix = witnessedPostChildCustodyMatrix,
                 witnessedPreparationCapsuleSyntheticMatrix = witnessedPreparationCapsuleMatrix,
+                securityReadbackSoftwareMatrix,
+                nativeSecurityCollectorConnected = false,
                 namespaceFixtureSyntheticMatrix = namespaceFixtureMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,

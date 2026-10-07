@@ -1,5 +1,36 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 strict security data and software pair source
+
+**SECURITY DATA / SOFTWARE PAIR SOURCE IMPLEMENTED / NATIVE COLLECTOR NOT_CONNECTED**.
+Incoming permissions, PRIVATE branch/source/worktree, retained artifacts, canonical dirty-state and
+sanitized machine continuity were checked from `bf73d2f`. Privileged security baseline remains unknown,
+pending reboot true. No native fixture/audio/security/driver/certificate/key/reboot mutation was executed.
+
+Strict bounded decoding separates immutable untrusted security data from authority. It preserves BCD
+absence versus explicit-off, rejects unknown/duplicate/missing/type-invalid/failed-read fields and
+accepts known unsafe states only as data. The software-only pair collector has no native implementation.
+Its single attempt, separate reference-bound invocation confirmations, successful stop/result checks,
+two increasing generated samples, full-acquisition freshness, final custody revalidation, revocation,
+deferred release and unknown-stop quarantine are exercised with FAKE ports/clocks. FirstSound is unchanged.
+
+One narrow read-only Astra consultation identified that existing PrivateSecurityReadback executes the
+whole broad readiness script and cannot be treated as a dedicated getter with two held files. Native
+connection requires a separately fixed getter/dependency closure/catalog/session; it is not completed
+by this protocol. Actual recovery material access and production card creation remain unavailable.
+Evidence for this source unit is retained in `out/current-security-readback-contract-20261007/`.
+One actual-diff followup found a P2 missing cancellation check after await and at final publication.
+Parent added both checks after stop classification and new pending-second-call/final-publication cancel
+tests, preserving unknown-stop quarantine and stdout clearing. Reviewer read source and the first
+targeted/Release/Core evidence; it did not run tests or review the later correction. Final targeted
+matrix and canonical Release warning0/error0 passed. Initial full S2 wrapper PASS precedes the cancel
+fix; the final full wrapper repeated for that change is PASS, including S2 build/selftest, policy,
+integrity, fake namespace contract, V1 recovery/cleanup and all existing/new software matrices.
+Core189/189 PASS is reused for unchanged Node contract inputs; only new C# bodies changed after that
+result. Current-owned cleanup pending0, synthetic/namespace roots0 and four older verification roots
+preserved. Retained40 inputs/6 artifacts and canonical dirty-status hash remain unchanged. No Native
+getter was implemented or executed, and no actual security/recovery-access or First Sound proof exists.
+
 ## 2026-10-07 ordinary preparation record-only persistence source
 
 **ORDINARY PREPARATION RECORD-ONLY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

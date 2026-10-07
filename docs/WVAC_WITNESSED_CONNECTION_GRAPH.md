@@ -60,6 +60,36 @@ Signing must use a run-owned separate staging copy and retain this original unsi
 provenance. Signed bytes, signer identity and Windows signature verification are new evidence and
 cannot inherit the unsigned digest or be inferred from a certificate label.
 
+## Security data decoder and software pair — 2026-10-07
+
+`SecurityReadbackDecoder` accepts only the bounded UTF-8 `WVAC_SECURITY_READBACK_DATA_V1` contract
+for a future dedicated getter. It rejects missing/unknown/duplicate fields, failed read flags, invalid
+types, noncanonical UTC boot time, malformed volume digest and inconsistent BCD presence/value.
+It retains absent versus explicit-off BCD state. Known unsafe security values remain untrusted data;
+there is no conversion to an admissible baseline, recovery access, native origin or approval.
+The broad `WVAC_PRIVATE_SECURITY_READBACK_V1` wrapper is deliberately a different, rejected format.
+
+`SoftwareSecurityObservationCollector` is synthetic-store-only, with an injected FAKE port and clock.
+It never executes a native getter or borrows/rearms FirstSound. One permanently consumed attempt
+permits at most two sequential invocations under the same fake custody. Each invocation has its own
+reference-bound before/after confirmation, strict successful stop/result metadata check and data decode.
+Freshness includes acquisition start, completion and final publication; first failure prevents another
+invocation. Generated IDs, increasing UTC times and exact data equality bind two snapshots only.
+Break/Dispose discards observations, active-capture release is deferred, and unknown survival/drain or
+throw quarantines the fake resources without retry. Final revalidation checks reentrant revocation.
+Cancellation is rechecked after result stop classification before decode and immediately before pair
+publication; a port ignoring cancellation cannot publish success or skip unknown-stop quarantine.
+Returned immutable pairs always report native origin/recovery access/live admission false. No record
+store, current machine data, production token, native constructor or command/origin input is added.
+
+**Native security collector remains NOT_CONNECTED.** Existing `-PrivateSecurityReadback` runs broad
+readiness including Add-Type, BitLocker modules, BCD/pnputil and package/tool checks before wrapping.
+Holding only powershell.exe and that script does not hold the actual dependency closure. The next
+source acceptance unit must fix a dedicated read-only getter and its independent fixed catalog/session,
+module/compiler/loader/namespace custody and before/after/stop validation. Old pin/receipt authority,
+caller JSON, hashes or flags cannot mint native origin. Current native STOP and unproven actual recovery
+material access remain. The software protocol is not completion of this missing connection.
+
 ## Ordinary preparation record-only persistence — 2026-10-07
 
 `WitnessedPreparationCapsuleStore` adds a separate fixed CurrentUser DPAPI / Owner+SYSTEM ACL store.

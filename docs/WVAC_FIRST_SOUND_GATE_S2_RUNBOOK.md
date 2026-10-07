@@ -7,6 +7,21 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
+## 2026-10-07 security data and software collector protocol
+
+`Wvac.FirstSoundGateS2.exe selftest-security-readbacks` runs only strict-decoder and FAKE two-sample
+protocol matrices. It takes no root/command/origin input, creates no directory/card and invokes no
+native process, audio or security getter. The full wrapper requires `securityReadbackSoftwareMatrix=true`
+and `nativeSecurityCollectorConnected=false`. These are software evidence only.
+
+The future getter contract is `WVAC_SECURITY_READBACK_DATA_V1`, bounded to16 KiB and exact schema.
+All read-success flags must be true; absent BCD values must be null and present values booleans.
+Unsafe known states can be decoded as data; admission and exact recovery policy are separate.
+The existing broad private-readiness format is rejected by this decoder. No native issuer/collector or
+recovery-access evidence is supplied. Do not invoke the stopped probes or turn these FAKE samples into
+a witnessed preparation/card. Next fix the dedicated getter and full held dependency closure in source,
+then review its native-origin/session boundary before any real read-only execution.
+
 ## 2026-10-07 ordinary preparation record-only store
 
 The separate fixed `ordinary-preparations/<run>/ordinary-preparation.json` store preserves the V1

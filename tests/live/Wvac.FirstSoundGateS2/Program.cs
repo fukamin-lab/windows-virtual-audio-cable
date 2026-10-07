@@ -46,6 +46,7 @@ internal static class Program
             {
                 "selftest" => RunSelfTest(),
                 "selftest-preparation-records" => RunPreparationSelfTest(),
+                "selftest-security-readbacks" => RunSecurityReadbackSelfTest(),
                 "audio-snapshot" => RunAudioSnapshot(),
                 "machine-key-snapshot" => RunMachineKeySnapshot(),
                 "artifact-candidate-readback" => RunArtifactCandidateReadback(),
@@ -104,6 +105,14 @@ internal static class Program
         return Emit(passed, "selftest-preparation-records", "preparation_record_selftest_pass", "pass", false,
             new { witnessedPreparationCapsuleSyntheticMatrix = passed, realRecoveryCardCreated = false },
             scope: "synthetic_temp_only");
+    }
+
+    private static int RunSecurityReadbackSelfTest()
+    {
+        bool passed = SecurityReadbackSelfTests.RunIsolated();
+        return Emit(passed, "selftest-security-readbacks", "software_security_readback_selftest_pass", "pass", false,
+            new { securityReadbackSoftwareMatrix = passed, nativeSecurityCollectorConnected = false,
+                recoveryAccessProven = false, realRecoveryCardCreated = false }, scope: "synthetic_temp_only");
     }
 
     private static int RunSelfTest()
