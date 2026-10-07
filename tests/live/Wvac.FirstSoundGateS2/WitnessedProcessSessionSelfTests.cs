@@ -9,6 +9,7 @@ internal static class WitnessedProcessSessionSelfTests
 {
     internal static bool Run(RecoveryCardStore store, string root)
     {
+        NamespaceCompletionSelfTests.Run();
         string fixture = Path.Combine(root, "candidate-profile");
         string output = Path.Combine(fixture, "tests/live/Wvac.LiveAudio/bin/Release/net10.0-windows10.0.26100.0/win-x64");
         Directory.CreateDirectory(output);
@@ -115,11 +116,65 @@ internal static class WitnessedProcessSessionSelfTests
             Require(runner.Launched == 0, "admission_failure_before_launch_" + mode);
         }
         AudioPrimitive();
+        foreach (string fault in new[] { "hash", "late" })
+        {
+            Reader candidate = new(), process = new(fault);
+            WitnessedNamespaceDiagnostics diagnostics = new();
+            ExpectFailure(() => WitnessedProcessSession.PrepareForSoftwareVerification(fixture, store,
+                new(SelfTests.SourceCommit, SelfTests.SourceTree), candidate, process, new Runner(), diagnostics));
+            Require(diagnostics.Observations.Count == 1 &&
+                diagnostics.Observations[0].ObservedAt == (fault == "late" ? NamespaceObservationStage.ProcessConfirm :
+                    NamespaceObservationStage.ProcessOpen) && !process.ReadAfterDispose &&
+                candidate.Leases.Concat(process.Leases).All(x => x.Disposed), "process_completion_before_dispose_" + fault);
+        }
+        NamespaceDiagnosticPrivacy();
+        Reader captureCandidate = new(), captureProcess = new();
+        using (var captureSession = Prepare(captureCandidate, captureProcess, new()))
+        {
+            _ = captureSession.PublicDetails; // Custody valid before collection.
+            captureProcess.BreakWhenCapture = true;
+            WitnessedNamespaceDiagnostics diagnostics = new();
+            ExpectFailure(() => captureSession.CurrentReadback(diagnostics));
+            Require(diagnostics.Observations.Count > 0, "completion_during_readback_cannot_pass");
+        }
         return true;
 
         WitnessedProcessSession Prepare(Reader candidate, Reader process, Runner runner) =>
             WitnessedProcessSession.PrepareForSoftwareVerification(fixture, store,
                 new(SelfTests.SourceCommit, SelfTests.SourceTree), candidate, process, runner);
+    }
+    private static void NamespaceDiagnosticPrivacy()
+    {
+        WitnessedNamespaceDiagnostics empty = new();
+        Require(System.Text.Json.JsonSerializer.Serialize(empty.PublicDetails).Contains("\"completionStatus\":\"not_observed\""),
+            "no_completion_is_not_observed");
+        WitnessedNamespaceDiagnostics failures = new();
+        var firstFailure = NamespaceCompletionObservation.Unavailable with { };
+        var secondFailure = NamespaceCompletionObservation.Unavailable with { };
+        failures.Capture("witnessed/dotnet/host/fxr/membership", firstFailure);
+        failures.Capture("witnessed/dotnet/shared/Microsoft.NETCore.App/membership", secondFailure);
+        failures.Capture("witnessed/dotnet/host/fxr/membership", firstFailure);
+        Require(failures.Observations.Count == 2, "distinct_capture_failures_retained");
+        WitnessedNamespaceDiagnostics diagnostics = new();
+        var observation = NamespaceCompletionObservation.FromResult(false, 996, 24, 24, null);
+        diagnostics.Capture("witnessed/dotnet/host/fxr/6.0.35/membership", observation);
+        diagnostics.Mark(NamespaceObservationStage.Readback);
+        diagnostics.Capture("witnessed/dotnet/host/fxr/6.0.35/membership", observation);
+        Require(diagnostics.Observations.Count == 1 && diagnostics.Observations[0].RuntimeVersion == "6.0.35" &&
+            diagnostics.Observations[0].ObservedAt == NamespaceObservationStage.CandidateOpen, "diagnostic_first_copy_retained");
+        foreach (string suffix in new[] { "6.0.35/private-user/membership", "private-user/membership", "6.0.35-secret/membership",
+            "6.0.35/membership/private-user", "123456789012345678901234567890123456/membership" })
+            Require(WitnessedNamespaceDiagnostics.Classify("witnessed/dotnet/host/fxr/" + suffix) == ("other", null),
+                "diagnostic_private_suffix_rejected");
+        var unknown = NamespaceCompletionObservation.FromResult(false, 5, 0, 24, null);
+        diagnostics.Capture("C:/private-user/raw-endpoint", unknown);
+        string json = System.Text.Json.JsonSerializer.Serialize(diagnostics.PublicDetails);
+        Require(!json.Contains("private-user") && !json.Contains("raw-endpoint") &&
+            WitnessedNamespaceDiagnostics.PublicReason("witnessed_process_custody_invalid:C:/private-user") ==
+                "witnessed_process_custody_invalid", "diagnostic_no_private_name_or_reason");
+        for (int i = 0; i < 70; i++) diagnostics.Capture("unknown", unknown with { Win32Error = i });
+        Require(diagnostics.Observations.Count == 64 && System.Text.Json.JsonSerializer.Serialize(diagnostics.PublicDetails)
+            .Contains("\"truncated\":true"), "diagnostic_bounded_copies");
     }
     private static FirstSoundProcessPort Port(WitnessedProcessSession session, WitnessedFirstSoundBinding binding) =>
         new(session, binding.RunId, binding.DeviceInstanceId, binding.PublishedInf,
@@ -145,6 +200,9 @@ internal static class WitnessedProcessSessionSelfTests
     private sealed class Reader(string mode = "ok") : IFixedFileIdentityReader
     {
         internal List<Lease> Leases = [];
+        internal bool Late => mode == "late";
+        internal bool ReadAfterDispose;
+        internal bool BreakWhenCapture;
         private readonly CancellationTokenSource _break = new();
         internal void Break() => _break.Cancel();
         public IFixedFileIdentityLease OpenVerified(FixedBindingPath path)
@@ -162,11 +220,23 @@ internal static class WitnessedProcessSessionSelfTests
         internal sealed class Lease(Reader owner, FixedFileIdentity identity, bool invalid) : IFixedFileIdentityLease
         {
             internal bool Disposed;
+            private int _confirmations;
+            private readonly NamespaceCompletionObservation _completion =
+                NamespaceCompletionObservation.FromResult(false, 995, 0, 24, null);
+            public NamespaceCompletionObservation? NamespaceCompletion
+            {
+                get {
+                    if (Disposed) { owner.ReadAfterDispose = true; throw new InvalidOperationException(); }
+                    if (owner.BreakWhenCapture) owner.Break();
+                    return invalid || (owner.Late && _confirmations > 1) || owner.BreakWhenCapture ? _completion : null;
+                }
+            }
             public FixedFileIdentity Identity => identity;
             public Task BreakRequested => Task.Delay(Timeout.Infinite, owner._break.Token);
             public CancellationToken BreakCancellationToken => owner._break.Token;
             public bool IsBreakRequested => owner._break.IsCancellationRequested;
-            public bool ConfirmCurrent() => !Disposed && !invalid && !IsBreakRequested;
+            public bool ConfirmCurrent() => !Disposed && !invalid && !IsBreakRequested &&
+                (!owner.Late || ++_confirmations <= 1);
             public void Dispose() => Disposed = true;
         }
     }

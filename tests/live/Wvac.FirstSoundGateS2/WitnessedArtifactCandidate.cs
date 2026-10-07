@@ -22,16 +22,18 @@ internal sealed class WitnessedArtifactCandidate : IDisposable
     }
 
     internal static WitnessedArtifactCandidate OpenCurrent(string root,
-        WitnessedToolingSource expectedTooling, WitnessedToolingSource observedTooling) =>
-        OpenCore(root, expectedTooling, observedTooling, new WitnessedCandidateIdentityReader());
+        WitnessedToolingSource expectedTooling, WitnessedToolingSource observedTooling,
+        WitnessedNamespaceDiagnostics? diagnostics = null) =>
+        OpenCore(root, expectedTooling, observedTooling, new WitnessedCandidateIdentityReader(diagnostics), diagnostics);
 
     internal static WitnessedArtifactCandidate OpenForSoftwareVerification(string root,
         RecoveryCardStore syntheticStore, WitnessedToolingSource expectedTooling,
-        WitnessedToolingSource observedTooling, IFixedFileIdentityReader reader)
+        WitnessedToolingSource observedTooling, IFixedFileIdentityReader reader,
+        WitnessedNamespaceDiagnostics? diagnostics = null)
     {
         if (!syntheticStore.IsSyntheticTestStore || !IsSyntheticRoot(root))
             throw new GateS2Exception("unsafe_synthetic_root");
-        return OpenCore(root, expectedTooling, observedTooling, reader);
+        return OpenCore(root, expectedTooling, observedTooling, reader, diagnostics);
     }
 
     private static bool IsSyntheticRoot(string root)
@@ -46,7 +48,7 @@ internal sealed class WitnessedArtifactCandidate : IDisposable
 
     private static WitnessedArtifactCandidate OpenCore(string root,
         WitnessedToolingSource expectedTooling, WitnessedToolingSource observedTooling,
-        IFixedFileIdentityReader reader)
+        IFixedFileIdentityReader reader, WitnessedNamespaceDiagnostics? diagnostics)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(expectedTooling);
@@ -58,6 +60,7 @@ internal sealed class WitnessedArtifactCandidate : IDisposable
         string fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         RequireRegularAncestors(fullRoot);
         List<IFixedFileIdentityLease> leases = [];
+        diagnostics?.Mark(NamespaceObservationStage.CandidateOpen);
         try
         {
             // Hold each source/package namespace as well as every file. The manifest is an opaque
@@ -99,11 +102,13 @@ internal sealed class WitnessedArtifactCandidate : IDisposable
                     throw new GateS2Exception("candidate_file_binding_mismatch");
             }
             WitnessedArtifactCandidate result = new(leases, expectedTooling);
+            diagnostics?.Mark(NamespaceObservationStage.CandidateConfirm);
             result.RequireCurrent();
             return result;
         }
         catch
         {
+            diagnostics?.Capture(leases);
             foreach (IFixedFileIdentityLease lease in leases.AsEnumerable().Reverse()) lease.Dispose();
             throw;
         }

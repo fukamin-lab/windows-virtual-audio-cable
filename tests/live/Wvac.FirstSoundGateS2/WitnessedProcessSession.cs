@@ -104,7 +104,7 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
     }
     private IEnumerable<IFixedFileIdentityLease> AllLeases => _candidate.ProcessCustodyLeases.Concat(_leases);
     internal static WitnessedProcessSession PrepareCurrent(string root, WitnessedToolingSource expected,
-        WitnessedToolingSource observed)
+        WitnessedToolingSource observed, WitnessedNamespaceDiagnostics? diagnostics = null)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         string expectedAssemblyRoot = Path.GetFullPath(Path.Combine(full,
@@ -112,22 +112,25 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
         if (!OperatingSystem.IsWindows() || !string.Equals(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory),
                 expectedAssemblyRoot, StringComparison.Ordinal))
             throw new GateS2Exception("witnessed_process_running_root_mismatch");
-        return Open(WitnessedArtifactCandidate.OpenCurrent(full, expected, observed),
-            () => WitnessedProcessCatalog.Current(full), new WitnessedCandidateIdentityReader(), false, null);
+        return Open(WitnessedArtifactCandidate.OpenCurrent(full, expected, observed, diagnostics),
+            () => WitnessedProcessCatalog.Current(full), new WitnessedCandidateIdentityReader(diagnostics), false, null, diagnostics);
     }
     internal static WitnessedProcessSession PrepareForSoftwareVerification(string root, RecoveryCardStore store,
         WitnessedToolingSource tooling, IFixedFileIdentityReader candidateReader,
-        IFixedFileIdentityReader processReader, IFixedProcessRunner runner)
+        IFixedFileIdentityReader processReader, IFixedProcessRunner runner,
+        WitnessedNamespaceDiagnostics? diagnostics = null)
     {
         WitnessedProcessCatalog.RequireSoftwareRoot(root, store);
-        return Open(WitnessedArtifactCandidate.OpenForSoftwareVerification(root, store, tooling, tooling, candidateReader),
-            () => WitnessedProcessCatalog.Software(root, store), processReader, true, runner);
+        return Open(WitnessedArtifactCandidate.OpenForSoftwareVerification(root, store, tooling, tooling, candidateReader, diagnostics),
+            () => WitnessedProcessCatalog.Software(root, store), processReader, true, runner, diagnostics);
     }
     // Private construction callback only; neither command, action nor catalog is caller-selected.
     private static WitnessedProcessSession Open(WitnessedArtifactCandidate candidate,
-        Func<WitnessedProcessCatalog> createCatalog, IFixedFileIdentityReader reader, bool software, IFixedProcessRunner? runner)
+        Func<WitnessedProcessCatalog> createCatalog, IFixedFileIdentityReader reader, bool software, IFixedProcessRunner? runner,
+        WitnessedNamespaceDiagnostics? diagnostics)
     {
         List<IFixedFileIdentityLease> leases = [];
+        diagnostics?.Mark(NamespaceObservationStage.ProcessOpen);
         try
         {
             var catalog = createCatalog();
@@ -144,15 +147,31 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
                     (path.ExpectedMembershipSha256 is string membership && identity.Sha256 != membership) ||
                     !lease.ConfirmCurrent()) throw new GateS2Exception("witnessed_process_identity_invalid");
             }
+            diagnostics?.Mark(NamespaceObservationStage.ProcessConfirm);
             return new(candidate, catalog, leases, software, runner);
         }
         catch
         {
+            diagnostics?.Capture(candidate.ProcessCustodyLeases.Concat(leases));
             foreach (var lease in leases.AsEnumerable().Reverse()) lease.Dispose();
             candidate.Dispose(); throw;
         }
     }
     public string PinSetSha256 { get { lock (_gate) { RequireCurrent(); return _binding; } } }
+    internal void CaptureNamespaceDiagnostics(WitnessedNamespaceDiagnostics diagnostics)
+    { lock (_gate) { diagnostics.Mark(NamespaceObservationStage.Readback); diagnostics.Capture(AllLeases); } }
+    internal object CurrentReadback(WitnessedNamespaceDiagnostics diagnostics)
+    {
+        lock (_gate)
+        {
+            diagnostics.Mark(NamespaceObservationStage.Readback);
+            diagnostics.Capture(AllLeases);
+            // A completion seen during collection must pass the existing custody check again.
+            // Diagnostics never create their own admission rule or repair a revoked session.
+            RequireCurrent();
+            return new { custody = PublicDetails, namespaceDiagnostics = diagnostics.PublicDetails };
+        }
+    }
     internal object PublicDetails => new {
         code = WitnessedProcessCatalog.Domain, processBindingSha256 = PinSetSha256,
         candidateBindingSha256 = _candidateBinding, toolingSourceCommit = _tooling.Commit, toolingSourceTree = _tooling.Tree,

@@ -64,11 +64,25 @@ internal static class Program
     private static int RunProcessCustodyReadback()
     {
         ArtifactCandidateReadbackRequest request = ReadRequest<ArtifactCandidateReadbackRequest>();
-        using var session = WitnessedProcessSession.PrepareCurrent(request.WorkRoot,
-            new(request.ExpectedToolingCommit, request.ExpectedToolingTree),
-            new(request.ObservedToolingCommit, request.ObservedToolingTree));
-        return Emit(true, "process-custody-readback", "current_process_custody_read_only", "pass", false,
-            session.PublicDetails, scope: "read_only_source_artifact");
+        WitnessedNamespaceDiagnostics diagnostics = new();
+        WitnessedProcessSession? session = null;
+        try
+        {
+            session = WitnessedProcessSession.PrepareCurrent(request.WorkRoot,
+                new(request.ExpectedToolingCommit, request.ExpectedToolingTree),
+                new(request.ObservedToolingCommit, request.ObservedToolingTree), diagnostics);
+            object readback = session.CurrentReadback(diagnostics);
+            return Emit(true, "process-custody-readback", "current_process_custody_read_only", "pass", false,
+                readback, scope: "read_only_source_artifact");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            session?.CaptureNamespaceDiagnostics(diagnostics);
+            string reason = ex is GateS2Exception gate ? WitnessedNamespaceDiagnostics.PublicReason(gate.Reason) : "runtime_failure";
+            return Emit(false, "process-custody-readback", "rejected", reason, false,
+                new { namespaceDiagnostics = diagnostics.PublicDetails }, scope: "read_only_source_artifact");
+        }
+        finally { session?.Dispose(); }
     }
 
     private static int RunArtifactCandidateReadback()

@@ -21,6 +21,19 @@ The distinct current First Sound catalog/session now has a read-only prepare fac
 `process-custody-readback` command. It binds one held candidate, fixed LiveAudio output,
 installed .NET host/runtime namespaces and files, and the controlled working directory. It does not
 authenticate supplied Git bindings, prove source/build provenance or signatures, or mint a live token.
+The fixed process readback now reports `details.custody` on success and
+`details.namespaceDiagnostics` on both success and refusal. It records first managed completion
+copies before failure disposal, fixed namespace classes, strictly numeric runtime versions and
+collection stages. Unknown suffixes and exception text are suppressed. A verified output requires
+successful GetOverlappedResult and exact returned size/header; failed/incomplete output is not read.
+All classifications still publish a permanent break. Access/share modes are exposed only with
+MODES_PROVIDED and loss of HANDLE caching. The collector checks existing custody after collection;
+it never creates approval, repairs custody or chooses a retry. No captured completion means
+`not_observed`; neither a success nor an error identifies the initiating process or guarantees
+continuous stability. See [GetOverlappedResult](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getoverlappedresult)
+and [REQUEST_OPLOCK_OUTPUT_BUFFER](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-request_oplock_output_buffer).
+Buffer ownership precedes pending I/O; acquisition failure drains or retains resources instead of
+freeing pending buffers. Synthetic tests do not prove native callback/drain behavior.
 Only software-created sessions with a synthetic temp store can obtain the private one-use token;
 the token checks the witnessed card, open forward state, durable First Sound start and exact selectors.
 Candidate/process breaks reach the fixed runner. Dispose during execution keeps custody until

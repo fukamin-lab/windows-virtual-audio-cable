@@ -8,14 +8,17 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
 {
     private readonly IFixedFileIdentityReader _files;
     private readonly IDirectoryNamespaceLeaseFactory _namespaces;
+    private readonly WitnessedNamespaceDiagnostics? _diagnostics;
 
-    internal WitnessedCandidateIdentityReader() : this(new WindowsFixedFileIdentityReader(),
-        new WindowsDirectoryNamespaceLeaseFactory()) { }
+    internal WitnessedCandidateIdentityReader(WitnessedNamespaceDiagnostics? diagnostics = null) :
+        this(new WindowsFixedFileIdentityReader(), new WindowsDirectoryNamespaceLeaseFactory(), diagnostics) { }
 
-    internal WitnessedCandidateIdentityReader(IFixedFileIdentityReader files, IDirectoryNamespaceLeaseFactory namespaces)
+    internal WitnessedCandidateIdentityReader(IFixedFileIdentityReader files, IDirectoryNamespaceLeaseFactory namespaces,
+        WitnessedNamespaceDiagnostics? diagnostics = null)
     {
         _files = files ?? throw new ArgumentNullException(nameof(files));
         _namespaces = namespaces ?? throw new ArgumentNullException(nameof(namespaces));
+        _diagnostics = diagnostics;
     }
 
     public IFixedFileIdentityLease OpenVerified(FixedBindingPath binding)
@@ -42,6 +45,7 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
             names = null;
             if (!result.ConfirmCurrent())
             {
+                _diagnostics?.Capture([result]);
                 result.Dispose();
                 throw new GateS2Exception("candidate_namespace_invalid");
             }
@@ -49,6 +53,7 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
         }
         catch
         {
+            _diagnostics?.Capture(binding.LogicalId, names);
             names?.Dispose();
             directory?.Dispose();
             throw;
@@ -62,6 +67,7 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
         private bool _disposed;
         public FixedFileIdentity Identity => identity;
         public Task BreakRequested => names.BreakRequested;
+        public NamespaceCompletionObservation? NamespaceCompletion => names.Completion;
         public CancellationToken BreakCancellationToken => names.BreakCancellationToken;
         public bool IsBreakRequested => names.IsBreakRequested;
         public bool ConfirmCurrent()

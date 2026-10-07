@@ -110,6 +110,7 @@ internal sealed class FixedFileIdentity
 
 internal interface IFixedFileIdentityLease : IDisposable
 {
+    NamespaceCompletionObservation? NamespaceCompletion => null;
     FixedFileIdentity Identity { get; }
 
     Task BreakRequested { get; }
@@ -123,6 +124,7 @@ internal interface IFixedFileIdentityLease : IDisposable
 
 internal interface IDirectoryNamespaceLease : IDisposable
 {
+    NamespaceCompletionObservation? Completion => null;
     Task BreakRequested { get; }
 
     CancellationToken BreakCancellationToken { get; }
@@ -1839,6 +1841,8 @@ internal sealed class WindowsFixedFileIdentityReader : IFixedFileIdentityReader
 
         public Task BreakRequested => _namespaceLease?.BreakRequested ?? Never;
 
+        public NamespaceCompletionObservation? NamespaceCompletion => _namespaceLease?.Completion;
+
         public CancellationToken BreakCancellationToken =>
             _namespaceLease?.BreakCancellationToken ?? CancellationToken.None;
 
@@ -1966,25 +1970,33 @@ internal sealed class WindowsDirectoryNamespaceLease : IDirectoryNamespaceLease
     private readonly IntPtr _input;
     private readonly IntPtr _output;
     private readonly IntPtr _overlapped;
-    private readonly TaskCompletionSource<bool> _break = new(
-        TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly CancellationTokenSource _breakCancellation = new();
+    private readonly NamespaceBreakPublisher _publisher;
+    private readonly INamespaceCompletionProbe _completionProbe;
     private RegisteredWaitHandle? _registeredWait;
     private bool _disposing;
     private bool _disposed;
+    private bool _ioPending;
 
     private WindowsDirectoryNamespaceLease(
         SafeFileHandle directory,
         EventWaitHandle completionEvent,
         IntPtr input,
         IntPtr output,
-        IntPtr overlapped)
+        IntPtr overlapped,
+        NamespaceBreakPublisher publisher,
+        INamespaceCompletionProbe completionProbe)
     {
         _directory = directory;
         _completionEvent = completionEvent;
         _input = input;
         _output = output;
         _overlapped = overlapped;
+        _publisher = publisher;
+        _completionProbe = completionProbe;
+    }
+
+    private void RegisterCompletionWait()
+    {
         _registeredWait = ThreadPool.RegisterWaitForSingleObject(
             _completionEvent,
             static (state, _) => ((WindowsDirectoryNamespaceLease)state!).ObserveBreak(),
@@ -1993,15 +2005,17 @@ internal sealed class WindowsDirectoryNamespaceLease : IDirectoryNamespaceLease
             executeOnlyOnce: true);
     }
 
-    public Task BreakRequested => _break.Task;
+    public Task BreakRequested => _publisher.BreakRequested;
 
-    public CancellationToken BreakCancellationToken => _breakCancellation.Token;
+    public CancellationToken BreakCancellationToken => _publisher.BreakCancellationToken;
+
+    public NamespaceCompletionObservation? Completion => _publisher.Completion;
 
     public bool IsBreakRequested
     {
         get
         {
-            if (_break.Task.IsCompleted)
+            if (_publisher.BreakRequested.IsCompleted)
             {
                 return true;
             }
@@ -2014,7 +2028,7 @@ internal sealed class WindowsDirectoryNamespaceLease : IDirectoryNamespaceLease
             {
                 ObserveBreak();
             }
-            return _break.Task.IsCompleted;
+            return _publisher.BreakRequested.IsCompleted;
         }
     }
 
@@ -2031,6 +2045,8 @@ internal sealed class WindowsDirectoryNamespaceLease : IDirectoryNamespaceLease
         IntPtr input = IntPtr.Zero;
         IntPtr output = IntPtr.Zero;
         IntPtr overlapped = IntPtr.Zero;
+        NamespaceBreakPublisher? publisher = new(); // Allocate managed state before any pending I/O.
+        WindowsDirectoryNamespaceLease? owned = null;
         try
         {
             directory = NativeMethods.CreateFileW(
@@ -2070,31 +2086,34 @@ internal sealed class WindowsDirectoryNamespaceLease : IDirectoryNamespaceLease
                 EventHandle = completionEvent.SafeWaitHandle.DangerousGetHandle(),
             }, overlapped, fDeleteOld: false);
 
+            INamespaceCompletionProbe completionProbe = new NativeCompletionProbe(directory, output, overlapped);
+            // Own buffers before issuing I/O. Registration failure must drain or retain them,
+            // rather than freeing memory that Windows may still be writing.
+            owned = new(directory, completionEvent, input, output, overlapped, publisher, completionProbe);
+            directory = null;
+            completionEvent = null;
+            input = output = overlapped = IntPtr.Zero;
+            publisher = null;
+            owned._ioPending = true; // Conservative if the native invocation itself throws.
             bool completed = NativeMethods.DeviceIoControl(
-                directory,
+                owned._directory,
                 FsctlRequestOplock,
-                input,
+                owned._input,
                 checked((uint)Marshal.SizeOf<RequestOplockInput>()),
-                output,
+                owned._output,
                 checked((uint)Marshal.SizeOf<RequestOplockOutput>()),
                 IntPtr.Zero,
-                overlapped);
-            if (completed || Marshal.GetLastWin32Error() != ErrorIoPending)
+                owned._overlapped);
+            int error = completed ? 0 : Marshal.GetLastWin32Error();
+            owned._ioPending = !completed && error == ErrorIoPending;
+            if (!owned._ioPending)
             {
                 throw new OperatorException(OperatorReason.ProcessRejected);
             }
 
-            WindowsDirectoryNamespaceLease result = new(
-                directory,
-                completionEvent,
-                input,
-                output,
-                overlapped);
-            directory = null;
-            completionEvent = null;
-            input = IntPtr.Zero;
-            output = IntPtr.Zero;
-            overlapped = IntPtr.Zero;
+            owned.RegisterCompletionWait();
+            WindowsDirectoryNamespaceLease result = owned;
+            owned = null;
             return result;
         }
         catch (OperatorException)
@@ -2107,35 +2126,48 @@ internal sealed class WindowsDirectoryNamespaceLease : IDirectoryNamespaceLease
         }
         finally
         {
+            owned?.Dispose();
             directory?.Dispose();
             completionEvent?.Dispose();
             Free(input);
             Free(output);
             Free(overlapped);
+            publisher?.DisposeToken();
         }
     }
 
     private void ObserveBreak()
     {
-        lock (_gate)
-        {
-            if (_disposing || _disposed)
-            {
-                return;
-            }
-            _ = NativeMethods.GetOverlappedResult(
-                _directory,
-                _overlapped,
-                out _,
-                wait: false);
-            _break.TrySetResult(true);
-        }
+        bool notify = false;
         try
         {
-            _breakCancellation.Cancel();
+            lock (_gate)
+            {
+                if (_disposing || _disposed) return;
+                notify = true;
+                _publisher.Observe(_completionProbe);
+            }
         }
-        catch
+        finally { if (notify) _publisher.Notify(); }
+    }
+
+    private sealed class NativeCompletionProbe(SafeFileHandle directory, IntPtr output,
+        IntPtr overlapped) : INamespaceCompletionProbe
+    {
+        public NamespaceCompletionObservation Capture()
         {
+            bool succeeded = NativeMethods.GetOverlappedResult(directory, overlapped, out uint bytes, wait: false);
+            int? error = succeeded ? null : Marshal.GetLastWin32Error();
+            int capacity = Marshal.SizeOf<RequestOplockOutput>();
+            NamespaceOplockOutput? value = null;
+            // Never inspect incomplete/failed I/O output, including preinitialized headers.
+            if (succeeded && bytes == (uint)capacity)
+            {
+                var native = Marshal.PtrToStructure<RequestOplockOutput>(output);
+                value = new(native.StructureVersion, native.StructureLength, native.OriginalOplockLevel,
+                    native.NewOplockLevel, native.Flags, native.AccessMode, native.ShareMode);
+            }
+            return NamespaceCompletionObservation.FromResult(succeeded, error, bytes, capacity, value);
         }
     }
 
@@ -2158,7 +2190,7 @@ internal sealed class WindowsDirectoryNamespaceLease : IDirectoryNamespaceLease
         bool unregistered = registered is null || registered.Unregister(callbacksDrained);
         bool callbackComplete = registered is null ||
             (unregistered && callbacksDrained.WaitOne(TimeSpan.FromSeconds(5)));
-        bool ioComplete = _completionEvent.WaitOne(TimeSpan.FromSeconds(5));
+        bool ioComplete = !_ioPending || _completionEvent.WaitOne(TimeSpan.FromSeconds(5));
         lock (_gate)
         {
             _disposed = callbackComplete && ioComplete;
@@ -2173,7 +2205,7 @@ internal sealed class WindowsDirectoryNamespaceLease : IDirectoryNamespaceLease
         }
 
         _completionEvent.Dispose();
-        _breakCancellation.Dispose();
+        _publisher.DisposeToken();
         Free(_input);
         Free(_output);
         Free(_overlapped);

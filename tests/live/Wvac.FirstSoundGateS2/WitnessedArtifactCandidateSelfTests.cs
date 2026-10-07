@@ -40,10 +40,13 @@ internal static class WitnessedArtifactCandidateSelfTests
         {
             SoftwareNamespaces failed = new() { Broken = !throwOnAcquire, ThrowOnAcquire = throwOnAcquire };
             SoftwareReader reader = new();
+            WitnessedNamespaceDiagnostics diagnostics = new();
             ExpectFailure(() => WitnessedArtifactCandidate.OpenForSoftwareVerification(fixture,
-                store, tooling, tooling, new WitnessedCandidateIdentityReader(reader, failed)));
+                store, tooling, tooling, new WitnessedCandidateIdentityReader(reader, failed, diagnostics), diagnostics));
             Require(failed.Acquisitions == 1 && failed.Disposals == (throwOnAcquire ? 0 : 1) &&
                 reader.Leases.All(lease => lease.Disposed), "candidate_namespace_open_failure_cleanup");
+            Require(diagnostics.Observations.Count == (throwOnAcquire ? 0 : 1) && !failed.ReadAfterDispose,
+                "candidate_completion_copied_before_dispose");
         }
         foreach (bool directoryChanged in new[] { false, true })
         {
@@ -128,6 +131,7 @@ internal static class WitnessedArtifactCandidateSelfTests
         internal int Disposals;
         internal bool Broken;
         internal bool ThrowOnAcquire;
+        internal bool ReadAfterDispose;
         public IDirectoryNamespaceLease Acquire(string path)
         {
             Acquisitions++;
@@ -136,10 +140,20 @@ internal static class WitnessedArtifactCandidateSelfTests
         }
         private sealed class Names(SoftwareNamespaces owner) : IDirectoryNamespaceLease
         {
+            private bool _disposed;
+            private readonly NamespaceCompletionObservation _completion =
+                NamespaceCompletionObservation.FromResult(false, 996, 24, 24, null);
+            public NamespaceCompletionObservation? Completion
+            {
+                get {
+                    if (_disposed) { owner.ReadAfterDispose = true; throw new InvalidOperationException(); }
+                    return owner.Broken ? _completion : null;
+                }
+            }
             public Task BreakRequested => Task.Delay(Timeout.Infinite);
             public CancellationToken BreakCancellationToken => CancellationToken.None;
             public bool IsBreakRequested => owner.Broken;
-            public void Dispose() => owner.Disposals++;
+            public void Dispose() { _disposed = true; owner.Disposals++; }
         }
     }
     private sealed class SoftwareReader(string mode = "ok") : IFixedFileIdentityReader

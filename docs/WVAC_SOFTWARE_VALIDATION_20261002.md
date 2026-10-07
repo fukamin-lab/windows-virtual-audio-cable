@@ -1,5 +1,49 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 namespace completion diagnostic
+
+**NAMESPACE COMPLETION DIAGNOSTIC SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
+The same sole writer continued from private checkpoint `22109b8` after incoming permission, exact
+remote/source, retained40/6 and sanitized machine continuity checks. No configuration or guard changed.
+
+Native directory custody now saves its first managed completion observation before publishing the
+break task and notifying subscribers outside the native buffer gate. Failed GetOverlappedResult saves
+the immediate Win32 error without inspecting output. Successful output needs exact size, version and
+length; modes are interpreted only with MODES_PROVIDED and HANDLE caching loss. All classifications
+still revoke custody. No output grants admission or identifies an initiating process. Reserved
+OVERLAPPED internals are not inspected. Acquisition owns buffers before issuing I/O, so a subsequent
+wait-registration failure goes through drain/retain rather than freeing pending buffers.
+
+The fixed process readback copies observations before namespace/candidate/session failure disposal,
+stores managed records only, and publishes at most64 fixed classes/numeric versions with collection
+stages. Unknown suffixes, raw file/machine identities and exception text are suppressed. Absence means
+`not_observed`, not absence of a cause. Existing custody is checked after collection; a completion
+during collection cannot produce a successful readback. Earlier native refusal/repeat evidence stays
+valid within its original scope. No retry-until-PASS or replacement custody policy was added.
+
+One bounded read-only Astra consultation reviewed architecture and actual diff. Parent corrected
+the collection-to-success race with an existing-custody recheck and deterministic fake, then corrected
+shared fallback deduplication by making each publisher's unavailable record distinct. The reviewer
+read back the first correction; the final fallback correction was parent-checked and tested, without
+another consultation turn. Native wait-registration failure, callback drain and the actual actor
+are not proved by synthetic tests.
+
+Evidence under `out/current-namespace-completion-20261007/`: source Release build warning0/error0;
+core regression189/189 PASS with FAIL/SKIP0, related contracts32/32 PASS. Full ProofOperator
+selftest PASS (`proof-operator-selftest.json`) covers the initial candidate including pending-buffer
+ownership and notification ordering. Its run began before the final per-publisher unavailable-copy
+correction; that diagnostic-only correction and its fault cases were executed through the final full
+S2 wrapper (`final-s2-verification.json`, build/selftest/policy/integrity exit0). That wrapper also runs
+the actual ProofOperator publisher tests, including distinct failures, invalid outputs, all-classification
+breaks, first-copy preservation and callback notification ordering. Candidate/session disposal,
+collection-time revocation, bounded/private output and no-observation semantics were exercised.
+Full ProofOperator was not repeated after that narrow correction; final canonical Release build is
+separately recorded. Postcommit native completion observation is recorded at the clean checkpoint
+below. No real card, security/driver/
+certificate/key/reboot, audio preparation/setter or PCM action was executed. Executing S2/module
+provenance, durable native preparation binding, fixed quarter-volume child/signal contract,
+signatures, privileged preparation and live admission remain separate unfinished edges.
+
 ## 2026-10-07 S2 read-only ownership observation bridge
 
 **S2 READ-ONLY OWNERSHIP BRIDGE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

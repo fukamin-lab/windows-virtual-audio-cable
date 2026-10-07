@@ -54,6 +54,7 @@ internal static class SelfTests
             ProcessShapeTests();
             FirstSoundProcessPortSelfTests.Run();
             FixedBindingAndNativeSmokePureTests();
+            NamespaceCompletionSelfTests.Run();
             DotnetMembershipBindingPureTests();
             OutputMembershipBindingPureTests();
             ProductionPreflightAdapterPureTests();

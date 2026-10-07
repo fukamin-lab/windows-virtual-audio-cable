@@ -181,12 +181,18 @@ edge. Do not project volume-ready=true, change legacy hashes, or infer real PCM 
 
 ## Next acceptance unit
 
-First classify the intermittent read-only runtime namespace revocation observed at source checkpoint
+The narrow completion diagnostic source now captures the first Win32 observation for the intermittent
+read-only runtime namespace revocation observed at source checkpoint
 `9bf24fe`: one invocation rejected `witnessed/dotnet/host/fxr/6.0.35/membership`, and one bounded repeat
 returned608 files/11 namespaces with equal observed names/bytes/hashes around the repeat. The native
-completion status/cause was not captured. Preserve both observations, keep permanent revocation, and
+completion status/cause was not captured in those earlier invocations. Preserve both observations, keep permanent revocation, and
 do not turn success on a repeat into a production admission policy. Any diagnostic extension should
 be fixed/read-only and disclose logical stage/status only, without raw machine/file identities.
+The current fixed readback collector copies managed completion records before namespace/candidate/
+session failure disposal, preserves the first record, and checks existing custody again after
+collection. Collection stage is not the exact break time or actor. No completion means `not_observed`,
+not absence of a cause. A bounded new read-only observation may answer the new completion-status
+question; it cannot erase earlier refusals or grant admission. No retry-until-PASS policy is allowed.
 
 Complete durable preparation binding and executing S2/module provenance, add signature verification
 and fresh privileged preparation readers, and define the witnessed

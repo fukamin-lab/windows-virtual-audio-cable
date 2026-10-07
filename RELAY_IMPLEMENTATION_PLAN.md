@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-07): `S2 READ-ONLY OWNERSHIP BRIDGE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-07): `NAMESPACE COMPLETION DIAGNOSTIC SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -50,6 +50,8 @@ S2の読取専用接続はnative自己取得の二重preparation、通常invento
 永久失効とDispose直列化までsource実装した。取得間の一致であり連続不変保証ではない。
 署名・S2 module provenance・durable preparation binding・privileged preparation・固定primitive／live admissionは未完成。
 25%調整と旧First Soundの99%以上・PCM gain条件は別の未解決edgeとして維持する。
+namespace失効時のWin32完了／未検証出力を初回コピーし、candidate／session解放前に診断へ残すsourceを追加した。
+収集後も既存custody確認を要求する。失効は永久で、診断値・再試行PASSをadmissionへ変換しない。
 旧A1／L0 disabledを維持し、最新のOwner許可を聞き直さず、未確定の実機baseline・復旧アクセスを確定する。
 
 最初の到達点は、配布や長時間proofではなく、Ownerの実機で4 roleを安全に識別し、
