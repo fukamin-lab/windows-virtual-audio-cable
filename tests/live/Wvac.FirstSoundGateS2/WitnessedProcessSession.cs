@@ -176,6 +176,8 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
         }
     }
     public string PinSetSha256 { get { lock (_gate) { RequireCurrent(); return _binding; } } }
+    internal (WitnessedToolingSource Tooling, string Candidate, string Process) PreparationBinding
+    { get { lock (_gate) { RequireOwnershipPhase(heldReader: false); return (_tooling, _candidateBinding, _binding); } } }
     internal void CaptureNamespaceDiagnostics(WitnessedNamespaceDiagnostics diagnostics)
     { lock (_gate) { diagnostics.Mark(NamespaceObservationStage.Readback); diagnostics.Capture(AllLeases); } }
     internal object CurrentReadback(WitnessedNamespaceDiagnostics diagnostics)

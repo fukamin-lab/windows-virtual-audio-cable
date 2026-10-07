@@ -708,6 +708,9 @@ internal sealed class RecoveryCardStore
         Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
         Path.GetFileName(_root).StartsWith("wvac-s2-synthetic-", StringComparison.Ordinal);
 
+    internal string RootForSoftwareVerification => IsSyntheticTestStore ? _root :
+        throw new GateS2Exception("unsafe_synthetic_root");
+
     internal RecoveryCardStore(string root)
     {
         _root = Path.GetFullPath(root);

@@ -7,6 +7,36 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
+## 2026-10-07 ordinary preparation record-only store
+
+The separate fixed `ordinary-preparations/<run>/ordinary-preparation.json` store preserves the V1
+card run directory's exact one-file rule. CurrentUser DPAPI and Owner+SYSTEM ACL protect the private
+record. Native capture has no caller snapshot/time/origin input; `CaptureNativeForRecording` binds its
+same actual Prepared session and specific initial witnessed card before the preparation is returned.
+The old unbound preparation remains available only for the existing read-only reader contract.
+Caller-provided recovery pair/digests can materialize a card only in a synthetic temp store.
+
+Publication acquires the same run lease and Prepared custody, consumes that preparation's record
+attempt and checks both sample ages, origin/session identity, current candidate/process/source binding
+and canonical immutable card digest. It writes once, flushes and atomically renames without replacement,
+then strictly decrypts and rereads the binding and samples. Custody/freshness failure returns no result.
+A partial directory blocks another attempt. A committed file survives postcommit/read-back failure and
+may be reconciled read-only; it is never silently replaced, deleted or retried. These saved files have no
+automatic GC in this unit. Card plus record is a non-atomic pair and native card creation is unavailable.
+
+Restart read returns historical data only and verifies the current card's immutable private payload,
+not outer revision/progress or ciphertext bytes. It checks bounded strict JSON, DPAPI, ACL, nonreparse
+paths, exact single-file capsule directory, run/source/candidate/process/scope/payload binding and all
+inventory/default/control consistency. Historical read does not require present freshness and cannot
+restore process custody, native-origin/signature/approval proof, native preparation or live admission.
+Native capture/store use has not been executed. First Sound and actual recovery remain NOT_PROVEN.
+
+For a focused software-only check, `Wvac.FirstSoundGateS2.exe selftest-preparation-records` creates
+its own protected `wvac-s2-synthetic-*` OS-temp root, fake identities and documents, exercises the
+record matrix including a fresh OS child, and verifies normal nonreparse cleanup. It accepts no root,
+selector or origin flag. It never calls native capture, Production stores or a real driver/audio action.
+The full S2 wrapper also requires `witnessedPreparationCapsuleSyntheticMatrix=true`.
+
 ## 2026-10-07 witnessed recovery protocol
 
 ### Fixed temporary namespace fixture
@@ -85,8 +115,8 @@ captures remain observable. TryRead and Dispose are serialized. This is snapshot
 continuous monitoring or an atomic Windows state guarantee.
 The distinct output has no conversion to journal target/driver/signature evidence or setter port.
 Synthetic preparation is rejected before native acquisition. Native preparation/ownership has not
-been invoked. The module file association below closes the four-product-file gap only. Durable
-preparation binding and complete executing-code/source-build provenance remain production blockers.
+been invoked. The module file association below closes the four-product-file gap only. Full native security/recovery-access
+preparation and card creation, and complete executing-code/source-build provenance remain production blockers.
 The S2 target protocol's 0.25 scalar is incompatible with legacy First Sound's unmuted >=0.99 gate;
 legacy shared PCM analysis also requires measured gain 0.995..1.005. Actual quarter-volume signal
 gain is unobserved. Do not weaken V1 or label a software fixture a real First Sound PASS.
@@ -115,7 +145,7 @@ requires that exact session object from preparation. Captures borrow it, check c
 query and before/after sample publication, reject results on break/Dispose, and defer file/candidate
 release until all captures finish. Failed native acquisition disposes partial ownership before
 returning its borrow. Synthetic origins cannot enter native acquisition or preparation. This is a
-process-local association; it does not authenticate a durable preparation across restart.
+process-local association; the separate historical record above does not reconstruct it across restart.
 
 Public details fix moduleFileAssociation=path_and_mvid, moduleScope=four_product_assemblies and
 moduleCount=4, with loadedImageBytesVerified, sourceBuildProvenanceVerified, signatureVerified and

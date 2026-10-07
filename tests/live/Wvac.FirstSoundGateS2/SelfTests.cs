@@ -52,6 +52,7 @@ internal static class SelfTests
         bool namespaceFixtureMatrix = false;
         bool witnessedModuleAssociationMatrix = false;
         bool witnessedPostChildCustodyMatrix = false;
+        bool witnessedPreparationCapsuleMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -239,6 +240,7 @@ internal static class SelfTests
             witnessedModuleAssociationMatrix = WitnessedModuleAssociationSelfTests.Run(store, root);
             witnessedOwnershipBridgeMatrix = WitnessedOwnershipBridgeSelfTests.Run(store, root);
             witnessedPostChildCustodyMatrix = WitnessedPostChildCustodySelfTests.Run(store, root);
+            witnessedPreparationCapsuleMatrix = WitnessedPreparationCapsuleSelfTests.Run(store, root);
             NamespaceFixtureSelfTests.Run();
             namespaceFixtureMatrix = true;
 
@@ -251,7 +253,7 @@ internal static class SelfTests
                           staleRevisionRejected && l0ActionPlannerMatrix &&
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
                           ownerVerifiedApprovalMatrix && witnessedConnectionMatrix && witnessedArtifactCandidateMatrix &&
-                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && witnessedPostChildCustodyMatrix && namespaceFixtureMatrix &&
+                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && witnessedPostChildCustodyMatrix && witnessedPreparationCapsuleMatrix && namespaceFixtureMatrix &&
                           cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
@@ -283,6 +285,7 @@ internal static class SelfTests
                 witnessedModuleAssociationSyntheticMatrix = witnessedModuleAssociationMatrix,
                 witnessedOwnershipBridgeSyntheticMatrix = witnessedOwnershipBridgeMatrix,
                 witnessedPostChildCustodySyntheticMatrix = witnessedPostChildCustodyMatrix,
+                witnessedPreparationCapsuleSyntheticMatrix = witnessedPreparationCapsuleMatrix,
                 namespaceFixtureSyntheticMatrix = namespaceFixtureMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,
@@ -933,7 +936,7 @@ internal static class SelfTests
         return PrivateRecoveryCodec.EncodeRequest(evidence);
     }
 
-    private static void DeleteSyntheticRoot(string root)
+    internal static void DeleteSyntheticRoot(string root)
     {
         string full = Path.GetFullPath(root);
         string temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) +

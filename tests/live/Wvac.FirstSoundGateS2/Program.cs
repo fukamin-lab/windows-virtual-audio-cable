@@ -32,6 +32,7 @@ internal static class Program
                         childRoot!, childRequest.RunId),
                     "selftest-witnessed-private" => RunSyntheticWitnessedPrivate(
                         childRoot!, childRequest.RunId),
+                    "selftest-preparation-record" => RunSyntheticPreparationRecord(childRoot!, childRequest.RunId),
                     "selftest-lock-probe" => RunSyntheticLockProbe(
                         childRoot!, childRequest.RunId),
                     _ => throw new GateS2Exception("invalid_arguments"),
@@ -44,6 +45,7 @@ internal static class Program
             return args[0] switch
             {
                 "selftest" => RunSelfTest(),
+                "selftest-preparation-records" => RunPreparationSelfTest(),
                 "audio-snapshot" => RunAudioSnapshot(),
                 "machine-key-snapshot" => RunMachineKeySnapshot(),
                 "artifact-candidate-readback" => RunArtifactCandidateReadback(),
@@ -96,6 +98,14 @@ internal static class Program
             candidate.PublicDetails, scope: "read_only_source_artifact");
     }
 
+    private static int RunPreparationSelfTest()
+    {
+        bool passed = WitnessedPreparationCapsuleSelfTests.RunIsolated();
+        return Emit(passed, "selftest-preparation-records", "preparation_record_selftest_pass", "pass", false,
+            new { witnessedPreparationCapsuleSyntheticMatrix = passed, realRecoveryCardCreated = false },
+            scope: "synthetic_temp_only");
+    }
+
     private static int RunSelfTest()
     {
         SelfTestResult result = SelfTests.Run();
@@ -139,7 +149,7 @@ internal static class Program
         root = null;
         if (args.Length != 2 ||
             args[0] is not ("selftest-resume" or "selftest-private-consume" or
-                "selftest-witnessed-private" or "selftest-lock-probe") ||
+                "selftest-witnessed-private" or "selftest-preparation-record" or "selftest-lock-probe") ||
             !string.Equals(Environment.GetEnvironmentVariable("WVAC_S2_SYNTHETIC_CHILD"), "1",
                 StringComparison.Ordinal))
         {
@@ -229,6 +239,17 @@ internal static class Program
         return Emit(true, "selftest-witnessed-private", "fresh_witnessed_private_recovered",
             "pass", false, new { fourBaselinesRecovered = true, uncertainAttemptPreserved = true },
             scope: "synthetic_temp_only");
+    }
+
+    private static int RunSyntheticPreparationRecord(string root, string runId)
+    {
+        if (!IsSafeSyntheticRoot(root)) throw new GateS2Exception("unsafe_synthetic_root");
+        var cards = new RecoveryCardStore(root);
+        var recorded = WitnessedPreparationCapsuleStore.ForSoftwareVerification(cards).ReadRecordedForCard(cards, runId);
+        if (!recorded.Matches(WitnessedOwnershipBridgeSelfTests.Frame()))
+            throw new GateS2Exception("synthetic_preparation_fresh_process_mismatch");
+        return Emit(true, "selftest-preparation-record", "fresh_preparation_record_only", "pass", false,
+            recorded.PublicDetails, scope: "synthetic_temp_only");
     }
 
     private static T ReadRequest<T>()

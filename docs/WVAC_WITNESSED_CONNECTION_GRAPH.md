@@ -60,6 +60,37 @@ Signing must use a run-owned separate staging copy and retain this original unsi
 provenance. Signed bytes, signer identity and Windows signature verification are new evidence and
 cannot inherit the unsigned digest or be inferred from a certificate label.
 
+## Ordinary preparation record-only persistence — 2026-10-07
+
+`WitnessedPreparationCapsuleStore` adds a separate fixed CurrentUser DPAPI / Owner+SYSTEM ACL store.
+An existing initial witnessed card remains exactly one file. Native recording uses only the actual
+native snapshot factory and same Prepared process session; its factory prebinds the specific run and
+canonical entire immutable private card payload under that run lease. The software factory is confined
+to the existing synthetic temp store, including its deterministic test clock. Unbound ordinary-reader
+preparation cannot be published. Publisher rechecks the same session object, capture mode, tooling,
+candidate/process binding and immutable card digest; the same digest in a foreign session is insufficient.
+
+The protected document retains distinct generated sample IDs, UTC times, complete inactive/active
+inventory with flow/state, six defaults and all active scalar/mute controls. Friendly names are excluded.
+Arrays are frozen and ordering is canonical. Both samples must be fresh at save and before commit;
+Prepared custody spans save/read-back/final publication. Once an attempt begins it is consumed. Atomic
+rename never replaces an existing record. An existing partial run directory blocks another attempt.
+A commit followed by read-back/revocation/freshness failure can leave saved evidence without a successful
+publication receipt; reconcile it read-only. No automatic cleanup/GC or recreate path exists.
+
+Restart returns only `RecordedOrdinaryPreparation`, bound to the same card's immutable payload even
+when outer revision/progress has advanced. It does not reconstruct current custody, a native session,
+native-origin proof, signature verification, Owner authorization or a setter/child/admission capability.
+DPAPI/ACL authenticate protected local storage, not the origin of observations or approval. Card and
+capsule stores are separate, not a transactional pair. Orphan/partial capsules are retained as evidence;
+any future deletion needs exact binding, card cleanup eligibility and explicit retention handling.
+
+The old caller-supplied pair/digest materializer is now explicitly synthetic-store-only. Native security
+and volume-specific recovery-access collectors and production witnessed-card creation are still absent;
+this unit does not fabricate them. Native capture/publish/read-back was not invoked. A1/L0 and live
+admission remain disabled. Full source/build provenance, signatures, exact system preparation/recovery
+and the 25% versus legacy >=99% / PCM-gain conflict remain separate blockers.
+
 ## Supported connection graph and remaining source edges
 
 ### Recovery format and synthetic target protocol completed on 2026-10-07
@@ -112,7 +143,7 @@ proof that its live edge is connected or that a recovery obligation can close.
 | security prepare / reboot | exact baseline/desired values, durable attempt before each mutation; fresh configured/runtime readbacks and boot identity transition | Extract fixed stateless BCD/BitLocker read/action helpers; physical Secure Boot is an observable action; do not revive old receipt dispatcher |
 | certificate / signed copy | one run-owned selector, public identity, exact package custody and lawful signature verification | Old certificate authority is not the new materializer. Keep historic residual-key recovery separate; consumed reader/frozen candidate stay unchanged |
 | root create / install | run-specific root instance, one install, actual acquired published INF and installed INF hash, four unique strong role bindings | `InstallWindowPort` contains fixed actions/readers but its whole session requires old `ReceiptOperatorFacade` and observer graph; extract the actions/readbacks instead of passing fabricated old authority |
-| target audio adjustment | acquired four WVAC roles; exact target control baseline; ordinary/default controls unchanged | Per-control durable protocol and synthetic adapter implemented; native ownership/baseline reader has a read-only S2 bridge with ordinary snapshot comparison. Durable/authenticated preparation, native setter/admission and journal evidence conversion remain absent. A single old V1 endpoint is not four controls |
+| target audio adjustment | acquired four WVAC roles; exact target control baseline; ordinary/default controls unchanged | Per-control durable protocol and synthetic adapter implemented; native ownership/baseline reader has a read-only S2 bridge with ordinary snapshot comparison. Ordinary record-only persistence is implemented; full native security/recovery-access preparation, card creation, setter/admission and journal evidence conversion remain absent. A single old V1 endpoint is not four controls |
 | First Sound | active durable started context; exact run/source/tree/artifact/approval/process/driver binding; one fixed child; result and same-held-handle stop capsule | Distinct current catalog/session custody and synthetic token exist. S2 scalar0.25 conflicts with legacy unmuted >=0.99 and shared PCM gain0.995..1.005. Fixed witnessed child/signal contract, production token, actual provenance and native admission remain absent; historical constants unchanged |
 | recovery | target audio controls, exact root/published INF/package/service absence, exact run certificate/key absence, baseline security/boot and ordinary audio | Typed owned-selector/postcondition protocol implemented; actual stateless native actions/readers still unconnected. Missing/ambiguous ownership or evidence stays unknown/BLOCKED |
 | final restoration / cleanup | every obligation closed plus two fresh stable security/default-role/ordinary-control samples and ordinary-use observation | Existing planner/card ordering is a reusable contract, not authority to consume old `WindowsFinalRestorationPort` receipt payloads |

@@ -27,6 +27,8 @@ internal static class WitnessedRecoveryMaterializer
         string humanScopeEvidenceSha256, string processBindingSha256)
     {
         ArgumentNullException.ThrowIfNull(store); ArgumentNullException.ThrowIfNull(candidate);
+        // Caller-provided pair/digest is a software contract, not production preparation provenance.
+        if (!store.IsSyntheticTestStore) throw new GateS2Exception("witnessed_native_preparation_unavailable");
         RecoveryCard.RequireSha(humanScopeEvidenceSha256);
         RecoveryCard.RequireSha(processBindingSha256);
         WitnessedRecoveryPayload.RequirePair(preparation, requireFresh: true);

@@ -398,9 +398,9 @@ internal static class WitnessedRecoveryCodec
         if (!double.IsFinite(volume) || volume is < 0 or > 1)
             throw new GateS2Exception("witnessed_audio_invalid");
     }
-    internal static void RequireFresh(DateTimeOffset time)
+    internal static void RequireFresh(DateTimeOffset time) => RequireFresh(time, DateTimeOffset.UtcNow);
+    internal static void RequireFresh(DateTimeOffset time, DateTimeOffset now)
     {
-        var now = DateTimeOffset.UtcNow;
         if (time.Offset != TimeSpan.Zero || time > now || time < now.AddMinutes(-2))
             throw new GateS2Exception("witnessed_sample_not_fresh");
     }

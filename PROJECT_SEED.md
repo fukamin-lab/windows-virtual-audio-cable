@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-07): `ACTIVE / POST-CHILD READ-ONLY CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-07): `ACTIVE / ORDINARY PREPARATION RECORD-ONLY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -31,8 +31,12 @@
 > 同じchildの停止・drainと成功した実行前後確認、最終custody再検証の後だけ、保持済みreaderの読取を残す。
 > 実行試行は永久消費し、実行中の読取、読取中の起動、再実行／再arm、新しいpreparation／reader取得を拒否する。
 > 読取成功は停止証拠の保護保存、音声PASS、復旧完了ではない。不明生存／drainは隔離し、失効を修復しない。
-> loaded image bytes／source-build全体のprovenance、署名検証、durableなpreparation binding、
-> privileged preparationと実機action／live admissionは未完成。既存署名／復旧証拠型へ変換しない。
+> 通常音声の二重準備観測を、同じactual session・初期cardの不変payload・runへ事前bindして一度保存する
+> 独立DPAPI／Owner+SYSTEM ACL storeをsource実装した。freshness・custodyをcommit前とread-back後に確認する。
+> 再起動後の読取はhistorical record専用。現在custody・native origin・署名・承認・live admissionを再生成しない。
+> cardとrecordの保存は別々で非atomic。部分保存／commit後failureは保持し、自動再試行・削除・置換をしない。
+> loaded image bytes／source-build全体のprovenance、署名検証、native security／recovery-access collectorと
+> production card生成、privileged preparationと実機action／live admissionは未完成。既存証拠型へ変換しない。
 > S2調整25%と旧First Soundの99%以上／PCM gain条件は未整合で、別の未解決edgeである。
 > 保持失効の診断は最初のWin32完了情報をコピーし、解放前に固定分類の出力へ残すsourceを追加した。
 > 全分類で失効を維持し、診断から実行許可を作らない。原因・actor・連続安定性は未証明である。

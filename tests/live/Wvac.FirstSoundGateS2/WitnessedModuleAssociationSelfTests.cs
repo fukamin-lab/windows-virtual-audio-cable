@@ -23,7 +23,7 @@ internal static class WitnessedModuleAssociationSelfTests
             (AssemblyFlags)0, AssemblyHashAlgorithm.None);
         if (multiple) metadata.AddAssemblyFile(metadata.GetOrAddString("extra.netmodule"), default, true);
         var pe = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll),
-            new MetadataRootBuilder(metadata), new BlobBuilder());
+            new MetadataRootBuilder(metadata), new BlobBuilder(), deterministicIdProvider: _ => new BlobContentId(mvid, 1));
         var output = new BlobBuilder(); pe.Serialize(output); return output.ToArray();
     }
     internal static bool Run(RecoveryCardStore store, string root)

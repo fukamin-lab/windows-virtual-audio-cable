@@ -146,12 +146,19 @@ test('S2 recovery card is private, durable, fixed-order, and no-authority', () =
     [...publicSwitch[1].matchAll(/"([^"]+)"\s*=>/gu)].map((match) => match[1]),
     [
       'selftest',
+      'selftest-preparation-records',
       'audio-snapshot',
       'machine-key-snapshot',
       'artifact-candidate-readback',
       'process-custody-readback',
     ],
   );
+  const isolatedPreparation = read(path.join(helperRoot, 'WitnessedPreparationCapsuleSelfTests.cs'))
+    .match(/internal static bool RunIsolated\(\)([\s\S]*?)internal static bool Run\(/u);
+  assert.ok(isolatedPreparation);
+  assert.match(isolatedPreparation[1], /wvac-s2-synthetic-/u);
+  assert.match(isolatedPreparation[1], /finally \{ SelfTests\.DeleteSyntheticRoot/u);
+  assert.doesNotMatch(isolatedPreparation[1], /CaptureNative|Production\(|AudioSnapshot\.Take|Process\.Start|SetDefaultEndpoint|PnPUtil/iu);
   assert.match(card, /not_started/);
   assert.match(card, /started/);
   assert.match(card, /completed/);

@@ -1,5 +1,40 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 ordinary preparation record-only persistence source
+
+**ORDINARY PREPARATION RECORD-ONLY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
+Incoming continuity checked active task permissions, PRIVATE repository/branch/live HEAD, clean isolated
+worktree, retained40 inputs/6 artifacts and canonical dirty-state preservation from `9f773d8`. The
+ordinary readiness reader required only the known process-local fixed Utility module import; its fresh
+sanitized result retained unknown privileged baseline and pending reboot. Native fixture/custody/audio
+was not retried and no device/driver/security/certificate/key/reboot mutation was executed.
+
+A separate protected once-only record store binds two frozen ordinary audio/inventory observations to
+same actual Prepared session, specific run and canonical immutable private card payload. Factory and
+publisher reject wrong origin/reference, card/source/candidate/process mismatch, stale first/second
+samples, custody revocation and progressed cards. Flush/no-replace atomic rename and strict DPAPI/ACL/
+bounded read-back preserve partial/committed evidence on failure. V1 card directories retain one file.
+Restart data is historical only; it creates no native preparation/session/custody/signature/approval or
+live-admission capability. Native security/recovery-access collectors and native card creator are absent.
+The old caller-pair/digest materializer now rejects production stores before persistence.
+
+One read-only Astra design consultation and one actual-diff review found a public-code-name false
+positive in a privacy test. Parent replaced it with the actual fixture endpoint-ID check; reviewer read
+that correction and reported no other blocking finding. Review was static, not native or test execution.
+Final verification results and hashes belong under `out/current-preparation-capsule-20261007/`.
+The first wrapper failed at selftest; the direct corrected run exposed the same-digest fixture assertion:
+default fake PE generation used a varying content identifier. Parent fixed the fake PE identifier,
+added a temp-only targeted entry, corrected its isolated-root ACL setup and synchronized the exact
+CLI contract allowlist. These subsequent fixture/contract changes were parent-verified, without claiming
+another independent review. Final targeted preparation matrix PASS (including separate OS-process
+DPAPI read-back), canonical Release warning0/error0, complete S2 build/selftest/policy/integrity/fake
+namespace-contract PASS including the new matrix, and final Core189/189 PASS. Existing V1 recovery/
+cleanup and post-child matrices run in the complete S2 suite. No native fixture was executed.
+Retained40 inputs/6 artifacts and canonical dirty-status hash were rechecked unchanged. Partial and
+committed failure cases, both sample ages, foreign equal-digest session and run/card, serialized
+publication, strict/tampered/oversized/ACL read-back and historical non-admission are software evidence;
+they do not prove native acquisition, loader custody, full security/recovery preparation or First Sound.
+
 ## 2026-10-07 post-child read-only custody source
 
 **POST-CHILD READ-ONLY CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-07): `POST-CHILD READ-ONLY CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-07): `ORDINARY PREPARATION RECORD-ONLY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -16,7 +16,10 @@
 > 対応付け、および同じsessionを借用するnative準備／readのsourceとsynthetic検証を追加した。
 > child停止後の保持済みreaderに限定した読取継続をsource実装した。実行試行の永久消費、新規取得拒否、
 > 実行前後の成功確認と同じ停止判定、最終再検証、競合時の失効／資源保持を契約化した。
-> loaded image bytes・source/build全体の証明、durable preparationと実機acceptanceは未完成。
+> 同じactual session・run・初期cardの不変payloadへ事前bindした通常音声二重観測のrecord-only保存／restart読取を
+> source実装した。別store間は非atomicで、部分保存とcommit後failureは保持する。再試行・置換・自動削除をしない。
+> restart記録から現在custody・origin・署名・承認・実行権限を再生成しない。native security／recovery-access collector、
+> production card生成、loaded image bytes・source/build全体の証明、署名と実機acceptanceは未完成。
 
 - Plan input branch: `main`
 - Plan input commit: `7391c206bbd23a7919a345036fe75cef18b89ed1`

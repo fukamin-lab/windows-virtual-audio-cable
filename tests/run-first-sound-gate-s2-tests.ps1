@@ -169,7 +169,8 @@ try {
         $report.details.namespaceFixtureSyntheticMatrix -eq $true -and
         $report.details.witnessedModuleAssociationSyntheticMatrix -eq $true -and
         $report.details.witnessedOwnershipBridgeSyntheticMatrix -eq $true -and
-        $report.details.witnessedPostChildCustodySyntheticMatrix -eq $true
+        $report.details.witnessedPostChildCustodySyntheticMatrix -eq $true -and
+        $report.details.witnessedPreparationCapsuleSyntheticMatrix -eq $true
 }
 catch {
     $valid = $false
@@ -191,6 +192,7 @@ if (-not (Remove-VerifiedOutput)) {
     integritySelftestExitCode = 0
     namespaceContractSelftestExitCode = 0
     witnessedPostChildCustodySyntheticMatrix = $true
+    witnessedPreparationCapsuleSyntheticMatrix = $true
     marker = 'WVAC_FIRST_SOUND_GATE_S2_V1:selftest_pass'
     systemMutated = $false
     realOperationsPerformed = $false
