@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-07): `ACTIVE / WITNESSED RECOVERY PROTOCOL SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-07): `ACTIVE / CURRENT PROCESS CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -19,7 +19,9 @@
 > 保護保存／unknown停止義務照合はsource実装・synthetic検証済み。証拠欠落・drain不明はBLOCKEDのまま。
 > 現行unsigned candidateと独立したwitnessed recovery payload／card、4 roleの各音量・mute変更前の
 > durable記録、exact所有物の復旧証拠、fresh二重最終標本はsource／synthetic検証済み。
-> 現行process catalog／native ownership・primitive reader／live admissionは未完成。
+> 現行First Sound専用catalog／読取prepare factoryと全session保持・停止不明時の隔離はsource実装済み。
+> 実行tokenはsynthetic temp store専用。ordinary audioのstrict private読取primitiveも追加した。
+> native target ownership、署名検証、privileged preparationと実機action／live admissionは未完成。
 > 実機baselineと復旧materialへのアクセスは未確定。A1／L0 disabled、旧pinと凍結probeを維持する。
 
 このファイルは、汎用Windows OSS Virtual Audio Cableの目的、完了条件、書込み範囲、制約、検証方法を歴史的に保持する。

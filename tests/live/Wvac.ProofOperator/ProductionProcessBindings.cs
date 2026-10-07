@@ -1662,6 +1662,17 @@ internal sealed class WindowsFixedFileIdentityReader : IFixedFileIdentityReader
         }
     }
 
+    // Separate current-custody empty namespace domain; the historical non-empty codec is unchanged.
+    internal static string ReadWitnessedNamespaceSha256(string root)
+    {
+        var directory = new DirectoryInfo(root);
+        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new OperatorException(OperatorReason.ProcessRejected);
+        return directory.GetFileSystemInfos().Length == 0
+            ? StrictJson.Sha256Hex(Encoding.UTF8.GetBytes("WVAC_WITNESSED_EMPTY_NAMESPACE_V1\0"))
+            : ReadExactDirectoryMembership(root).Sha256;
+    }
+
     internal static (IReadOnlyList<(string Name, bool Directory)> Entries, string Sha256)
         ReadExactDirectoryMembership(string root)
     {
@@ -2825,6 +2836,61 @@ internal sealed class ProductionFixedProcessBindingCatalog : IFixedProcessBindin
                 [],
                 pinAdjacentDlls: false),
             .. DotnetClosure(dotnetRoot)]);
+    }
+
+    // Stateless closure only: constructing the historical catalog would also bind its
+    // observer, receipt and old package graph. No historical approval/pin parser is used here.
+    internal static IReadOnlyList<FixedBindingPath> CreateWitnessedFirstSoundClosure(
+        string wvacRoot, string dotnetRoot)
+    {
+        string output = Combine(wvacRoot, "tests", "live", "Wvac.LiveAudio", "bin", "Release",
+            TargetFramework, "win-x64");
+        RequireExactDirectoryEntries(output, LiveOutputNames);
+        List<FixedBindingPath> paths = [
+            .. OutputClosure("witnessed/output", output, LiveOutputNames),
+            new("witnessed/output/exact-membership", output, FixedBindingPathKind.ExactDirectoryMembership,
+                WindowsFixedFileIdentityReader.ComputeExactDirectoryMembershipSha256(
+                    LiveOutputNames.Select(name => (name, false)))),
+            .. LoaderRootClosure("witnessed/cwd", wvacRoot, [], true),
+        ];
+        // Bind every installed host/runtime namespace instead of assuming that separately
+        // selecting the largest 10.0.* directories proves the apphost's actual resolution.
+        foreach (string relative in new[] { "host/fxr", "shared/Microsoft.NETCore.App" })
+        {
+            string parent = Combine(dotnetRoot, relative.Replace('/', Path.DirectorySeparatorChar));
+            string prefix = "witnessed/dotnet/" + relative;
+            paths.Add(PathExactDirectoryMembership(prefix + "/membership", parent));
+            var versions = new DirectoryInfo(parent).GetDirectories();
+            if (versions.Length is < 1 or > 32) throw new OperatorException(OperatorReason.ProcessRejected);
+            foreach (var version in versions.OrderBy(v => v.Name, StringComparer.Ordinal))
+            {
+                if (!Version.TryParse(version.Name, out _) ||
+                    (version.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new OperatorException(OperatorReason.ProcessRejected);
+                var pending = new Stack<DirectoryInfo>();
+                pending.Push(version);
+                int count = 0;
+                int files = 0;
+                while (pending.TryPop(out var directory))
+                {
+                    if (++count > 512 || (directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new OperatorException(OperatorReason.ProcessRejected);
+                    string suffix = Path.GetRelativePath(parent, directory.FullName).Replace('\\', '/');
+                    paths.Add(new(prefix + "/" + suffix + "/membership", directory.FullName,
+                        FixedBindingPathKind.ExactDirectoryMembership,
+                        WindowsFixedFileIdentityReader.ReadWitnessedNamespaceSha256(directory.FullName)));
+                    foreach (var file in directory.GetFiles())
+                    {
+                        if (++files > 1024 || (file.Attributes & FileAttributes.ReparsePoint) != 0)
+                            throw new OperatorException(OperatorReason.ProcessRejected);
+                        string fileSuffix = Path.GetRelativePath(parent, file.FullName).Replace('\\', '/');
+                        paths.Add(PathFile(prefix + "/" + fileSuffix, file.FullName));
+                    }
+                    foreach (var child in directory.GetDirectories()) pending.Push(child);
+                }
+            }
+        }
+        return Unique([.. paths]);
     }
 
     private IReadOnlyList<FixedBindingPath> DotnetClosure() => DotnetClosure(_dotnetRoot);

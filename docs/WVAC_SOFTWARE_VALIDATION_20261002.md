@@ -1,5 +1,48 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 current First Sound process custody
+
+**CURRENT PROCESS CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
+Continuation permission drift was repaired through the app's supported same-directory fork.
+This writer observed active danger-full-access/never and verified live private remote identity,
+branch/HEAD/clean worktree before editing. No config, internal database or guard was changed.
+
+The distinct current catalog prepares one privately owned unsigned candidate and fixed LiveAudio
+process closure. It retains candidate/process file, ancestor and namespace custody for the entire
+session, propagates breaks to the fixed runner, defers in-flight disposal, and quarantines all resources
+on survival/drain uncertainty or runner exception even without a namespace break. The fixed child,
+Job and audited secret-channel implementation is reused; old receipt/observer admission is not.
+Production prepare and the read-only CLI issue no token. The private one-use token is available only
+to software-created sessions and synthetic stores, and binds witnessed candidate/tooling/process/card,
+durable start, open forward state and exact owned driver selectors. Ordinary audio has a strict
+private preparation primitive preserving native scalar volume; it performs no setter or ownership claim.
+
+Evidence under `out/current-process-custody-20261007/`: Release build warning0/error0, S2 complete
+wrapper build/selftest/policy/integrity all exit0 (`s2-complete.log`); core regression189/189 PASS,
+FAIL/SKIP0 (`core-complete.log`); related contracts17/17 PASS (`docs-contract.log`). The first core
+run failed the public CLI allowlist assertion; it was synchronized before the final passing run.
+The matrix covers missing/reparse/changed namespace custody, late insertion, closed/stale selector
+admission, one-shot execution, immediate candidate/process break, in-flight disposal, and quarantine
+with no break. Historical non-empty membership hashes remain unchanged; a separate witnessed
+empty namespace domain covers an installed empty runtime directory and rejects later insertion.
+
+One read-only GPT-6-Astra consulted on custody architecture and then reviewed the actual diff.
+It identified membership resampling after dependency enumeration and missing ForwardClosed token
+rejection. Parent fixed both and executed late-insertion/closed-card rejection tests. The reviewer did
+not reread final corrections or the later empty-namespace/diagnostic extension; no final independent
+reapproval is claimed. Initial native read attempts included invalid input, absent LiveAudio output,
+unsupported empty namespace and a custody rejection. The last read-only native preparation succeeded
+with608 held files/11 namespaces (`native-classified.json`); cause of the earlier custody loss is unknown.
+This read used supplied baseline Git bindings on the working patch and does not prove clean Git,
+source/build provenance, stable loader resolution or signature trust. A later clean-commit read is
+recorded separately in the local handoff evidence. Refusal remains fail-closed; no guard was relaxed.
+
+No real card, key/certificate/signature, child/PCM, driver/device/install/uninstall, security/reboot,
+or default/ordinary audio mutation was performed. Native target ownership, signature verification,
+fresh privileged preparation and all actual execution/recovery platform edges still need connection.
+Pending reboot remains a live-baseline blocker. Driver inputs40/artifacts6 still match their retained
+manifest, so prior WDK/native evidence is reused within its unchanged driver software scope.
+
 ## 2026-10-07 witnessed recovery protocol
 
 **WITNESSED RECOVERY PROTOCOL SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN**.

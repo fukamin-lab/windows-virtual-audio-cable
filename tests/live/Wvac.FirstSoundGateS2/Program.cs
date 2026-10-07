@@ -46,6 +46,7 @@ internal static class Program
                 "audio-snapshot" => RunAudioSnapshot(),
                 "machine-key-snapshot" => RunMachineKeySnapshot(),
                 "artifact-candidate-readback" => RunArtifactCandidateReadback(),
+                "process-custody-readback" => RunProcessCustodyReadback(),
                 _ => Emit(false, "invalid", "rejected", "invalid_arguments", false, null),
             };
         }
@@ -58,6 +59,16 @@ internal static class Program
             // Exception text can contain a path, SID, endpoint ID, or private request value.
             return Emit(false, "request", "rejected", "runtime_failure", false, null);
         }
+    }
+
+    private static int RunProcessCustodyReadback()
+    {
+        ArtifactCandidateReadbackRequest request = ReadRequest<ArtifactCandidateReadbackRequest>();
+        using var session = WitnessedProcessSession.PrepareCurrent(request.WorkRoot,
+            new(request.ExpectedToolingCommit, request.ExpectedToolingTree),
+            new(request.ObservedToolingCommit, request.ObservedToolingTree));
+        return Emit(true, "process-custody-readback", "current_process_custody_read_only", "pass", false,
+            session.PublicDetails, scope: "read_only_source_artifact");
     }
 
     private static int RunArtifactCandidateReadback()

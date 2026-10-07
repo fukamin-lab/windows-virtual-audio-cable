@@ -17,8 +17,17 @@ security observations separate configured restoration from post-reboot runtime a
 Final cleanup requires exact owned absence proofs and two fresh, distinct stable observations after
 restoration, including ordinary-use observations. Materialization itself has no live admission.
 
-The actual current process catalog/session, native ownership/readers/actions and privileged
-preparation collector are still absent. The old native session rejects witnessed cards. No real card,
+The distinct current First Sound catalog/session now has a read-only prepare factory and
+`process-custody-readback` command. It binds one held candidate, fixed LiveAudio output,
+installed .NET host/runtime namespaces and files, and the controlled working directory. It does not
+authenticate supplied Git bindings, prove source/build provenance or signatures, or mint a live token.
+Only software-created sessions with a synthetic temp store can obtain the private one-use token;
+the token checks the witnessed card, open forward state, durable First Sound start and exact selectors.
+Candidate/process breaks reach the fixed runner. Dispose during execution keeps custody until
+terminal evidence; survival or drain uncertainty quarantines all resources even without a break.
+Ordinary audio has a strict private read-only primitive preserving the original scalar volume.
+Native target ownership/actions, signatures, privileged preparation and live admission remain absent.
+The old native session rejects witnessed cards. No real card,
 certificate/key/signature, device, security/reboot or audio mutation was performed. See the current
 [connection graph](WVAC_WITNESSED_CONNECTION_GRAPH.md) and validation record for remaining edges.
 

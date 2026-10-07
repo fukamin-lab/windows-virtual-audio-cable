@@ -89,8 +89,14 @@ chronological, fresh observations with the same boot/state and observed ordinary
 and number fields, duplicate JSON members, wrong owned selectors and legacy evidence are rejected.
 The fixed child still saves its same-invocation stop proof separately from the audio verdict.
 
-This completes a source recovery protocol, not production primitive execution. There is no current
-process catalog/session factory, native target ownership reader, signature verifier, privileged
+This completes a source recovery protocol, not production primitive execution. The distinct current
+First Sound catalog/session now has a read-only prepare factory; its one-use token issuer is limited
+to software-created sessions and synthetic stores. No production token is issued. Its custody digest
+binds current candidate/tooling and measured identities, not authorization, clean Git state,
+source/build provenance or signature trust. Fixed LiveAudio output names and all installed .NET
+host/runtime namespaces are held without resampling the expected membership after enumeration.
+Actual loader resolution remains unproven. Ordinary audio now has a strict private read-only primitive.
+There is no native target ownership reader, signature verifier, privileged
 preparation collector or live platform admission. The old native session constructor rejects a
 witnessed card. A1/L0 default activation remains disabled. See the current validation record for
 executed synthetic checks and the two independent review findings corrected by the parent.
@@ -106,7 +112,7 @@ proof that its live edge is connected or that a recovery obligation can close.
 | certificate / signed copy | one run-owned selector, public identity, exact package custody and lawful signature verification | Old certificate authority is not the new materializer. Keep historic residual-key recovery separate; consumed reader/frozen candidate stay unchanged |
 | root create / install | run-specific root instance, one install, actual acquired published INF and installed INF hash, four unique strong role bindings | `InstallWindowPort` contains fixed actions/readers but its whole session requires old `ReceiptOperatorFacade` and observer graph; extract the actions/readbacks instead of passing fabricated old authority |
 | target audio adjustment | acquired four WVAC roles; exact target control baseline; ordinary/default controls unchanged | Per-control durable protocol and synthetic adapter implemented; native ownership reader/setters/admission remain absent. A single old V1 endpoint is not four controls |
-| First Sound | active durable started context; exact run/source/tree/artifact/approval/process/driver binding; one fixed child; result and same-held-handle stop capsule | Existing `WitnessedFirstSoundConnection` and `FirstSoundProcessPort`; a new current process catalog must replace historical package/observer dependencies explicitly, without editing old constants |
+| First Sound | active durable started context; exact run/source/tree/artifact/approval/process/driver binding; one fixed child; result and same-held-handle stop capsule | Distinct current catalog/read-only session prepare; synthetic-only one-use token; whole-session candidate/process custody and uncertainty quarantine. Production token, actual loader/build/signature provenance and native admission remain absent; historical constants unchanged |
 | recovery | target audio controls, exact root/published INF/package/service absence, exact run certificate/key absence, baseline security/boot and ordinary audio | Typed owned-selector/postcondition protocol implemented; actual stateless native actions/readers still unconnected. Missing/ambiguous ownership or evidence stays unknown/BLOCKED |
 | final restoration / cleanup | every obligation closed plus two fresh stable security/default-role/ordinary-control samples and ordinary-use observation | Existing planner/card ordering is a reusable contract, not authority to consume old `WindowsFinalRestorationPort` receipt payloads |
 
@@ -118,8 +124,10 @@ attempt-before-mutation and unknown-state reconciliation throughout the new grap
 
 ## Next acceptance unit
 
-Implement the distinct current process catalog/session factory and narrow platform actions/readers
-against the completed witnessed recovery protocol, with failure/ownership/missing-proof tests. The actual primitive
+Implement native four-role ownership, signature verification and fresh privileged preparation
+readers, then narrow platform execution/recovery actions against the completed witnessed protocol.
+The current catalog/read-only session prepare and synthetic token/custody matrix are implemented;
+do not enable them by treating a matching digest or a recovery-only materialization as authority. The actual primitive
 boundaries, not a generic callback surface, must be fixed. Current non-admin readiness has three
 non-WVAC pending deletion pairs and pendingReboot=true; cause unknown, no entries cleared or reboot
 performed. Keep live baseline admission blocked until fresh evidence establishes a safe state.

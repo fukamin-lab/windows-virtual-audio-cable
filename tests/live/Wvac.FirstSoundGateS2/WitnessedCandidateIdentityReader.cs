@@ -32,7 +32,7 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
                 (observed.Attributes & (uint)FileAttributes.ReparsePoint) != 0)
                 throw new GateS2Exception("candidate_identity_invalid");
             names = _namespaces.Acquire(binding.Path);
-            string membership = WindowsFixedFileIdentityReader.ReadExactDirectoryMembership(binding.Path).Sha256;
+            string membership = WindowsFixedFileIdentityReader.ReadWitnessedNamespaceSha256(binding.Path);
             if (membership != binding.ExpectedMembershipSha256 || names.IsBreakRequested || !directory.ConfirmCurrent())
                 throw new GateS2Exception("candidate_namespace_invalid");
             FixedFileIdentity identity = new(observed.LogicalId, binding.Kind, observed.VolumeSerialNumber,
@@ -70,7 +70,7 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
             try
             {
                 if (names.IsBreakRequested || !directory.ConfirmCurrent() ||
-                    WindowsFixedFileIdentityReader.ReadExactDirectoryMembership(binding.Path).Sha256 != identity.Sha256 ||
+                    WindowsFixedFileIdentityReader.ReadWitnessedNamespaceSha256(binding.Path) != identity.Sha256 ||
                     names.IsBreakRequested)
                 {
                     _invalid = true;

@@ -47,6 +47,7 @@ internal static class SelfTests
         bool witnessedConnectionMatrix = false;
         bool witnessedArtifactCandidateMatrix = false;
         bool witnessedRecoveryMatrix = false;
+        bool witnessedProcessMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -230,6 +231,7 @@ internal static class SelfTests
             witnessedConnectionMatrix = WitnessedFirstSoundConnectionSelfTests.Run(store, root);
             witnessedArtifactCandidateMatrix = WitnessedArtifactCandidateSelfTests.Run(store, root);
             witnessedRecoveryMatrix = WitnessedRecoverySelfTests.Run(store, root);
+            witnessedProcessMatrix = WitnessedProcessSessionSelfTests.Run(store, root);
 
             bool passed = writeBeforeMutation && freshProcessResume && freshPrivateSelectors &&
                           retryRejected && concurrentBeginRejected && reconciledForwardRejected &&
@@ -240,7 +242,7 @@ internal static class SelfTests
                           staleRevisionRejected && l0ActionPlannerMatrix &&
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
                           ownerVerifiedApprovalMatrix && witnessedConnectionMatrix && witnessedArtifactCandidateMatrix &&
-                          witnessedRecoveryMatrix &&
+                          witnessedRecoveryMatrix && witnessedProcessMatrix &&
                           cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
@@ -268,6 +270,7 @@ internal static class SelfTests
                 witnessedFirstSoundConnectionSyntheticMatrix = witnessedConnectionMatrix,
                 witnessedArtifactCandidateSyntheticMatrix = witnessedArtifactCandidateMatrix,
                 witnessedRecoverySyntheticMatrix = witnessedRecoveryMatrix,
+                witnessedProcessSyntheticMatrix = witnessedProcessMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,
                 ownerSystemAcl = true,

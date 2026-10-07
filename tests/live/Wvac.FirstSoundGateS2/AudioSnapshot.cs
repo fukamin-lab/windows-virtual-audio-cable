@@ -11,7 +11,7 @@ internal sealed record DefaultRoleObservation(DataFlow Flow, Role Role, bool Pre
 internal sealed record InventoryObservation(DataFlow Flow, DeviceState State, string EndpointId,
     string? StableName);
 internal sealed record ControlObservation(DataFlow Flow, string EndpointId, bool Readable,
-    int VolumeBasisPoints, bool Mute);
+    int VolumeBasisPoints, bool Mute, double? ExactVolume = null);
 
 internal sealed class AudioSnapshot
 {
@@ -93,6 +93,25 @@ internal sealed class AudioSnapshot
         return new AudioSnapshot(defaults, inventory, controls);
     }
 
+    // A strict private ordinary-audio preparation primitive. It does not issue readiness,
+    // prove target absence or select target controls, and never writes an endpoint property.
+    internal WitnessedAudioBaseline WitnessedBaseline() => WitnessedBaseline(_defaults, _controls);
+    internal static WitnessedAudioBaseline WitnessedBaseline(
+        IReadOnlyList<DefaultRoleObservation> defaults, IReadOnlyList<ControlObservation> controls)
+    {
+        if (defaults.Count != 6 || defaults.Any(x => !x.Present || x.EndpointId is null) ||
+            controls.Any(x => !x.Readable || x.VolumeBasisPoints is < 0 or > 10000 ||
+                x.ExactVolume is not double exact || !double.IsFinite(exact) || exact is < 0 or > 1) ||
+            defaults.Any(x => x.Flow is not (DataFlow.Render or DataFlow.Capture) ||
+                x.Role is not (Role.Console or Role.Multimedia or Role.Communications)))
+            throw new GateS2Exception("witnessed_ordinary_audio_unreadable");
+        var result = new WitnessedAudioBaseline(defaults.Select(x => new WitnessedDefaultRole(
+            x.Flow == DataFlow.Render ? "playback" : "recording", x.Role switch {
+                Role.Console => "console", Role.Multimedia => "multimedia", _ => "communications" }, x.EndpointId!)).ToArray(),
+            controls.Select(x => new WitnessedOrdinaryControl(x.EndpointId, x.ExactVolume!.Value, x.Mute)).ToArray());
+        result.Validate(); return result;
+    }
+
     internal object PublicDetails(ReadOnlySpan<byte> key)
     {
         string defaultsDigest = CreateDigest(key, "defaults", hmac =>
@@ -163,7 +182,7 @@ internal sealed class AudioSnapshot
             }
             int basisPoints = checked((int)Math.Round(scalar * 10_000.0f,
                 MidpointRounding.AwayFromZero));
-            return new ControlObservation(flow, endpointId, true, basisPoints, mute);
+            return new ControlObservation(flow, endpointId, true, basisPoints, mute, scalar);
         }
         catch (Exception exception) when (exception is COMException or InvalidOperationException)
         {

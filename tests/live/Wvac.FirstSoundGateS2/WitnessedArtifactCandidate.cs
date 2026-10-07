@@ -163,6 +163,9 @@ internal sealed class WitnessedArtifactCandidate : IDisposable
 
     internal WitnessedToolingSource ToolingSource { get { RequireCurrent(); return _tooling; } }
 
+    // Used only by the dedicated session that owns this candidate. No namespace re-acquisition.
+    internal IReadOnlyList<IFixedFileIdentityLease> ProcessCustodyLeases => _leases.AsReadOnly();
+
     internal string BindingSha256
     {
         get

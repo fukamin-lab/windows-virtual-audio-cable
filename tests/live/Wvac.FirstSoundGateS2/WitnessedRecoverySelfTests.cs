@@ -34,15 +34,15 @@ internal static class WitnessedRecoverySelfTests
             new(Guid.NewGuid().ToString("D"), now.AddSeconds(-15), security, audio),
             new("synthetic-volume", now.AddSeconds(-35), new('d', 64), "owner_confirmed_access"));
     }
-    private static WitnessedRecoveryPayload Payload(string run)
+    private static WitnessedRecoveryPayload Payload(string run, string processPin = Pin)
     {
         WitnessedToolingSource tooling = new(SelfTests.SourceCommit, SelfTests.SourceTree);
         string candidate = WitnessedRecoveryMaterializer.CandidateBinding(tooling);
         string evidence = new('d', 64);
         return new(WitnessedRecoveryPayload.PayloadCode, 1, run, tooling.Commit, tooling.Tree,
             WitnessedArtifactCandidateProfile.DriverSourceCommit, WitnessedArtifactCandidateProfile.DriverSourceTree,
-            WitnessedArtifactCandidateProfile.ManifestSha256, candidate, Pin,
-            new(evidence, WitnessedRecoveryMaterializer.ScopeBinding(run, tooling.Commit, tooling.Tree, candidate, Pin, evidence)),
+            WitnessedArtifactCandidateProfile.ManifestSha256, candidate, processPin,
+            new(evidence, WitnessedRecoveryMaterializer.ScopeBinding(run, tooling.Commit, tooling.Tree, candidate, processPin, evidence)),
             Pair(), new PrivatePlannedSelectorsV1
             {
                 DeviceInstanceId = SelfTests.ExpectedDeviceInstanceId(run), HardwareId = "Root\\FukaminVirtualAudioCable",
@@ -106,10 +106,10 @@ internal static class WitnessedRecoverySelfTests
         store.Save(card);
         ExpectFailure(() => store.Save(stale));
     }
-    private static (string Run, FakeNative Native, AudioPort Port) Prepare(RecoveryCardStore store)
+    private static (string Run, FakeNative Native, AudioPort Port) Prepare(RecoveryCardStore store, string processPin = Pin)
     {
         string run = Guid.NewGuid().ToString("D");
-        var payload = Payload(run);
+        var payload = Payload(run, processPin);
         store.Create(RecoveryCard.CreateWitnessed(payload));
         var targets = WitnessedTargetControl.Roles.Select((role, i) => new WitnessedTargetControl(
             role, "synthetic-" + role, new((char)('1' + i), 64), 0.6 + i * 0.1, i % 2 == 0)).ToArray();
@@ -128,6 +128,16 @@ internal static class WitnessedRecoverySelfTests
         }
         var native = new FakeNative(store, run, targets, payload.Preparation.First.Audio);
         return (run, native, new AudioPort(store, run, native));
+    }
+    internal static WitnessedFirstSoundBinding PrepareProcessCard(RecoveryCardStore store, string processPin,
+        bool begin = true)
+    {
+        var (run, _, port) = Prepare(store, processPin);
+        _ = new L0Coordinator(store, port).Advance(run);
+        var card = store.Load(run);
+        if (begin) { card.Begin("first_sound_test"); store.Save(card); }
+        return new(run, card.Payload.SourceCommit, card.Payload.SourceTree, card.Payload.ArtifactManifestSha256,
+            card.Payload.ApprovalDigest, processPin, SelfTests.ExpectedDeviceInstanceId(run), "oem42.inf");
     }
     private static WitnessedSecurityBaseline PreparedSecurity(WitnessedRecoveryPayload payload, bool afterReboot) =>
         payload.Preparation.First.Security with { SecureBoot = false, BitLockerProtection = "off",
