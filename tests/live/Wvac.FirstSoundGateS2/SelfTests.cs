@@ -54,6 +54,7 @@ internal static class SelfTests
         bool witnessedPostChildCustodyMatrix = false;
         bool witnessedPreparationCapsuleMatrix = false;
         bool securityReadbackSoftwareMatrix = false;
+        bool witnessedSecurityCustodyMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -243,6 +244,7 @@ internal static class SelfTests
             witnessedPostChildCustodyMatrix = WitnessedPostChildCustodySelfTests.Run(store, root);
             witnessedPreparationCapsuleMatrix = WitnessedPreparationCapsuleSelfTests.Run(store, root);
             securityReadbackSoftwareMatrix = SecurityReadbackSelfTests.Run(store);
+            witnessedSecurityCustodyMatrix = WitnessedSecurityCustodySelfTests.Run(store, root);
             NamespaceFixtureSelfTests.Run();
             namespaceFixtureMatrix = true;
 
@@ -256,7 +258,7 @@ internal static class SelfTests
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
                           ownerVerifiedApprovalMatrix && witnessedConnectionMatrix && witnessedArtifactCandidateMatrix &&
                           witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && witnessedPostChildCustodyMatrix && witnessedPreparationCapsuleMatrix && securityReadbackSoftwareMatrix && namespaceFixtureMatrix &&
-                          cleanupReadBack;
+                          witnessedSecurityCustodyMatrix && cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
                 writeBeforeMutation,
@@ -289,6 +291,8 @@ internal static class SelfTests
                 witnessedPostChildCustodySyntheticMatrix = witnessedPostChildCustodyMatrix,
                 witnessedPreparationCapsuleSyntheticMatrix = witnessedPreparationCapsuleMatrix,
                 securityReadbackSoftwareMatrix,
+                witnessedSecurityCustodySyntheticMatrix = witnessedSecurityCustodyMatrix,
+                securityDependencyClosureComplete = false,
                 nativeSecurityCollectorConnected = false,
                 namespaceFixtureSyntheticMatrix = namespaceFixtureMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,

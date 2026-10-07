@@ -42,7 +42,11 @@
 > CLR4 x64事前ビルドhelperによる固定CI／SecureBoot読取を持つ専用getterのsourceを追加した。
 > helperのビルドと偽入力での型・失敗・BCD解析／wire互換性は検証済み。getterとnative APIは未実行。
 > 新しい固定要求は既存production sessionへ接続せず、依存先の宣言を保持済みclosureとは扱わない。
-> CLR4／GAC／MI／BCD providerのclosure、loaded helper対応付け、独立したJob／session／origin issuerが次の課題。
+> 独立security catalogと実行不可のcustody sessionをsource実装し、偽入力で保持・失効・借用・逆順解放を検証した。
+> 固定source／host／configと5 GAC familyのfile、選択namespaceを同じleaseで保持する部分範囲である。
+> 大きなWindows namespaceはsecurity専用の上限付きdomainを使い、FirstSoundの既存domainは変更しない。
+> CLR4／GAC／native-image／MI／BCD providerの全closure、actual child loaded helper対応付け、
+> 独立したJob／invocation-stop／native-origin issuerが次の課題。実機prepareとgetterは未実行である。
 > loaded image bytes／source-build全体のprovenance、署名検証、native security／recovery-access collectorと
 > production card生成、privileged preparationと実機action／live admissionは未完成。既存証拠型へ変換しない。
 > S2調整25%と旧First Soundの99%以上／PCM gain条件は未整合で、別の未解決edgeである。

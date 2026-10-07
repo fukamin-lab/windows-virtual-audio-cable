@@ -1,5 +1,42 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 partial independent security input custody
+
+**PARTIAL INPUT CUSTODY SOURCE IMPLEMENTED / FULL CLOSURE UNRESOLVED / NATIVE COLLECTOR NOT_CONNECTED**.
+Incoming permission and PRIVATE canonical/branch/local/remote continuity matched `c3e0bca6` before
+writing. The unrelated canonical checkout remains read-only. Retained driver inputs/unsigned artifacts
+and the unexecuted CLR4 helper matched incoming evidence. Only the ordinary existing readiness reader
+was executed: privileged SecureBoot/BitLocker/BCD and historical family certificate absence remain
+unknown; configured/running HVCI and strict KMCI were reported true, runtime TESTSIGNING false,
+target device/package/service/store counts zero, pending reboot true with non-WVAC rename pairs.
+These are that reader's results, not actual four-role/six-default/ordinary-audio or privileged proof.
+
+The fixed partial catalog/session owns project and Windows inputs, five GAC families and continuously
+held selection namespaces, with explicit unresolved CLR/GAC/native-image/provider/child/origin edges.
+Native-image cache content is not associated. The security-only namespace codec supports empty roots
+and bounded larger roots while preserving the old FirstSound domain. Session/result ownership and
+registered borrows are checked internally; the type cannot execute a getter or mint native origin.
+
+One bounded read-only Astra design consultation recommended an independent execution-incapable owner.
+Its single actual-diff follow-up found two lifecycle defects: release inside a native notification stack,
+and issuance after reentrant borrower disposal. Parent repaired both and extended fake tests to cover
+notification-only revocation, concurrent notification during owner cleanup, disposal during confirmation
+or helper read, deferred release and final borrower membership. The reviewer did not execute tests or
+independently re-review the repairs. Parent also fixed empty/oversized legacy-namespace incompatibility,
+removed caller-settable borrower flags and ensured reverse cleanup continues after one release error.
+
+Canonical Release warning0/error0 and isolated security-custody matrix passed after these repairs.
+Complete S2 verification passed, including the new custody matrix, existing policy/integrity/namespace
+fake checks, recovery-card matrices and verified temp cleanup. Core194/194 and targeted source13/13
+passed. The unchanged ProofOperator full selftest from the incoming checkpoint remains applicable;
+it was not rerun for this S2-only source unit.
+Test fixtures cover acquisition failures, namespace insertion, ambiguous GAC versions/architecture,
+entry/file/directory limits, wrong helper metadata/bytes, identical-digest foreign owners, forged
+borrow/results, reentrant break/dispose, terminal failure and reverse/deferred cleanup. Evidence is
+retained in `out/current-security-custody-source-20261007/`. Actual `PrepareCurrent`, native namespace
+custody, getter/API/child collector and all OS/device/security/certificate/key/default-audio mutations
+are NOT_EXECUTED in this unit. First Sound, recovery access and live admission remain NOT_PROVEN.
+
 ## 2026-10-07 dedicated security getter source
 
 **DEDICATED GETTER SOURCE IMPLEMENTED / HELD CLOSURE PARTIAL / NATIVE COLLECTOR NOT_CONNECTED**.

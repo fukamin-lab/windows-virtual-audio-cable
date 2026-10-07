@@ -9,16 +9,31 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
     private readonly IFixedFileIdentityReader _files;
     private readonly IDirectoryNamespaceLeaseFactory _namespaces;
     private readonly WitnessedNamespaceDiagnostics? _diagnostics;
+    private readonly bool _securityInputNamespaces;
+
+    internal static WitnessedCandidateIdentityReader ForSecurityInputs() => new(
+        new WindowsFixedFileIdentityReader(), new WindowsDirectoryNamespaceLeaseFactory(), null, true);
+
+    internal static WitnessedCandidateIdentityReader ForSecurityInputSoftwareVerification(string root,
+        RecoveryCardStore store, IFixedFileIdentityReader files, IDirectoryNamespaceLeaseFactory namespaces)
+    {
+        WitnessedProcessCatalog.RequireSoftwareRoot(root, store);
+        return new(files, namespaces, null, true);
+    }
 
     internal WitnessedCandidateIdentityReader(WitnessedNamespaceDiagnostics? diagnostics = null) :
         this(new WindowsFixedFileIdentityReader(), new WindowsDirectoryNamespaceLeaseFactory(), diagnostics) { }
 
     internal WitnessedCandidateIdentityReader(IFixedFileIdentityReader files, IDirectoryNamespaceLeaseFactory namespaces,
-        WitnessedNamespaceDiagnostics? diagnostics = null)
+        WitnessedNamespaceDiagnostics? diagnostics = null) : this(files, namespaces, diagnostics, false) { }
+
+    private WitnessedCandidateIdentityReader(IFixedFileIdentityReader files, IDirectoryNamespaceLeaseFactory namespaces,
+        WitnessedNamespaceDiagnostics? diagnostics, bool securityInputNamespaces)
     {
         _files = files ?? throw new ArgumentNullException(nameof(files));
         _namespaces = namespaces ?? throw new ArgumentNullException(nameof(namespaces));
         _diagnostics = diagnostics;
+        _securityInputNamespaces = securityInputNamespaces;
     }
 
     public IFixedFileIdentityLease OpenVerified(FixedBindingPath binding)
@@ -35,12 +50,12 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
                 (observed.Attributes & (uint)FileAttributes.ReparsePoint) != 0)
                 throw new GateS2Exception("candidate_identity_invalid");
             names = _namespaces.Acquire(binding.Path);
-            string membership = WindowsFixedFileIdentityReader.ReadWitnessedNamespaceSha256(binding.Path);
+            string membership = NamespaceSha256(binding.Path, _securityInputNamespaces);
             if (membership != binding.ExpectedMembershipSha256 || names.IsBreakRequested || !directory.ConfirmCurrent())
                 throw new GateS2Exception("candidate_namespace_invalid");
             FixedFileIdentity identity = new(observed.LogicalId, binding.Kind, observed.VolumeSerialNumber,
                 observed.FileIndex, observed.Length, observed.LastWriteFileTime, observed.Attributes, membership);
-            NamespaceIdentityLease result = new(directory, names, binding, identity);
+            NamespaceIdentityLease result = new(directory, names, binding, identity, _securityInputNamespaces);
             directory = null;
             names = null;
             if (!result.ConfirmCurrent())
@@ -60,8 +75,12 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
         }
     }
 
+    private static string NamespaceSha256(string path, bool securityInputs) => securityInputs
+        ? WitnessedSecurityCatalog.NamespaceSha256(path) : WindowsFixedFileIdentityReader.ReadWitnessedNamespaceSha256(path);
+
     private sealed class NamespaceIdentityLease(IFixedFileIdentityLease directory,
-        IDirectoryNamespaceLease names, FixedBindingPath binding, FixedFileIdentity identity) : IFixedFileIdentityLease
+        IDirectoryNamespaceLease names, FixedBindingPath binding, FixedFileIdentity identity,
+        bool securityInputNamespaces) : IFixedFileIdentityLease
     {
         private bool _invalid;
         private bool _disposed;
@@ -76,7 +95,7 @@ internal sealed class WitnessedCandidateIdentityReader : IFixedFileIdentityReade
             try
             {
                 if (names.IsBreakRequested || !directory.ConfirmCurrent() ||
-                    WindowsFixedFileIdentityReader.ReadWitnessedNamespaceSha256(binding.Path) != identity.Sha256 ||
+                    NamespaceSha256(binding.Path, securityInputNamespaces) != identity.Sha256 ||
                     names.IsBreakRequested)
                 {
                     _invalid = true;

@@ -8,6 +8,10 @@ namespace Wvac.FirstSoundGateS2;
 
 internal static class WitnessedModuleAssociationSelfTests
 {
+    internal static byte[] SecurityHelperBytes(string mode = "ok") => Bytes(
+        mode == "helper_name" ? "OtherAssembly" : "Wvac.SecurityReadback.Native",
+        mode == "helper_empty_mvid" ? Guid.Empty : new Guid(77, 0, 0, new byte[8]),
+        assembly: mode != "helper_netmodule", multiple: mode == "helper_multiple");
     internal static byte[] BytesForRole(string role, string mode = "ok")
     {
         var d = WitnessedModuleAssociation.SoftwareDescriptors(Path.GetTempPath()).Single(x => x.Role == role);

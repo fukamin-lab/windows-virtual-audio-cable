@@ -172,6 +172,8 @@ try {
         $report.details.witnessedPostChildCustodySyntheticMatrix -eq $true -and
         $report.details.witnessedPreparationCapsuleSyntheticMatrix -eq $true -and
         $report.details.securityReadbackSoftwareMatrix -eq $true -and
+        $report.details.witnessedSecurityCustodySyntheticMatrix -eq $true -and
+        $report.details.securityDependencyClosureComplete -eq $false -and
         $report.details.nativeSecurityCollectorConnected -eq $false
 }
 catch {
@@ -196,6 +198,8 @@ if (-not (Remove-VerifiedOutput)) {
     witnessedPostChildCustodySyntheticMatrix = $true
     witnessedPreparationCapsuleSyntheticMatrix = $true
     securityReadbackSoftwareMatrix = $true
+    witnessedSecurityCustodySyntheticMatrix = $true
+    securityDependencyClosureComplete = $false
     nativeSecurityCollectorConnected = $false
     marker = 'WVAC_FIRST_SOUND_GATE_S2_V1:selftest_pass'
     systemMutated = $false

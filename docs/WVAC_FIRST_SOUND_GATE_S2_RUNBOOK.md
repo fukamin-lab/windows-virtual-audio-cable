@@ -23,8 +23,14 @@ a witnessed preparation/card. Dedicated getter source now exists, with a precomp
 `tests/run-security-getter-source-tests.ps1` executes only the pure fake-input projection and statically
 parses the getter/builder; it never loads the helper or queries the machine. The helper builder invokes
 the existing compiler without API queries. Neither successful build nor these tests proves the getter.
-Next fix its full held dependency closure and independent catalog/session in source,
-then review its native-origin/session boundary before any real read-only execution.
+Partial independent input custody is now source-implemented as described in the connection graph.
+`Wvac.FirstSoundGateS2.exe selftest-security-custody` runs FAKE lease/file/namespace and generated
+helper metadata cases in an owned synthetic temp root, removed by verified normal cleanup. It invokes
+no machine getter/native namespace or audio operation. The full wrapper also requires
+`witnessedSecurityCustodySyntheticMatrix=true`, `securityDependencyClosureComplete=false` and
+`nativeSecurityCollectorConnected=false`. There is no new security machine-read command.
+Next complete the transitive loader/native-image/provider closure, actual child helper/source binding
+and independent Job/invocation-stop/native-origin boundary in source. Do not retry stopped probes.
 
 ## 2026-10-07 ordinary preparation record-only store
 
