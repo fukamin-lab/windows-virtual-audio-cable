@@ -168,7 +168,8 @@ try {
         $report.details.realRecoveryCardCreated -eq $false -and
         $report.details.namespaceFixtureSyntheticMatrix -eq $true -and
         $report.details.witnessedModuleAssociationSyntheticMatrix -eq $true -and
-        $report.details.witnessedOwnershipBridgeSyntheticMatrix -eq $true
+        $report.details.witnessedOwnershipBridgeSyntheticMatrix -eq $true -and
+        $report.details.witnessedPostChildCustodySyntheticMatrix -eq $true
 }
 catch {
     $valid = $false
@@ -189,6 +190,7 @@ if (-not (Remove-VerifiedOutput)) {
     policySelftestExitCode = 0
     integritySelftestExitCode = 0
     namespaceContractSelftestExitCode = 0
+    witnessedPostChildCustodySyntheticMatrix = $true
     marker = 'WVAC_FIRST_SOUND_GATE_S2_V1:selftest_pass'
     systemMutated = $false
     realOperationsPerformed = $false

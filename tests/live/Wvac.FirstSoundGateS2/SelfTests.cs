@@ -51,6 +51,7 @@ internal static class SelfTests
         bool witnessedOwnershipBridgeMatrix = false;
         bool namespaceFixtureMatrix = false;
         bool witnessedModuleAssociationMatrix = false;
+        bool witnessedPostChildCustodyMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -237,6 +238,7 @@ internal static class SelfTests
             witnessedProcessMatrix = WitnessedProcessSessionSelfTests.Run(store, root);
             witnessedModuleAssociationMatrix = WitnessedModuleAssociationSelfTests.Run(store, root);
             witnessedOwnershipBridgeMatrix = WitnessedOwnershipBridgeSelfTests.Run(store, root);
+            witnessedPostChildCustodyMatrix = WitnessedPostChildCustodySelfTests.Run(store, root);
             NamespaceFixtureSelfTests.Run();
             namespaceFixtureMatrix = true;
 
@@ -249,7 +251,7 @@ internal static class SelfTests
                           staleRevisionRejected && l0ActionPlannerMatrix &&
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
                           ownerVerifiedApprovalMatrix && witnessedConnectionMatrix && witnessedArtifactCandidateMatrix &&
-                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && namespaceFixtureMatrix &&
+                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && witnessedPostChildCustodyMatrix && namespaceFixtureMatrix &&
                           cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
@@ -280,6 +282,7 @@ internal static class SelfTests
                 witnessedProcessSyntheticMatrix = witnessedProcessMatrix,
                 witnessedModuleAssociationSyntheticMatrix = witnessedModuleAssociationMatrix,
                 witnessedOwnershipBridgeSyntheticMatrix = witnessedOwnershipBridgeMatrix,
+                witnessedPostChildCustodySyntheticMatrix = witnessedPostChildCustodyMatrix,
                 namespaceFixtureSyntheticMatrix = namespaceFixtureMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,

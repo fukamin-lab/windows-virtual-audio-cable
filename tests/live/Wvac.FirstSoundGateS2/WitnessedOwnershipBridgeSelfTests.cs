@@ -25,7 +25,7 @@ internal static class WitnessedOwnershipBridgeSelfTests
     private static ControlObservation[] OrdinaryControls() => [
         new(DataFlow.Render, "ordinary-render", true, 5000, false, 0.5),
         new(DataFlow.Capture, "ordinary-capture", true, 7500, true, 0.75) ];
-    private static WitnessedOwnershipAudioFrame Frame() =>
+    internal static WitnessedOwnershipAudioFrame Frame() =>
         WitnessedOwnershipAudioFrame.From(Defaults(), Inventory(), OrdinaryControls());
     private static OwnershipControlRead[] Targets(double volume = 0, bool muted = true) =>
         OwnershipControlRead.Roles.Select((role, index) => new OwnershipControlRead(role,
@@ -51,7 +51,7 @@ internal static class WitnessedOwnershipBridgeSelfTests
             frame, time.AddMilliseconds(100));
     }
 
-    private sealed class FakeLease : IObservedOwnershipLease
+    internal sealed class FakeLease : IObservedOwnershipLease
     {
         internal OwnershipControlRead[] Values = Targets();
         internal int Reads, Disposes, ThrowAt, RejectAt;
@@ -67,7 +67,7 @@ internal static class WitnessedOwnershipBridgeSelfTests
         }
         public void Dispose() => Disposes++;
     }
-    private sealed class FakeAudio : IOwnershipAudioSnapshotReader, IDisposable
+    internal sealed class FakeAudio : IOwnershipAudioSnapshotReader, IDisposable
     {
         internal WitnessedOwnershipAudioFrame Value = FullFrame();
         internal WitnessedOwnershipAudioFrame? ChangedAtSecond;

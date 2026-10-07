@@ -1,5 +1,50 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 post-child read-only custody source
+
+**POST-CHILD READ-ONLY CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
+Incoming continuity checked PRIVATE repository, exact branch/HEAD, clean isolated worktree, retained
+inputs/artifacts and canonical dirty-state preservation from `25bf6e9`; fresh sanitized readiness
+retains the unknown privileged baseline and pending reboot. No native fixture/custody/audio was retried.
+
+Permanent execution consumption is separate from read-only custody. Prepared acquisition and held
+reader capture use distinct gates. The same fixed child must have successful before/after confirmations,
+an accepted stop/drain observation and final revalidation of original custody before PostChildReadOnly.
+Only existing readers can then capture. Borrow-before-launch refuses the runner and consumes/revokes
+the attempt; launch-before-borrow refuses capture. Missing/failed/duplicate confirmations and not-started
+close reads; uncertain survival/drain, exceptions and unsupported may-have-run statuses quarantine.
+Dispose/break discard samples and defer resource release until active borrows end. No flag clears
+revocation, no new native token issuer exists, and retry/rearm/new preparation/reader remain forbidden.
+
+The port and session share the exact existing pure stop predicate. Stop callback still precedes wire
+parsing. Malformed/nonzero/contained timeout readback is observation only: it cannot manufacture a
+durable stop capsule, repair a failed stop save, prove audio/restoration or authorize a setter.
+Diagnostics replace the constant childExecuted=false with conservative childMayHaveRun, permanent
+executionConsumed and custodyPhase. Validation evidence belongs under
+`out/current-post-child-custody-20261007/`.
+
+One read-only Astra design consultation and one actual-diff review identified conservative in-flight
+diagnostics and a P1 reentrant revocation gap during final custody traversal. The parent corrected both,
+added terminal-transition/publication tests that break already-scanned candidate leases from later
+process-file confirmations, and read the final full S2 PASS including the new matrix. The reviewer
+confirmed the diagnostic correction; the final terminal-guard fix was verified by the parent, without
+claiming another independent review. Final canonical Release warning0/error0 and complete S2
+build/selftest/policy/integrity/fake namespace-contract PASS. The existing FirstSoundProcessPort tests
+also run in this synthetic matrix. Core189/189 passed; the final guard-only C# change does not alter
+the Node contract inputs, so that applicable result is reused. Retained40 inputs/6 artifacts and the
+canonical dirty-status hash were independently rechecked unchanged. No new native custody/module/
+audio/driver/security/key/certificate/reboot action was executed; First Sound remains NOT_PROVEN.
+
+The final ordinary readiness refresh initially returned CommandNotFoundException/ObjectNotFound
+without JSON. A read-only component lookup confirmed Get-FileHash unavailable in that Windows
+PowerShell process. The fixed system Utility manifest exports it; its script module was inspected
+as function definitions only. Importing that exact module in the same reader process restored
+exit0/JSON collection. No source, shared environment/config, execution policy or guard changed.
+Why autoload was unavailable remains unknown. Fresh sanitized device/package/service/store counts
+are0, HVCI configured/running true and runtime TESTSIGNING false; Secure Boot/BitLocker/BCD remain
+unread/unknown and pendingReboot remains true. This is unrelated to the prior native fixture start
+rejection, which remains NOT_EXECUTED with origin/cause unknown.
+
 ## 2026-10-07 four product module file association source
 
 **FOUR PRODUCT MODULE FILE ASSOCIATION SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
@@ -31,10 +76,9 @@ ProofOperator tests are reused only for unchanged existing execution paths, not 
 held-handle reader. No new native module/file/ownership/preparation, PCM, setter, driver/security/key/
 certificate/reboot action was executed. Evidence: `out/current-module-identity-20261007/`.
 
-The reviewer identified a remaining integration limit: RunAsync revokes its session even after
-normal child completion, so same-session post-child ownership/restoration readback is unavailable.
-A separately reviewed lifecycle contract is required; current source does not resolve it, reacquire
-old custody or mint a native execution token. Durable preparation/signatures/privileged baseline and
+At this checkpoint the reviewer identified the remaining normal-completion lifecycle gap. The next
+post-child source unit above addresses existing-reader continuation only, preserving permanent
+execution consumption and revocation. Durable preparation/signatures/privileged baseline and
 forward/recovery readers, quarter-volume signal contract and real acceptance remain incomplete.
 
 A bounded sanitized event read around the prior access-denied start window found no fixed-task or

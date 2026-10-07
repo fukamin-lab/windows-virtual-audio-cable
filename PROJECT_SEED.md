@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-07): `ACTIVE / FOUR PRODUCT MODULE FILE ASSOCIATION SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-07): `ACTIVE / POST-CHILD READ-ONLY CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -28,6 +28,9 @@
 > S2／in-process LiveAudio／ProofOperator／ProtectedReceiptsの固定4 assemblyを同じS2 outputの保持fileへ
 > path・名前・MVIDで対応付け、native preparation／所有権readを同じprocess sessionへbindするsourceを追加した。
 > 読取中のDispose／breakでは結果を棄却し、借用終了まで資源を保持する。実機取得は未実行。
+> 同じchildの停止・drainと成功した実行前後確認、最終custody再検証の後だけ、保持済みreaderの読取を残す。
+> 実行試行は永久消費し、実行中の読取、読取中の起動、再実行／再arm、新しいpreparation／reader取得を拒否する。
+> 読取成功は停止証拠の保護保存、音声PASS、復旧完了ではない。不明生存／drainは隔離し、失効を修復しない。
 > loaded image bytes／source-build全体のprovenance、署名検証、durableなpreparation binding、
 > privileged preparationと実機action／live admissionは未完成。既存署名／復旧証拠型へ変換しない。
 > S2調整25%と旧First Soundの99%以上／PCM gain条件は未整合で、別の未解決edgeである。

@@ -7,13 +7,15 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-07): `FOUR PRODUCT MODULE FILE ASSOCIATION SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-07): `POST-CHILD READ-ONLY CUSTODY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
 > 固定temp fixtureのsource／synthetic検証は完了。実測開始要求はtoolのプロセス作成前に拒否され、
 > native実行はNOT_EXECUTED。原因不明の拒否を迂回しない。固定4 product assemblyのpath/name/MVIDと保持fileの
 > 対応付け、および同じsessionを借用するnative準備／readのsourceとsynthetic検証を追加した。
+> child停止後の保持済みreaderに限定した読取継続をsource実装した。実行試行の永久消費、新規取得拒否、
+> 実行前後の成功確認と同じ停止判定、最終再検証、競合時の失効／資源保持を契約化した。
 > loaded image bytes・source/build全体の証明、durable preparationと実機acceptanceは未完成。
 
 - Plan input branch: `main`
@@ -52,6 +54,9 @@ coordinatorのdurable開始状態から固定First Sound child portへ接続し�
 現行process catalog/sessionと独立native 4-role所有権readerをsource実装した。
 S2の読取専用接続はnative自己取得の二重preparation、通常inventory・6既定・active音量照合、
 永久失効とDispose直列化までsource実装した。取得間の一致であり連続不変保証ではない。
+同じ停止・drain観測と成功した実行前後確認の後だけ保持済みreaderを読める。実行中は借用を拒否し、
+借用中の実行試行は起動前に消費・失効する。再実行、新規preparation／reader取得は許可しない。
+結果JSON不正／FAIL／contained timeout後の読取も、保護停止証拠の保存・音声PASS・復旧完了を意味しない。
 署名・S2 module provenance・durable preparation binding・privileged preparation・固定primitive／live admissionは未完成。
 25%調整と旧First Soundの99%以上・PCM gain条件は別の未解決edgeとして維持する。
 namespace失効時のWin32完了／未検証出力を初回コピーし、candidate／session解放前に診断へ残すsourceを追加した。

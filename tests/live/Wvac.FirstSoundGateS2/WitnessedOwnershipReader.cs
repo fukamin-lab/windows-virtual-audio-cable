@@ -121,7 +121,7 @@ internal sealed class WitnessedS2OwnershipReader : IDisposable
             if (_disposed || _revoked) return false;
             try
             {
-                using var custody = _process?.BorrowForOwnership(native: _preparation.NativeCaptured);
+                using var custody = _process?.BorrowForHeldOwnershipRead(native: _preparation.NativeCaptured);
                 var first = ReadTargets(); custody?.RequireCurrent();
                 var ordinaryFirst = _audio.Capture(); custody?.RequireCurrent();
                 var middle = ReadTargets(); custody?.RequireCurrent();

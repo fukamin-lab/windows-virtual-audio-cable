@@ -82,6 +82,7 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
     private SoftwareToken? _token;
     private FixedProcessRequest? _activeRequest;
     private bool _consumed, _inFlight, _acquired, _revoked, _disposed, _released, _quarantined;
+    private bool _beforeConfirmed, _afterConfirmed, _postChildReadOnly, _childMayHaveRun;
     private static readonly object QuarantineGate = new();
     private static readonly List<WitnessedProcessSession> Quarantine = [];
 
@@ -189,15 +190,17 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
             return new { custody = PublicDetails, namespaceDiagnostics = diagnostics.PublicDetails };
         }
     }
-    internal object PublicDetails => new {
+    internal object PublicDetails { get { lock (_gate) { RequireCurrent(); return new {
         code = WitnessedProcessCatalog.Domain, processBindingSha256 = PinSetSha256,
         candidateBindingSha256 = _candidateBinding, toolingSourceCommit = _tooling.Commit, toolingSourceTree = _tooling.Tree,
         processFileCount = _leases.Count(x => x.Identity.Kind == FixedBindingPathKind.File),
         namespaceCount = _leases.Count(x => x.Identity.Kind == FixedBindingPathKind.ExactDirectoryMembership),
-        liveAdmission = false, approvalIssued = false, childExecuted = false,
+        liveAdmission = false, approvalIssued = false, childMayHaveRun = _childMayHaveRun || _inFlight,
+        executionConsumed = _consumed, custodyPhase = _inFlight ? "in_flight" :
+            _postChildReadOnly ? "post_child_read_only" : "prepared",
         moduleFileAssociation = "path_and_mvid", moduleScope = "four_product_assemblies", moduleCount = 4,
         loadedImageBytesVerified = false, sourceBuildProvenanceVerified = false, signatureVerified = false,
-    };
+    }; } } }
     internal void ArmForSoftwareVerification(RecoveryCardStore store, WitnessedFirstSoundBinding binding)
     {
         lock (_gate)
@@ -230,8 +233,11 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
     {
         lock (_gate)
         {
-            if (_disposed || _revoked || _consumed || _inFlight || _token is null) return Reject(request);
+            if (_disposed || _revoked || _consumed || _inFlight) return Reject(request);
             _consumed = true;
+            // A launch attempt cannot overlap acquisition or an existing reader's capture.
+            // The attempt remains consumed; do not wait, retry or release somebody else's borrow.
+            if (_token is null || _ownershipReaders != 0) { _revoked = true; return Reject(request); }
             try { RequireCurrent(); _token.Require(request); }
             catch { _revoked = true; return Reject(request); }
             _activeRequest = request; _inFlight = true;
@@ -241,11 +247,26 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
             var result = await _runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
             lock (_gate)
             {
-                if (result.ProcessMayBeAlive || result.ExitDrainUncertain) QuarantineResources();
-                if (!_acquired || _revoked) {
+                _childMayHaveRun |= result.ProcessMayHaveRun;
+                bool stopped = FirstSoundProcessStopObservation.IsStopped(result);
+                if (result.ProcessMayBeAlive || result.ExitDrainUncertain ||
+                    (result.ProcessMayHaveRun && !stopped)) QuarantineResources();
+                if (!_acquired || !_beforeConfirmed || !_afterConfirmed || _revoked) {
+                    _revoked = true;
                     result.Dispose();
                     return Reject(request, result.ProcessMayBeAlive, result.ExitDrainUncertain, result.ProcessMayHaveRun);
                 }
+                if (stopped)
+                {
+                    try { RequireCurrent(); }
+                    catch {
+                        result.Dispose();
+                        return Reject(request, result.ProcessMayBeAlive, result.ExitDrainUncertain, result.ProcessMayHaveRun);
+                    }
+                    // Retain the same held custody for existing readers only. Never restore revocation.
+                    _postChildReadOnly = true;
+                }
+                else _revoked = true;
                 return result;
             }
         }
@@ -253,7 +274,11 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
         finally
         {
             CryptographicOperations.ZeroMemory(request.Stdin); CryptographicOperations.ZeroMemory(request.Secret);
-            lock (_gate) { _inFlight = false; _activeRequest = null; _revoked = true; if (_disposed) ReleaseResources(); }
+            lock (_gate) {
+                _inFlight = false; _activeRequest = null;
+                if (!_postChildReadOnly) _revoked = true;
+                if (_disposed) ReleaseResources();
+            }
         }
     }
     private void RequireCurrent()
@@ -268,6 +293,10 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
             foreach (var lease in AllLeases)
                 if (lease.IsBreakRequested || !lease.ConfirmCurrent())
                     throw new GateS2Exception("witnessed_process_custody_invalid:" + lease.Identity.LogicalId);
+            // A later confirmation may synchronously revoke an already checked lease/session.
+            // Never publish after that reentrant invalidation, or a break queued behind this gate.
+            if (_revoked || _disposed || _released || _quarantined || AllLeases.Any(x => x.IsBreakRequested))
+                throw new GateS2Exception("witnessed_process_custody_invalid:terminal_recheck");
         }
         catch { ObserveBreak(); throw; }
     }
@@ -302,19 +331,27 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
     // Read-only native capture borrows actual session custody, never a caller digest or token.
     internal OwnershipBorrow BorrowForOwnership(bool native)
     {
-        return new OwnershipBorrow(this, native);
+        return new OwnershipBorrow(this, native, heldReader: false);
+    }
+    internal OwnershipBorrow BorrowForHeldOwnershipRead(bool native) => new(this, native, heldReader: true);
+    private void RequireOwnershipPhase(bool heldReader)
+    {
+        if (_inFlight || (_consumed && (!heldReader || !_postChildReadOnly)))
+            throw new GateS2Exception("witnessed_ownership_process_phase_invalid");
+        RequireCurrent();
     }
     internal sealed class OwnershipBorrow : IDisposable
     {
         private readonly WitnessedProcessSession _owner;
+        private readonly bool _heldReader;
         private bool _disposed;
-        internal OwnershipBorrow(WitnessedProcessSession owner, bool native)
+        internal OwnershipBorrow(WitnessedProcessSession owner, bool native, bool heldReader)
         {
-            _owner = owner;
+            _owner = owner; _heldReader = heldReader;
             lock (owner._gate)
             {
                 if (owner._software == native) throw new GateS2Exception("witnessed_ownership_process_origin_invalid");
-                owner.RequireCurrent(); owner._ownershipReaders++;
+                owner.RequireOwnershipPhase(heldReader); owner._ownershipReaders++;
             }
         }
         internal T Publish<T>(Func<T> create)
@@ -322,9 +359,9 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
             lock (_owner._gate)
             {
                 if (_disposed) throw new GateS2Exception("witnessed_ownership_borrow_disposed");
-                _owner.RequireCurrent();
+                _owner.RequireOwnershipPhase(_heldReader);
                 T result = create();
-                _owner.RequireCurrent();
+                _owner.RequireOwnershipPhase(_heldReader);
                 return result;
             }
         }
@@ -377,16 +414,25 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
         {
             lock (owner._gate)
             {
-                if (_disposed || (before ? _before : !_before || _after)) return false;
+                if (_disposed || !owner._inFlight ||
+                    (before ? _before : !_before || !owner._beforeConfirmed || _after))
+                { owner._revoked = true; return false; }
                 if (before) _before = true; else _after = true;
-                try { owner.RequireCurrent(); return true; } catch { return false; }
+                try {
+                    owner.RequireCurrent();
+                    if (before) owner._beforeConfirmed = true; else owner._afterConfirmed = true;
+                    return true;
+                } catch { return false; }
             }
         }
         public void ReportBreakContainment(bool processTreeStopped)
         { if (!processTreeStopped) lock (owner._gate) { owner.QuarantineResources(); } }
         public void Dispose()
         {
-            lock (owner._gate) { if (_disposed) return; _disposed = true; if (!_after) owner._revoked = true; }
+            lock (owner._gate) {
+                if (_disposed) return; _disposed = true;
+                if (!_before || !_after || !owner._beforeConfirmed || !owner._afterConfirmed) owner._revoked = true;
+            }
             // Session owns custody; runner result is required even if no namespace break occurred.
         }
     }

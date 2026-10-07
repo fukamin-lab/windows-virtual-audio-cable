@@ -208,6 +208,7 @@ internal static class WitnessedProcessSessionSelfTests
         internal bool ReadAfterDispose;
         internal bool ExtraModuleByte;
         internal Action? OnContentRead;
+        internal Action? OnConfirm;
         internal bool BreakWhenCapture;
         private readonly CancellationTokenSource _break = new();
         internal void Break() => _break.Cancel();
@@ -252,8 +253,11 @@ internal static class WitnessedProcessSessionSelfTests
             public Task BreakRequested => Task.Delay(Timeout.Infinite, owner._break.Token);
             public CancellationToken BreakCancellationToken => owner._break.Token;
             public bool IsBreakRequested => owner._break.IsCancellationRequested;
-            public bool ConfirmCurrent() => !Disposed && !invalid && !IsBreakRequested &&
-                (!owner.Late || ++_confirmations <= 1);
+            public bool ConfirmCurrent()
+            {
+                owner.OnConfirm?.Invoke();
+                return !Disposed && !invalid && !IsBreakRequested && (!owner.Late || ++_confirmations <= 1);
+            }
             public void Dispose() => Disposed = true;
         }
     }
@@ -281,23 +285,35 @@ internal static class WitnessedProcessSessionSelfTests
         internal readonly TaskCompletionSource Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Calls, Launched;
         internal bool Before, Uncertain;
+        internal Action? BeforeConfirmation, AfterConfirmation, BeforeReturn;
         public async ValueTask<ProcessExecutionResult> RunAsync(FixedProcessRequest request, CancellationToken cancellationToken)
         {
             Calls++; Request = request;
             var location = Session!.Resolve(request.Operation, request.Executable);
             if (mode == "location") location = location with { WorkingDirectory = Path.GetTempPath() };
+            if (mode == "no_acquire") return Result(ProcessExecutionStatus.Completed, []);
             using var lease = Session.TryAcquire(request, location); Lease = lease;
-            Before = lease?.ConfirmBeforeExecution() == true;
+            if (lease is null) return Result(ProcessExecutionStatus.Rejected, []);
+            BeforeConfirmation?.Invoke();
+            if (mode == "after_without_before") lease.ConfirmAfterExecution();
+            Before = mode == "no_before" || lease.ConfirmBeforeExecution();
             if (!Before) return Result(ProcessExecutionStatus.Rejected, []);
+            if (mode == "double_before") lease!.ConfirmBeforeExecution();
             Launched++;
             if (mode == "throw") throw new GateS2Exception("software_runner_unknown");
             if (mode == "blocked") await Gate.Task;
-            bool after = lease!.ConfirmAfterExecution();
+            AfterConfirmation?.Invoke();
+            if (mode == "disposed_lease") lease!.Dispose();
+            bool after = mode == "no_after" || lease!.ConfirmAfterExecution();
+            if (mode == "double_after") lease!.ConfirmAfterExecution();
             if (lease.BreakRequested.IsCompleted) lease.ReportBreakContainment(!Uncertain);
-            byte[] wire = Encoding.UTF8.GetBytes(mode == "malformed" ? "{}" : WitnessedFirstSoundConnectionSelfTests.Wire(true));
-            return new(after ? ProcessExecutionStatus.Completed : ProcessExecutionStatus.Cancelled, after ? 0 : null,
-                wire, wire.Length, RecoveryCard.Sha256Hex(wire), 0, RecoveryCard.Sha256Hex([]),
-                mode == "alive" || Uncertain, mode == "drain" || Uncertain, true);
+            byte[] wire = Encoding.UTF8.GetBytes(mode == "malformed" ? "{}" : WitnessedFirstSoundConnectionSelfTests.Wire(mode != "failure"));
+            var status = Enum.TryParse<ProcessExecutionStatus>(mode, out var terminal) ? terminal :
+                after ? ProcessExecutionStatus.Completed : ProcessExecutionStatus.Cancelled;
+            BeforeReturn?.Invoke();
+            return new(status, mode == "null_exit" || status != ProcessExecutionStatus.Completed ? null : mode == "failure" ? 8 : 0,
+                wire, wire.Length, RecoveryCard.Sha256Hex(wire), mode == "stderr" ? 1 : 0, RecoveryCard.Sha256Hex([]),
+                mode == "alive" || Uncertain, mode == "drain" || Uncertain, mode != "not_run");
         }
         private static ProcessExecutionResult Result(ProcessExecutionStatus status, byte[] wire) =>
             new(status, null, wire, wire.Length, RecoveryCard.Sha256Hex(wire), 0, RecoveryCard.Sha256Hex([]), false, false, false);

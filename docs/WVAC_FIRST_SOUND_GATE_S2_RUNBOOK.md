@@ -125,10 +125,35 @@ See [ModuleVersionId](https://learn.microsoft.com/en-us/dotnet/api/system.reflec
 and [MetadataUpdater.ApplyUpdate](https://learn.microsoft.com/en-us/dotnet/api/system.reflection.metadata.metadataupdater.applyupdate?view=net-10.0).
 Native module association/preparation/ownership has not been executed.
 
-The current RunAsync terminal path permanently revokes its session even after normal child completion.
-Consequently same-session post-child ownership/restore readback is still unavailable. That lifecycle
-must receive a separate reviewed contract before live integration; do not relax revocation or use a
-replacement session/digest as an implicit continuation of old custody.
+### Same-session post-child read-only custody
+
+The one execution attempt remains permanently consumed. Prepared ownership acquisition and existing
+reader capture are distinct purposes. Preparation and reader factories require Prepared; existing
+readers may capture in Prepared or PostChildReadOnly. Neither purpose is allowed during InFlight.
+A launch attempted with an outstanding borrow is consumed/revoked before the runner is called;
+the borrow keeps resources until it ends and cannot publish a sample afterwards.
+
+PostChildReadOnly requires the same fixed invocation's successful before/after confirmations, the
+shared First Sound stop predicate and a final recheck of all original held custody, under the session
+gate before clearing InFlight. The stop predicate requires may-have-run, no survival/drain uncertainty
+and Completed, TimedOut, Cancelled, OutputLimitExceeded or SecretChannelUnavailable. Wire/exit-code
+validity and audio PASS are independent. The port retains stop-callback-before-wire-parse ordering.
+Missing/failed/duplicate confirmations, not-started or invalid custody close reads. Survival, drain
+uncertainty, runner exceptions or a may-have-run outcome outside the stop contract quarantine custody.
+Break/Dispose permanently invalidates capture; resources remain held until outstanding borrows finish.
+
+Even after malformed wire, FAIL or a contained timeout, only a previously acquired reader can take
+a fresh observation. Rearm, another child and new preparation/reader acquisition remain forbidden.
+An attempted capture during the child permanently closes that reader. Observation cannot repair a
+failed durable stop save, close a recovery obligation, issue a setter or prove restoration/admission.
+Public diagnostics report executionConsumed, childMayHaveRun and custodyPhase; they never assert
+that a child did not execute after its terminal observation. No native token issuer was added.
+
+If the ordinary read-only readiness entry lacks Get-FileHash in Windows PowerShell, the fixed system
+`C:/Windows/System32/WindowsPowerShell/v1.0/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1`
+may be imported in that same reader process before the unchanged readiness script. This bounded
+lookup/import restored collection here; it changes no shared module path, policy, guard or source.
+Retain unknown privileged fields as unknown. It is not authority to retry the rejected native fixture.
 
 Default selftests use only
 synthetic descriptors, in-memory PE fixtures and fake identity/audio ports. The earlier rejected

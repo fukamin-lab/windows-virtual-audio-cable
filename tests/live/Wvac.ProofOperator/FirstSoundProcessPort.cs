@@ -16,6 +16,16 @@ internal interface IFirstSoundProcessSession
 internal sealed record FirstSoundProcessStopEvidence(string Status, long StdoutBytes,
     string StdoutSha256, long StderrBytes, string StderrSha256);
 
+// Same-invocation stop observation only: neither public wire validity nor audio success.
+internal static class FirstSoundProcessStopObservation
+{
+    internal static bool IsStopped(ProcessExecutionResult result) =>
+        result.ProcessMayHaveRun && !result.ProcessMayBeAlive && !result.ExitDrainUncertain &&
+        result.Status is ProcessExecutionStatus.Completed or ProcessExecutionStatus.TimedOut or
+            ProcessExecutionStatus.Cancelled or ProcessExecutionStatus.OutputLimitExceeded or
+            ProcessExecutionStatus.SecretChannelUnavailable;
+}
+
 internal sealed record FirstSoundProcessEvidence(
     bool Passed,
     string Reason,
@@ -89,10 +99,7 @@ internal sealed class FirstSoundProcessPort : IDisposable
                 request, cancellationToken).ConfigureAwait(false);
             // Persist stop proof before parsing the public result. A missing/uncertain observation
             // is never upgraded by a PID/name search, session disposal or a later fresh session.
-            if (result.ProcessMayHaveRun && !result.ProcessMayBeAlive && !result.ExitDrainUncertain &&
-                result.Status is ProcessExecutionStatus.Completed or ProcessExecutionStatus.TimedOut or
-                    ProcessExecutionStatus.Cancelled or ProcessExecutionStatus.OutputLimitExceeded or
-                    ProcessExecutionStatus.SecretChannelUnavailable)
+            if (FirstSoundProcessStopObservation.IsStopped(result))
             {
                 onStopped?.Invoke(new(result.Status.ToString(), result.StdoutBytes,
                     result.StdoutSha256, result.StderrBytes, result.StderrSha256));

@@ -201,10 +201,20 @@ code provenance, durable authenticated preparation, signatures, privileged forwa
 and the fixed quarter-volume PCM contract remain unresolved. A matching MVID or Git claim cannot
 supply one of those missing edges.
 
-The current RunAsync terminal path permanently revokes its session even after normal child completion.
-Consequently same-session post-child ownership/restore readback is still unavailable. That lifecycle
-must receive a separate reviewed contract before live integration; do not relax revocation or use a
-replacement session/digest as an implicit continuation of old custody.
+The next source unit separates permanent execution consumption from post-child read-only custody.
+Successful same-invocation before/after confirmation, the shared stop/drain predicate and final held
+custody revalidation permit only an existing reader to capture afterwards. Preparation/factories stay
+Prepared-only. InFlight refuses reads/acquisition; a launch while a borrow exists consumes the attempt
+and closes custody without calling the runner. Break/Dispose never recover. Unknown survival/drain,
+runner exceptions and unsupported may-have-run outcomes quarantine resources. Captures retain custody
+until they finish and publish no sample after invalidation. Diagnostics use conservative may-have-run
+and phase fields. No native issuer, setter or new platform edge was introduced.
+
+Malformed wire, FAIL and a contained timeout may leave a read-only observation available after known
+stop. Observation is independent of durable stop storage, audio validity and recovery completion;
+it does not fabricate a journal capsule or enable another child/new reader. Actual native lifecycle,
+durable preparation/restart custody, signature/build provenance, privileged readers and the fixed
+signal contract remain unproven or unimplemented as described above.
 
 ## Next acceptance unit
 
