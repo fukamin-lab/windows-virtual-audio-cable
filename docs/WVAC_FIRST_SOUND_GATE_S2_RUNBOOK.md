@@ -9,6 +9,35 @@
 
 ## 2026-10-07 witnessed recovery protocol
 
+### Fixed temporary namespace fixture
+
+`tests/run-namespace-fixture-diagnostic.ps1 -ExplicitOptIn` runs one fixed child against its own
+fresh regular OS-temp root. It accepts no root, case selector, installed-runtime target or admission
+input. Without opt-in it refuses; `-ContractSelfTest` uses fake process outcomes and owned guard files,
+not native namespace leases. The ordinary S2 selftest exercises the window with fake leases only.
+
+The eight ordered cases are Idle, DirectoryOpen, DirectoryConfirm, MembershipRead, FileOpen,
+FileRead, FileConfirm and InsertEntry. Each uses a distinct seeded directory. Confirm cases hold
+their identity before namespace acquisition; membership and seed metadata are sampled before it.
+The window waits250ms for an initial break, queues an operation only if unbroken, then observes up
+to750ms. Queued does not mean the native operation has begun. A break can shorten either window.
+The first completion is copied before namespace close; the operation then drains for up to2seconds.
+Undrained operations retain borrowed identity until child exit and stop remaining cases. Across-case
+metadata includes preparation and disposal effects, not just the queued operation.
+
+The parent waits at most60seconds, stops only its retained child Process if needed, and confirms
+exit before any cleanup. It recovers the child's strict generated creation leaf even after a wait
+exception. It verifies the exact owner marker, allowed directories/files/content and nonreparse
+ancestors/items before normal `Remove-Item -LiteralPath ... -Recurse -ErrorAction Stop`, without
+Force, then verifies absence. Unverified/mixed/linked or undeletable items are retained and reported
+as cleanup unconfirmed. A child drain-uncertain result stays drain-uncertain/nonzero even if cleanup
+succeeds. No installed-runtime retry, custody replacement, driver/security/audio/key mutation occurs.
+
+No break in the bounded sample is not continuous stability. A completion alone identifies no actor;
+an observed difference between fixed cases is bounded diagnostic evidence, not installed-runtime
+causality, a source/build signature or live admission. Actual results belong in the software validation
+record after the single opt-in batch and independent cleanup readback.
+
 The distinct recovery payload/card and recovery-only materializer bind the current unsigned
 candidate without weakening old V1 artifact or approval admission. Four-role target baselines and
 each volume/mute attempt are durable before a synthetic setter. Unknown adjustment enters recovery;

@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-07): `ACTIVE / NAMESPACE COMPLETION DIAGNOSTIC SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-07): `ACTIVE / FIXED TEMP NAMESPACE FIXTURE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -30,6 +30,8 @@
 > S2調整25%と旧First Soundの99%以上／PCM gain条件は未整合で、別の未解決edgeである。
 > 保持失効の診断は最初のWin32完了情報をコピーし、解放前に固定分類の出力へ残すsourceを追加した。
 > 全分類で失効を維持し、診断から実行許可を作らない。原因・actor・連続安定性は未証明である。
+> 固定8ケースの明示opt-in一時フォルダー診断と、子終了確認・所有物検証後だけの通常削除をsource実装した。
+> default selftestはfake leaseだけを使う。終了／drain不明は正常観測へ変換せず、installed runtimeを再試行しない。
 > 実機baselineと復旧materialへのアクセスは未確定。A1／L0 disabled、旧pinと凍結probeを維持する。
 
 このファイルは、汎用Windows OSS Virtual Audio Cableの目的、完了条件、書込み範囲、制約、検証方法を歴史的に保持する。

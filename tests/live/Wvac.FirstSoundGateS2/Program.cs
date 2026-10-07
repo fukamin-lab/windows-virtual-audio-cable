@@ -21,6 +21,7 @@ internal static class Program
     {
         try
         {
+            if (NamespaceFixture.IsCommand(args)) return NamespaceFixture.Run();
             if (TryGetSyntheticChild(args, out string? childCommand, out string? childRoot))
             {
                 CardRunRequest childRequest = ReadRequest<CardRunRequest>();

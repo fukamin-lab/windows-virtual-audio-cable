@@ -200,6 +200,12 @@ remain unknown. Do not infer an updater, source mismatch or self-break from thos
 Next use a bounded owned temporary fixture to isolate the influence of the reader's own directory/
 ancestor opens and ConfirmCurrent versus a controlled namespace change. Preserve the installed-
 runtime refusal and avoid another real-runtime invocation without a new fixed diagnostic question.
+The eight fixed cases and explicit opt-in source are now implemented in NamespaceFixture, with
+fake window/process tests and a parent that confirms child exit before verified owned cleanup.
+Native fixture evidence is a separate single postcommit batch. See the fixed temporary namespace
+fixture section in the S2 runbook; it accepts no caller-selected target or action and grants no
+authority. Unknown drain/exit/cleanup stays unconfirmed; no break in a sample is not continuous
+stability and case correlation alone does not identify an actor.
 
 Complete durable preparation binding and executing S2/module provenance, add signature verification
 and fresh privileged preparation readers, and define the witnessed

@@ -1,5 +1,28 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 fixed temporary namespace fixture source
+
+**FIXED TEMP NAMESPACE FIXTURE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
+Continued from private `4ecc20a` after a supported chat fork and fresh permission/Git/machine
+continuity. The sole writer added eight fixed owned-temp cases, an exact two-argument opt-in child,
+fake window tests and a dedicated bounded parent. Default selftest does not run native fixtures.
+The parent verifies child exit, generated creation record, marker/content/nonmix/nonreparse before
+normal cleanup. Completion copies precede close; operations drain afterwards. Unknown drain or exit
+stays nonzero/unconfirmed and cannot become observed because cleanup succeeds. Queued indicates
+Task submission, not native operation start. Case metadata includes preparation/disposal effects.
+
+One read-only Astra safety review and one actual-diff followup found drain-state promotion, missing
+exception-path child termination and finally an unconfirmed-exit display. All were corrected. The
+reviewer read the first two corrections; the last explicit exit-state correction was parent-read and
+tested with fake rejected-kill/wait-failure outcomes without another consultation. No reviewer ran
+native operations. Final parent contract selftest and two opt-in rejection cases passed with owned
+temp absence. Full S2 wrapper build/selftest/policy/integrity/namespace-contract passed; related
+contracts32/32 passed. The wrapper ran before the final PowerShell exit-display correction; its
+affected guard/process tests were rerun on the final script. Native execution remains a separate
+single postcommit diagnostic batch. Evidence: `out/current-namespace-fixture-20261007/`.
+Unchanged core189/189, driver/native and prior ProofOperator evidence are reused within their
+recorded source/artifact scopes; no claim of a new full suite or live admission is made.
+
 ## 2026-10-07 namespace completion diagnostic
 
 **NAMESPACE COMPLETION DIAGNOSTIC SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

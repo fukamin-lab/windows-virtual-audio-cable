@@ -105,6 +105,23 @@ try {
 catch { $integrityValid = $false }
 if (-not $integrityValid) { Stop-S2Test 'integrity-selftest' $integrityExit }
 
+$namespaceTests = Join-Path $projectRoot 'tests\run-namespace-fixture-diagnostic.ps1'
+$namespaceRaw = @(& $windowsPowerShell -NoLogo -NoProfile -NonInteractive `
+    -ExecutionPolicy Bypass -File $namespaceTests -ContractSelfTest 2>$null)
+$namespaceExit = $LASTEXITCODE
+try {
+    $namespaceReport = (($namespaceRaw | ForEach-Object { [string]$_ }) -join "`n").Trim() |
+        ConvertFrom-Json -ErrorAction Stop
+    $namespaceValid = $namespaceExit -eq 0 -and
+        $namespaceReport.code -ceq 'WVAC_NAMESPACE_FIXTURE_CONTRACT_V1' -and
+        $namespaceReport.ok -eq $true -and
+        $namespaceReport.nativeFixtureExecuted -eq $false -and
+        $namespaceReport.ownedTempCleanupVerified -eq $true -and
+        $namespaceReport.systemMutated -eq $false -and $namespaceReport.liveAdmission -eq $false
+}
+catch { $namespaceValid = $false }
+if (-not $namespaceValid) { Stop-S2Test 'namespace-contract-selftest' $namespaceExit }
+
 $null = & $dotnet restore $project `
     --runtime win-x64 `
     --locked-mode `
@@ -148,7 +165,8 @@ try {
         $report.cardStoreMutated -eq $false -and
         $report.systemMutated -eq $false -and
         $report.realOperationsPerformed -eq $false -and
-        $report.details.realRecoveryCardCreated -eq $false
+        $report.details.realRecoveryCardCreated -eq $false -and
+        $report.details.namespaceFixtureSyntheticMatrix -eq $true
 }
 catch {
     $valid = $false
@@ -168,6 +186,7 @@ if (-not (Remove-VerifiedOutput)) {
     selftestExitCode = 0
     policySelftestExitCode = 0
     integritySelftestExitCode = 0
+    namespaceContractSelftestExitCode = 0
     marker = 'WVAC_FIRST_SOUND_GATE_S2_V1:selftest_pass'
     systemMutated = $false
     realOperationsPerformed = $false

@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-07): `NAMESPACE COMPLETION DIAGNOSTIC SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-07): `FIXED TEMP NAMESPACE FIXTURE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
