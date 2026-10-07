@@ -122,6 +122,12 @@ internal interface IFixedFileIdentityLease : IDisposable
     bool ConfirmCurrent();
 }
 
+// Bounded bytes from the retained file handle. No caller path or raw handle is exposed.
+internal interface IFixedFileContentLease : IFixedFileIdentityLease
+{
+    byte[] ReadVerifiedFileBytes(int maximumBytes);
+}
+
 internal interface IDirectoryNamespaceLease : IDisposable
 {
     NamespaceCompletionObservation? Completion => null;
@@ -1812,7 +1818,7 @@ internal sealed class WindowsFixedFileIdentityReader : IFixedFileIdentityReader
         }
     }
 
-    private sealed class WindowsIdentityLease : IFixedFileIdentityLease
+    private sealed class WindowsIdentityLease : IFixedFileContentLease
     {
         private readonly WindowsFixedFileIdentityReader _owner;
         private readonly FixedBindingPath _bindingPath;
@@ -1847,6 +1853,29 @@ internal sealed class WindowsFixedFileIdentityReader : IFixedFileIdentityReader
             _namespaceLease?.BreakCancellationToken ?? CancellationToken.None;
 
         public bool IsBreakRequested => _namespaceLease?.IsBreakRequested == true;
+
+        public byte[] ReadVerifiedFileBytes(int maximumBytes)
+        {
+            if (maximumBytes is < 1 or > 32 * 1024 * 1024 ||
+                Identity.Kind != FixedBindingPathKind.File || Identity.Length is < 1 ||
+                Identity.Length > maximumBytes || !ConfirmCurrent())
+                throw new OperatorException(OperatorReason.ProcessRejected);
+            byte[] bytes = new byte[checked((int)Identity.Length)];
+            try
+            {
+                int offset = 0;
+                while (offset < bytes.Length)
+                {
+                    int read = RandomAccess.Read(_leaf, bytes.AsSpan(offset), offset);
+                    if (read <= 0) throw new OperatorException(OperatorReason.ProcessRejected);
+                    offset += read;
+                }
+                if (StrictJson.Sha256Hex(bytes) != Identity.Sha256 || !ConfirmCurrent())
+                    throw new OperatorException(OperatorReason.ProcessRejected);
+                return bytes;
+            }
+            catch { CryptographicOperations.ZeroMemory(bytes); throw; }
+        }
 
         public bool ConfirmCurrent()
         {

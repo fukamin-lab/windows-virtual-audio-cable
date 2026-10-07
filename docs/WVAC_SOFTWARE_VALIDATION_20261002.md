@@ -1,5 +1,47 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 four product module file association source
+
+**FOUR PRODUCT MODULE FILE ASSOCIATION SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
+Incoming same-directory continuation independently checked permissions, PRIVATE remote/source/tree,
+worktree, canonical dirty-status preservation and sanitized machine continuity from `f6f41405`.
+Only the isolated product-hardening worktree was edited; native namespace fixture was not retried.
+
+The fixed four product assemblies (S2 entry, in-process LiveAudio, ProofOperator, ProtectedReceipts)
+are associated with held DLLs in the S2 output using exact path/name/MVID, Default ALC/non-collectible/
+single-module metadata and bounded PE bytes from the retained file handle. Namespace custody precedes
+files and remains continuous. The V2 digest binds fixed roles/metadata/file identities/hashes; the
+child LiveAudio copy remains separate. Loaded image bytes, complete source/build provenance, other
+managed/native modules, signatures and live admission remain explicitly unverified/false.
+
+Native preparation/ownership require the same actual non-synthetic session object. Read-only borrows
+span capture and failed-acquisition cleanup, with checks after each query and before/after publication.
+Break/Dispose discards the sample; disposal waits for captures to release their borrows. Synthetic
+matrices cover loaded-descriptor and PE failures, file/hash mismatch, failed-prepare cleanup, same
+name/MVID with different bytes/digest, wrong origin/session, late break and concurrent Dispose.
+
+One Astra design consultation and one actual-diff read-only review found no blocking finding in
+this non-execution slice. The reviewer read the actual final source diff and first full-S2 PASS,
+not the later final report. Parent independently read final wrapper PASS after acquisition-cleanup
+and per-query checks were tightened. Final canonical Release build warning0/error0, complete S2
+build/selftest/policy/integrity/namespace-contract PASS, related contracts32/32 PASS. Core suite
+189/189 PASS on the final source; result is recorded with the checkpoint evidence.
+Driver/native C++ test source bodies are unchanged; previous
+ProofOperator tests are reused only for unchanged existing execution paths, not the new native
+held-handle reader. No new native module/file/ownership/preparation, PCM, setter, driver/security/key/
+certificate/reboot action was executed. Evidence: `out/current-module-identity-20261007/`.
+
+The reviewer identified a remaining integration limit: RunAsync revokes its session even after
+normal child completion, so same-session post-child ownership/restoration readback is unavailable.
+A separately reviewed lifecycle contract is required; current source does not resolve it, reacquire
+old custody or mint a native execution token. Durable preparation/signatures/privileged baseline and
+forward/recovery readers, quarter-volume signal contract and real acceptance remain incomplete.
+
+A bounded sanitized event read around the prior access-denied start window found no fixed-task or
+shell mention. Eight kernel mitigation ID12 events had zero fixed-task/shell mentions; their relation to the
+rejected start is UNKNOWN. This negative/limited match does not establish cause. Rejection origin/cause remains UNKNOWN. No native
+retry, guard/configuration change or alternate executor was used.
+
 ## 2026-10-07 fixed temporary namespace fixture source
 
 **FIXED TEMP NAMESPACE FIXTURE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

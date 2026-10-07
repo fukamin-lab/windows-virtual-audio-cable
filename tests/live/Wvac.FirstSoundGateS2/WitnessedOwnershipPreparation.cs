@@ -71,38 +71,43 @@ internal sealed class WitnessedOwnershipPreparation
 {
     private readonly WitnessedOwnershipAudioFrame _frame;
     internal bool NativeCaptured { get; }
+    internal WitnessedProcessSession? ProcessSession { get; }
     internal DateTimeOffset CapturedAtUtc { get; }
     internal IReadOnlyList<string> EndpointIds => _frame.EndpointIds;
     internal IReadOnlyList<WitnessedOwnershipDefault> Defaults => _frame.Defaults;
-    private WitnessedOwnershipPreparation(WitnessedOwnershipAudioFrame frame, DateTimeOffset capturedAt, bool native)
-    { _frame = frame; CapturedAtUtc = capturedAt; NativeCaptured = native; }
+    private WitnessedOwnershipPreparation(WitnessedOwnershipAudioFrame frame, DateTimeOffset capturedAt, bool native, WitnessedProcessSession? process)
+    { _frame = frame; CapturedAtUtc = capturedAt; NativeCaptured = native; ProcessSession = process; }
 
     // Caller cannot provide snapshots, timestamps, callbacks or a native-origin boolean.
-    internal static WitnessedOwnershipPreparation CaptureNative()
+    internal static WitnessedOwnershipPreparation CaptureNative(WitnessedProcessSession process)
     {
+        using var custody = process.BorrowForOwnership(native: true);
         var first = AudioSnapshot.Take().OwnershipFrame();
+        custody.RequireCurrent();
         var firstTime = DateTimeOffset.UtcNow;
         var second = AudioSnapshot.Take().OwnershipFrame();
         var secondTime = DateTimeOffset.UtcNow;
-        return CreatePair(first, firstTime, second, secondTime, native: true);
+        return custody.Publish(() => CreatePair(first, firstTime, second, secondTime, native: true, process));
     }
 
     internal static WitnessedOwnershipPreparation ForSoftwareVerification(RecoveryCardStore store,
         WitnessedOwnershipAudioFrame first, DateTimeOffset firstTime,
-        WitnessedOwnershipAudioFrame second, DateTimeOffset secondTime)
+        WitnessedOwnershipAudioFrame second, DateTimeOffset secondTime, WitnessedProcessSession? process = null)
     {
         if (!store.IsSyntheticTestStore) throw new GateS2Exception("unsafe_synthetic_root");
-        return CreatePair(first, firstTime, second, secondTime, native: false);
+        using var custody = process?.BorrowForOwnership(native: false);
+        return custody is null ? CreatePair(first, firstTime, second, secondTime, native: false, null)
+            : custody.Publish(() => CreatePair(first, firstTime, second, secondTime, native: false, process));
     }
 
     private static WitnessedOwnershipPreparation CreatePair(WitnessedOwnershipAudioFrame first,
-        DateTimeOffset firstTime, WitnessedOwnershipAudioFrame second, DateTimeOffset secondTime, bool native)
+        DateTimeOffset firstTime, WitnessedOwnershipAudioFrame second, DateTimeOffset secondTime, bool native, WitnessedProcessSession? process)
     {
         if (firstTime == default || firstTime.Offset != TimeSpan.Zero || secondTime.Offset != TimeSpan.Zero ||
             secondTime <= firstTime || !first.SameState(second))
             throw new GateS2Exception("witnessed_ownership_preparation_unstable");
         WitnessedRecoveryCodec.RequireFresh(firstTime); WitnessedRecoveryCodec.RequireFresh(secondTime);
-        return new(second, secondTime, native);
+        return new(second, secondTime, native, process);
     }
 
     internal bool MatchesOrdinary(WitnessedOwnershipAudioFrame current,

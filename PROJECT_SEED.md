@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-07): `ACTIVE / FIXED TEMP NAMESPACE FIXTURE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-07): `ACTIVE / FOUR PRODUCT MODULE FILE ASSOCIATION SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -25,7 +25,10 @@
 > 現物4端点・6既定・普通音声inventoryの非重複と保持identityを照合し、setterや署名証明を返さない。
 > S2にはnative自己取得の二重preparationと読取専用facadeを接続し、通常inventory・6既定・active音量を
 > 対象4端点の読取前後で照合するsourceを追加した。snapshot一致であり連続不変の保証ではない。
-> 実機取得は未実行。署名検証、S2自身のmodule provenance、durableなpreparation binding、
+> S2／in-process LiveAudio／ProofOperator／ProtectedReceiptsの固定4 assemblyを同じS2 outputの保持fileへ
+> path・名前・MVIDで対応付け、native preparation／所有権readを同じprocess sessionへbindするsourceを追加した。
+> 読取中のDispose／breakでは結果を棄却し、借用終了まで資源を保持する。実機取得は未実行。
+> loaded image bytes／source-build全体のprovenance、署名検証、durableなpreparation binding、
 > privileged preparationと実機action／live admissionは未完成。既存署名／復旧証拠型へ変換しない。
 > S2調整25%と旧First Soundの99%以上／PCM gain条件は未整合で、別の未解決edgeである。
 > 保持失効の診断は最初のWin32完了情報をコピーし、解放前に固定分類の出力へ残すsourceを追加した。

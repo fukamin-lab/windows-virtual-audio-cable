@@ -48,7 +48,8 @@ restoration, including ordinary-use observations. Materialization itself has no 
 
 The distinct current First Sound catalog/session now has a read-only prepare factory and
 `process-custody-readback` command. It binds one held candidate, fixed LiveAudio output,
-installed .NET host/runtime namespaces and files, and the controlled working directory. It does not
+installed .NET host/runtime namespaces and files, the controlled working directory, and four fixed
+product assembly files in the executing S2 output namespace. It does not
 authenticate supplied Git bindings, prove source/build provenance or signatures, or mint a live token.
 The fixed process readback now reports `details.custody` on success and
 `details.namespaceDiagnostics` on both success and refusal. It records first managed completion
@@ -84,8 +85,8 @@ captures remain observable. TryRead and Dispose are serialized. This is snapshot
 continuous monitoring or an atomic Windows state guarantee.
 The distinct output has no conversion to journal target/driver/signature evidence or setter port.
 Synthetic preparation is rejected before native acquisition. Native preparation/ownership has not
-been invoked. The current child catalog does not bind the executing S2 module or its new in-process
-LiveAudio dependency. Durable preparation binding and module provenance remain production blockers.
+been invoked. The module file association below closes the four-product-file gap only. Durable
+preparation binding and complete executing-code/source-build provenance remain production blockers.
 The S2 target protocol's 0.25 scalar is incompatible with legacy First Sound's unmuted >=0.99 gate;
 legacy shared PCM analysis also requires measured gain 0.995..1.005. Actual quarter-volume signal
 gain is unobserved. Do not weaken V1 or label a software fixture a real First Sound PASS.
@@ -93,6 +94,45 @@ Native actions, signature verification, privileged preparation and live admissio
 The old native session rejects witnessed cards. No real card,
 certificate/key/signature, device, security/reboot or audio mutation was performed. See the current
 [connection graph](WVAC_WITNESSED_CONNECTION_GRAPH.md) and validation record for remaining edges.
+
+### Four product module file association and ownership borrow
+
+The V2 witnessed process digest includes four fixed roles: S2, in-process LiveAudio, ProofOperator,
+and ProtectedReceipts. Fixed type references select their actual assemblies; no caller Assembly,
+assembly name lookup or load API is used. S2 must be the entry assembly. Every assembly must use the
+Default load context, be non-dynamic/non-collectible and have one module, a nonempty MVID, and the
+exact fixed DLL location beneath the S2 Release output. The separate child LiveAudio output remains
+bound separately and cannot stand in for the in-process copy.
+
+The continuous S2 output namespace lease precedes product file acquisition. Ancestor and file
+handles remain held. Bounded bytes are read from that same held file handle, their length/hash are
+checked, and PE assembly name/MVID/single-module metadata must match the loaded metadata. All custody
+and loaded metadata are checked around capture; later checks retain the original leases and never
+replace namespace custody. The digest includes roles, metadata and held file identities/hashes.
+
+Native preparation requires a current non-synthetic process session. Native ownership acquisition
+requires that exact session object from preparation. Captures borrow it, check custody after each
+query and before/after sample publication, reject results on break/Dispose, and defer file/candidate
+release until all captures finish. Failed native acquisition disposes partial ownership before
+returning its borrow. Synthetic origins cannot enter native acquisition or preparation. This is a
+process-local association; it does not authenticate a durable preparation across restart.
+
+Public details fix moduleFileAssociation=path_and_mvid, moduleScope=four_product_assemblies and
+moduleCount=4, with loadedImageBytesVerified, sourceBuildProvenanceVerified, signatureVerified and
+liveAdmission all false. MVID/path association does not prove JIT/loaded image bytes, profiler or
+Hot Reload effects, other managed/native modules, signatures, or the submitted Git source/build.
+See [ModuleVersionId](https://learn.microsoft.com/en-us/dotnet/api/system.reflection.module.moduleversionid?view=net-10.0)
+and [MetadataUpdater.ApplyUpdate](https://learn.microsoft.com/en-us/dotnet/api/system.reflection.metadata.metadataupdater.applyupdate?view=net-10.0).
+Native module association/preparation/ownership has not been executed.
+
+The current RunAsync terminal path permanently revokes its session even after normal child completion.
+Consequently same-session post-child ownership/restore readback is still unavailable. That lifecycle
+must receive a separate reviewed contract before live integration; do not relax revocation or use a
+replacement session/digest as an implicit continuation of old custody.
+
+Default selftests use only
+synthetic descriptors, in-memory PE fixtures and fake identity/audio ports. The earlier rejected
+native namespace fixture remains stopped; a new chat or source unit does not authorize its retry.
 
 ## 2026-10-06 witnessed-mode source extension (historical slice)
 

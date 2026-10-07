@@ -9,7 +9,7 @@ namespace Wvac.FirstSoundGateS2;
 // A current observation of custody, not approval, source/build provenance or signature proof.
 internal sealed class WitnessedProcessCatalog : IFixedProcessLocationResolver
 {
-    internal const string Domain = "WVAC_WITNESSED_FIRST_SOUND_PROCESS_CUSTODY_V1";
+    internal const string Domain = "WVAC_WITNESSED_FIRST_SOUND_PROCESS_CUSTODY_V2";
     private readonly FixedProcessLocation _location;
     internal IReadOnlyList<FixedBindingPath> Paths { get; }
     private WitnessedProcessCatalog(string root, string dotnetRoot, IReadOnlyList<FixedBindingPath> paths)
@@ -20,11 +20,11 @@ internal sealed class WitnessedProcessCatalog : IFixedProcessLocationResolver
             root, new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.Ordinal)
             { ["DOTNET_ROOT_X64"] = dotnetRoot, ["SystemRoot"] = systemRoot, ["WINDIR"] = systemRoot }));
     }
-    internal static WitnessedProcessCatalog Current(string root)
+    internal static WitnessedProcessCatalog Current(string root, WitnessedModuleAssociation modules)
     {
         string dotnet = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet");
         IReadOnlyList<FixedBindingPath> raw;
-        try { raw = ProductionFixedProcessBindingCatalog.CreateWitnessedFirstSoundClosure(root, dotnet); }
+        try { raw = ProductionFixedProcessBindingCatalog.CreateWitnessedFirstSoundClosure(root, dotnet).Concat(modules.Paths).ToArray(); }
         catch (OperatorException) { throw new GateS2Exception("witnessed_process_catalog_rejected"); }
         // Exactly one namespace lease per physical directory, with continuous revalidation.
         var paths = raw.Select(path => path.Kind == FixedBindingPathKind.OutputDirectoryMembership
@@ -34,7 +34,7 @@ internal sealed class WitnessedProcessCatalog : IFixedProcessLocationResolver
             .DistinctBy(path => (path.Path, path.Kind)).OrderBy(path => path.LogicalId, StringComparer.Ordinal).ToArray();
         return new(root, dotnet, paths);
     }
-    internal static WitnessedProcessCatalog Software(string root, RecoveryCardStore store)
+    internal static WitnessedProcessCatalog Software(string root, RecoveryCardStore store, WitnessedModuleAssociation modules)
     {
         RequireSoftwareRoot(root, store);
         string output = Path.Combine(root, "tests/live/Wvac.LiveAudio/bin/Release/net10.0-windows10.0.26100.0/win-x64");
@@ -44,6 +44,7 @@ internal sealed class WitnessedProcessCatalog : IFixedProcessLocationResolver
                     ("Wvac.LiveAudio.exe", false), ("Wvac.LiveAudio.dll", false) })),
             new("witnessed/software/apphost", Path.Combine(output, "Wvac.LiveAudio.exe"), FixedBindingPathKind.File),
             new("witnessed/software/assembly", Path.Combine(output, "Wvac.LiveAudio.dll"), FixedBindingPathKind.File),
+            .. modules.Paths,
         ]);
     }
     internal static void RequireSoftwareRoot(string root, RecoveryCardStore store)
@@ -67,6 +68,8 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
     private readonly object _gate = new();
     private readonly WitnessedArtifactCandidate _candidate;
     private readonly WitnessedProcessCatalog _catalog;
+    private readonly WitnessedModuleAssociation _modules;
+    private int _ownershipReaders;
     private readonly List<IFixedFileIdentityLease> _leases;
     private readonly IFixedProcessRunner _runner;
     private readonly bool _software;
@@ -83,12 +86,14 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
     private static readonly List<WitnessedProcessSession> Quarantine = [];
 
     private WitnessedProcessSession(WitnessedArtifactCandidate candidate, WitnessedProcessCatalog catalog,
-        List<IFixedFileIdentityLease> leases, bool software, IFixedProcessRunner? runner)
+        List<IFixedFileIdentityLease> leases, WitnessedModuleAssociation modules, bool software, IFixedProcessRunner? runner)
     {
-        _candidate = candidate; _catalog = catalog; _leases = leases; _software = software;
+        _candidate = candidate; _catalog = catalog; _leases = leases; _modules = modules; _software = software;
         _tooling = candidate.ToolingSource; _candidateBinding = candidate.BindingSha256;
         _binding = WitnessedRecoveryCodec.Digest(new {
             domain = WitnessedProcessCatalog.Domain, tooling = _tooling, candidateBinding = _candidateBinding,
+            modules = modules.Descriptors.OrderBy(x => x.Role, StringComparer.Ordinal)
+                .Select(x => new { x.Role, x.AssemblyName, x.Mvid }).ToArray(),
             identities = leases.OrderBy(x => x.Identity.LogicalId, StringComparer.Ordinal).Select(x => new {
                 x.Identity.LogicalId, kind = (int)x.Identity.Kind, x.Identity.VolumeSerialNumber,
                 x.Identity.FileIndex, x.Identity.Length, x.Identity.LastWriteFileTime, x.Identity.Attributes, x.Identity.Sha256,
@@ -113,27 +118,33 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
                 expectedAssemblyRoot, StringComparison.Ordinal))
             throw new GateS2Exception("witnessed_process_running_root_mismatch");
         return Open(WitnessedArtifactCandidate.OpenCurrent(full, expected, observed, diagnostics),
-            () => WitnessedProcessCatalog.Current(full), new WitnessedCandidateIdentityReader(diagnostics), false, null, diagnostics);
+            modules => WitnessedProcessCatalog.Current(full, modules), () => WitnessedModuleAssociation.Current(full),
+            new WitnessedCandidateIdentityReader(diagnostics), false, null, diagnostics);
     }
     internal static WitnessedProcessSession PrepareForSoftwareVerification(string root, RecoveryCardStore store,
         WitnessedToolingSource tooling, IFixedFileIdentityReader candidateReader,
         IFixedFileIdentityReader processReader, IFixedProcessRunner runner,
-        WitnessedNamespaceDiagnostics? diagnostics = null)
+        WitnessedNamespaceDiagnostics? diagnostics = null,
+        IReadOnlyList<WitnessedModuleDescriptor>? moduleDescriptors = null)
     {
         WitnessedProcessCatalog.RequireSoftwareRoot(root, store);
         return Open(WitnessedArtifactCandidate.OpenForSoftwareVerification(root, store, tooling, tooling, candidateReader, diagnostics),
-            () => WitnessedProcessCatalog.Software(root, store), processReader, true, runner, diagnostics);
+            modules => WitnessedProcessCatalog.Software(root, store, modules),
+            () => WitnessedModuleAssociation.ForSoftwareVerification(root, store, moduleDescriptors),
+            processReader, true, runner, diagnostics);
     }
     // Private construction callback only; neither command, action nor catalog is caller-selected.
     private static WitnessedProcessSession Open(WitnessedArtifactCandidate candidate,
-        Func<WitnessedProcessCatalog> createCatalog, IFixedFileIdentityReader reader, bool software, IFixedProcessRunner? runner,
+        Func<WitnessedModuleAssociation, WitnessedProcessCatalog> createCatalog,
+        Func<WitnessedModuleAssociation> createModules, IFixedFileIdentityReader reader, bool software, IFixedProcessRunner? runner,
         WitnessedNamespaceDiagnostics? diagnostics)
     {
         List<IFixedFileIdentityLease> leases = [];
         diagnostics?.Mark(NamespaceObservationStage.ProcessOpen);
         try
         {
-            var catalog = createCatalog();
+            var modules = createModules();
+            var catalog = createCatalog(modules);
             foreach (var path in catalog.Paths.OrderBy(x => x.Kind == FixedBindingPathKind.ExactDirectoryMembership ? 0 : 1))
             {
                 IFixedFileIdentityLease lease;
@@ -148,7 +159,13 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
                     !lease.ConfirmCurrent()) throw new GateS2Exception("witnessed_process_identity_invalid");
             }
             diagnostics?.Mark(NamespaceObservationStage.ProcessConfirm);
-            return new(candidate, catalog, leases, software, runner);
+            modules.RequireHeldMetadata(leases, () => {
+                candidate.RequireCurrent();
+                foreach (var lease in leases)
+                    if (lease.IsBreakRequested || !lease.ConfirmCurrent())
+                        throw new GateS2Exception("witnessed_module_custody_invalid");
+            });
+            return new(candidate, catalog, leases, modules, software, runner);
         }
         catch
         {
@@ -178,7 +195,8 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
         processFileCount = _leases.Count(x => x.Identity.Kind == FixedBindingPathKind.File),
         namespaceCount = _leases.Count(x => x.Identity.Kind == FixedBindingPathKind.ExactDirectoryMembership),
         liveAdmission = false, approvalIssued = false, childExecuted = false,
-        sourceBuildProvenanceVerified = false, signatureVerified = false,
+        moduleFileAssociation = "path_and_mvid", moduleScope = "four_product_assemblies", moduleCount = 4,
+        loadedImageBytesVerified = false, sourceBuildProvenanceVerified = false, signatureVerified = false,
     };
     internal void ArmForSoftwareVerification(RecoveryCardStore store, WitnessedFirstSoundBinding binding)
     {
@@ -245,6 +263,7 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
             (AllLeases.FirstOrDefault(x => x.IsBreakRequested)?.Identity.LogicalId ?? "unknown"));
         try
         {
+            _modules.RequireLoadedCurrent();
             _candidate.RequireCurrent();
             foreach (var lease in AllLeases)
                 if (lease.IsBreakRequested || !lease.ConfirmCurrent())
@@ -273,12 +292,52 @@ internal sealed class WitnessedProcessSession : IFirstSoundSoftwareSession, IFix
     }
     private void ReleaseResources()
     {
-        if (_released || _quarantined || _inFlight) return;
+        if (_released || _quarantined || _inFlight || _ownershipReaders != 0) return;
         _released = true;
         foreach (var registration in _registrations) registration.Unregister();
         foreach (var lease in _leases.AsEnumerable().Reverse()) lease.Dispose();
         _candidate.Dispose();
         // Keep the aggregate token valid for a concurrently finishing runner/Dispose.
+    }
+    // Read-only native capture borrows actual session custody, never a caller digest or token.
+    internal OwnershipBorrow BorrowForOwnership(bool native)
+    {
+        return new OwnershipBorrow(this, native);
+    }
+    internal sealed class OwnershipBorrow : IDisposable
+    {
+        private readonly WitnessedProcessSession _owner;
+        private bool _disposed;
+        internal OwnershipBorrow(WitnessedProcessSession owner, bool native)
+        {
+            _owner = owner;
+            lock (owner._gate)
+            {
+                if (owner._software == native) throw new GateS2Exception("witnessed_ownership_process_origin_invalid");
+                owner.RequireCurrent(); owner._ownershipReaders++;
+            }
+        }
+        internal T Publish<T>(Func<T> create)
+        {
+            lock (_owner._gate)
+            {
+                if (_disposed) throw new GateS2Exception("witnessed_ownership_borrow_disposed");
+                _owner.RequireCurrent();
+                T result = create();
+                _owner.RequireCurrent();
+                return result;
+            }
+        }
+        internal void RequireCurrent() => Publish(() => true);
+        public void Dispose()
+        {
+            lock (_owner._gate)
+            {
+                if (_disposed) return;
+                _disposed = true; _owner._ownershipReaders--;
+                if (_owner._disposed) _owner.ReleaseResources();
+            }
+        }
     }
     private static ProcessExecutionResult Reject(FixedProcessRequest request, bool alive = false, bool uncertain = false, bool mayHaveRun = false)
     {

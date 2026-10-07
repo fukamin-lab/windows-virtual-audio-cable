@@ -6,11 +6,11 @@ internal static class WitnessedOwnershipBridgeSelfTests
 {
     private const string RunId = "12345678-1234-4abc-8def-1234567890ab";
     private static readonly byte[] Key = new byte[32];
-    internal static bool Run(RecoveryCardStore store)
+    internal static bool Run(RecoveryCardStore store, string root)
     {
         return NativeOriginAndFreeze(store) && FrameFailures() && PreparationFailures(store) &&
             StableReads(store) && TargetAndOrdinaryFailures(store) && QueryFailures(store) &&
-            InputFailures(store) && SerializedDisposal(store);
+            InputFailures(store) && SerializedDisposal(store) && BoundProcessLifetime(store, root);
     }
 
     private static DefaultRoleObservation[] Defaults() =>
@@ -55,10 +55,11 @@ internal static class WitnessedOwnershipBridgeSelfTests
     {
         internal OwnershipControlRead[] Values = Targets();
         internal int Reads, Disposes, ThrowAt, RejectAt;
+        internal Action<int>? OnRead;
         internal OwnershipControlRead[]? ChangedAtSecond;
         public bool TryRead(out IReadOnlyList<OwnershipControlRead> controls)
         {
-            Reads++; controls = default!;
+            Reads++; controls = default!; OnRead?.Invoke(Reads);
             if (ThrowAt == Reads) throw new InvalidOperationException("software_target_query_failure");
             if (RejectAt == Reads) return false;
             controls = Reads == 2 && ChangedAtSecond is not null ? ChangedAtSecond : Values;
@@ -102,8 +103,55 @@ internal static class WitnessedOwnershipBridgeSelfTests
         controls[0] = controls[0] with { ExactVolume = 0.01 };
         var preparation = Prepare(store, frame);
         return frame.SameState(Frame()) && !preparation.NativeCaptured &&
-            !WitnessedS2OwnershipReader.TryOpenNative(RunId, "oem42.inf", preparation, Key, out var native) &&
+            !WitnessedS2OwnershipReader.TryOpenNative(RunId, "oem42.inf", preparation, null!, Key, out var native) &&
             native is null && preparation.EndpointIds.Contains("ORDINARY-DISABLED");
+    }
+
+    private static bool BoundProcessLifetime(RecoveryCardStore store, string root)
+    {
+        string fixture = Path.Combine(root, "candidate-profile");
+        WitnessedProcessSession Process(WitnessedProcessSessionSelfTests.Reader files) =>
+            WitnessedProcessSession.PrepareForSoftwareVerification(fixture, store,
+                new(SelfTests.SourceCommit, SelfTests.SourceTree), new WitnessedProcessSessionSelfTests.Reader(),
+                files, new WitnessedProcessSessionSelfTests.Runner());
+        WitnessedOwnershipPreparation Preparation(WitnessedProcessSession process)
+        {
+            var frame = Frame(); var time = DateTimeOffset.UtcNow.AddSeconds(-1);
+            return WitnessedOwnershipPreparation.ForSoftwareVerification(store, frame, time, frame,
+                time.AddMilliseconds(100), process);
+        }
+        WitnessedS2OwnershipReader Open(WitnessedOwnershipPreparation prep, WitnessedProcessSession process,
+            FakeLease lease, FakeAudio audio) => WitnessedS2OwnershipReader.ForSoftwareVerification(store,
+                RunId, "oem42.inf", prep, Key, lease, audio, process);
+        using var a = Process(new()); using var b = Process(new());
+        var prepA = Preparation(a); var rejectedLease = new FakeLease(); using var rejectedAudio = new FakeAudio();
+        if (!Rejected(() => Open(prepA, b, rejectedLease, rejectedAudio)) || rejectedLease.Disposes != 1 ||
+            rejectedLease.Reads != 0 || !Rejected(() => WitnessedOwnershipPreparation.CaptureNative(a))) return false;
+        using (var stableAudio = new FakeAudio())
+        using (var stable = Open(prepA, a, new(), stableAudio))
+            if (!stable.TryRead(out _)) return false;
+        var brokenFiles = new WitnessedProcessSessionSelfTests.Reader(); using var broken = Process(brokenFiles);
+        var brokenLease = new FakeLease { OnRead = count => { if (count == 3) brokenFiles.Break(); } };
+        using (var brokenAudio = new FakeAudio())
+        using (var reader = Open(Preparation(broken), broken, brokenLease, brokenAudio))
+        {
+            if (reader.TryRead(out var result) || result is not null) return false;
+            int reads = brokenLease.Reads;
+            if (reader.TryRead(out result) || result is not null || brokenLease.Reads != reads) return false;
+        }
+        var heldFiles = new WitnessedProcessSessionSelfTests.Reader(); using var held = Process(heldFiles);
+        using var blockedAudio = new FakeAudio { BlockFirst = true };
+        var heldLease = new FakeLease(); using var blockedReader = Open(Preparation(held), held, heldLease, blockedAudio);
+        var task = Task.Run(() => { bool ok = blockedReader.TryRead(out var result); return (ok, result); });
+        if (!blockedAudio.Entered.Wait(TimeSpan.FromSeconds(5))) { blockedAudio.Release.Set(); return false; }
+        held.Dispose();
+        bool retained = heldFiles.Leases.All(x => !x.Disposed);
+        blockedAudio.Release.Set();
+        if (!task.Wait(TimeSpan.FromSeconds(5))) return false;
+        if (!retained || task.Result.ok || task.Result.result is not null || heldFiles.Leases.Any(x => !x.Disposed)) return false;
+        int captures = heldLease.Reads;
+        return !blockedReader.TryRead(out _) && heldLease.Reads == captures &&
+            Rejected(() => Preparation(held));
     }
 
     private static bool FrameFailures()

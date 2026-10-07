@@ -52,47 +52,56 @@ internal sealed class WitnessedS2OwnershipReader : IDisposable
     private readonly WitnessedOwnershipPreparation _preparation;
     private readonly IObservedOwnershipLease _lease;
     private readonly IOwnershipAudioSnapshotReader _audio;
+    private readonly WitnessedProcessSession? _process;
     private IReadOnlyList<OwnershipControlRead>? _initialBindings;
     private bool _revoked, _disposed;
     internal string FailureReason { get; private set; } = "none";
     private WitnessedS2OwnershipReader(WitnessedOwnershipPreparation preparation,
         IObservedOwnershipLease lease, IOwnershipAudioSnapshotReader audio)
-    { _preparation = preparation; _lease = lease; _audio = audio; }
+    { _preparation = preparation; _lease = lease; _audio = audio; _process = preparation.ProcessSession; }
 
     internal static bool TryOpenNative(string runId, string acquiredPublishedInf,
-        WitnessedOwnershipPreparation preparation, ReadOnlySpan<byte> key,
+        WitnessedOwnershipPreparation preparation, WitnessedProcessSession process, ReadOnlySpan<byte> key,
         out WitnessedS2OwnershipReader reader)
     {
         reader = default!; WitnessedOwnershipReader? native = null;
+        WitnessedProcessSession.OwnershipBorrow? custody = null;
         try
         {
             RequireInput(runId, acquiredPublishedInf, key);
             WitnessedRecoveryCodec.RequireFresh(preparation.CapturedAtUtc);
-            if (!preparation.NativeCaptured) return false;
+            if (!preparation.NativeCaptured || !ReferenceEquals(preparation.ProcessSession, process)) return false;
+            custody = process.BorrowForOwnership(native: true);
             if (!WitnessedOwnershipReader.TryOpenNative(runId, acquiredPublishedInf, preparation.Defaults,
                     preparation.EndpointIds, key, out native, out _)) return false;
-            reader = new(preparation, new NativeLease(native), new NativeAudioReader());
+            reader = custody.Publish(() => new WitnessedS2OwnershipReader(preparation,
+                new NativeLease(native!), new NativeAudioReader()));
             native = null; return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
-        finally { native?.Dispose(); }
+        finally { try { native?.Dispose(); } finally { custody?.Dispose(); } }
     }
 
     internal static WitnessedS2OwnershipReader ForSoftwareVerification(RecoveryCardStore store,
         string runId, string acquiredPublishedInf, WitnessedOwnershipPreparation preparation,
-        ReadOnlySpan<byte> key, IObservedOwnershipLease lease, IOwnershipAudioSnapshotReader audio)
+        ReadOnlySpan<byte> key, IObservedOwnershipLease lease, IOwnershipAudioSnapshotReader audio,
+        WitnessedProcessSession? process = null)
     {
         bool transferred = false;
+        WitnessedProcessSession.OwnershipBorrow? custody = null;
         try
         {
-            if (!store.IsSyntheticTestStore || preparation.NativeCaptured)
+            if (!store.IsSyntheticTestStore || preparation.NativeCaptured ||
+                !ReferenceEquals(preparation.ProcessSession, process))
                 throw new GateS2Exception("unsafe_synthetic_root");
             RequireInput(runId, acquiredPublishedInf, key);
             WitnessedRecoveryCodec.RequireFresh(preparation.CapturedAtUtc);
-            var reader = new WitnessedS2OwnershipReader(preparation, lease, audio);
+            custody = process?.BorrowForOwnership(native: false);
+            var reader = custody is null ? new WitnessedS2OwnershipReader(preparation, lease, audio)
+                : custody.Publish(() => new WitnessedS2OwnershipReader(preparation, lease, audio));
             transferred = true; return reader;
         }
-        finally { if (!transferred) lease.Dispose(); }
+        finally { try { if (!transferred) lease.Dispose(); } finally { custody?.Dispose(); } }
     }
 
     private static void RequireInput(string runId, string publishedInf, ReadOnlySpan<byte> key)
@@ -112,11 +121,12 @@ internal sealed class WitnessedS2OwnershipReader : IDisposable
             if (_disposed || _revoked) return false;
             try
             {
-                var first = ReadTargets();
-                var ordinaryFirst = _audio.Capture();
-                var middle = ReadTargets();
-                var ordinarySecond = _audio.Capture();
-                var last = ReadTargets();
+                using var custody = _process?.BorrowForOwnership(native: _preparation.NativeCaptured);
+                var first = ReadTargets(); custody?.RequireCurrent();
+                var ordinaryFirst = _audio.Capture(); custody?.RequireCurrent();
+                var middle = ReadTargets(); custody?.RequireCurrent();
+                var ordinarySecond = _audio.Capture(); custody?.RequireCurrent();
+                var last = ReadTargets(); custody?.RequireCurrent();
                 if (!SameControls(first, middle) || !SameControls(middle, last))
                     return Revoke("witnessed_ownership_target_changed_during_capture");
                 if (!_preparation.MatchesOrdinary(ordinaryFirst, first) ||
@@ -125,7 +135,8 @@ internal sealed class WitnessedS2OwnershipReader : IDisposable
                 if (_initialBindings is not null && !SameBindings(_initialBindings, last))
                     return Revoke("witnessed_ownership_identity_changed");
                 _initialBindings ??= Array.AsReadOnly(last.ToArray());
-                readback = new(last); return true;
+                readback = custody is null ? new(last) : custody.Publish(() => new WitnessedOwnershipReadback(last));
+                return true;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             { return Revoke("witnessed_ownership_read_failure"); }

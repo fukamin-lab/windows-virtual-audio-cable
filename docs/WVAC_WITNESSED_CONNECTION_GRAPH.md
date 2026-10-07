@@ -170,14 +170,41 @@ The output is a separate read-only observation, with no conversion to existing
 `WitnessedDriverOwnership`, journal target evidence, signature evidence, setter ports or a token.
 Native preparation/COM ownership was not invoked; tests use synthetic stores and fake read-only
 ports. Preparation is process-local and cannot currently be durably authenticated across reboot.
-The current process catalog binds the child/runtime closure, not executing S2 or the new in-process
-LiveAudio reference. This module provenance and durable preparation binding remain explicit
-production blockers, separate from signature verification and privileged security/recovery facts.
+At the initial bridge slice the catalog held the child/runtime closure only. The next module-file
+association slice adds the four product DLLs in S2 output, as described below. Complete executing-code/
+source-build provenance and durable preparation remain blockers alongside signatures and privileged
+security/recovery facts.
 
 The existing S2 setter protocol fixes scalar0.25 while old `IsVolumeReady` requires unmuted >=0.99.
 Old shared PCM integrity requires measured gain0.995..1.005. The API scalar does not establish actual
 signal gain, so a new fixed witnessed child/volume/signal contract remains an independent unresolved
 edge. Do not project volume-ready=true, change legacy hashes, or infer real PCM compatibility.
+
+## Four product module file association source — 2026-10-07
+
+Fixed typeof references bind S2 (the entry assembly), in-process LiveAudio, ProofOperator and
+ProtectedReceipts to exact DLL locations under S2 Release output. Non-dynamic Default context,
+non-collectible single-module loaded metadata is compared to held-file bounded PE name/MVID.
+Namespace custody is acquired first and remains continuous; ancestor/file handles and hashes are
+retained. The V2 process binding includes fixed roles, metadata and file identities. The child
+LiveAudio copy is a separate role/closure. Caller-selected assembly/path/loading is absent.
+
+Native preparation and ownership now require the same non-synthetic session object. Read-only
+borrows span native capture and partial-acquisition cleanup. Break/Dispose rejects publication and
+keeps session resources until captures finish. Synthetic tests cover invalid roles/loaded descriptors/
+PE metadata/hash, cleanup, different-byte digests, origin/session mismatch, late break and Dispose
+races. Native association/audio acquisition remains NOT_EXECUTED.
+
+This association is limited to path/name/MVID and four product files. loadedImageBytesVerified,
+sourceBuildProvenanceVerified, signatureVerified and liveAdmission remain false. Complete executing-
+code provenance, durable authenticated preparation, signatures, privileged forward/recovery readers
+and the fixed quarter-volume PCM contract remain unresolved. A matching MVID or Git claim cannot
+supply one of those missing edges.
+
+The current RunAsync terminal path permanently revokes its session even after normal child completion.
+Consequently same-session post-child ownership/restore readback is still unavailable. That lifecycle
+must receive a separate reviewed contract before live integration; do not relax revocation or use a
+replacement session/digest as an implicit continuation of old custody.
 
 ## Next acceptance unit
 
@@ -213,7 +240,8 @@ or approval-review/policy cause, change a guard, or switch execution routes. Pre
 action until its cause/capability is established. Module/source provenance is an independent next
 source unit and can proceed while the fixture-start issue is diagnosed.
 
-Complete durable preparation binding and executing S2/module provenance, add signature verification
+Complete durable preparation binding and executing-code/source-build provenance beyond the four-file
+association, add signature verification
 and fresh privileged preparation readers, and define the witnessed
 quarter-volume child/signal contract before narrow platform execution/recovery actions.
 The current catalog/read-only session prepare and synthetic token/custody matrix are implemented;

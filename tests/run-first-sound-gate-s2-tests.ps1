@@ -166,7 +166,9 @@ try {
         $report.systemMutated -eq $false -and
         $report.realOperationsPerformed -eq $false -and
         $report.details.realRecoveryCardCreated -eq $false -and
-        $report.details.namespaceFixtureSyntheticMatrix -eq $true
+        $report.details.namespaceFixtureSyntheticMatrix -eq $true -and
+        $report.details.witnessedModuleAssociationSyntheticMatrix -eq $true -and
+        $report.details.witnessedOwnershipBridgeSyntheticMatrix -eq $true
 }
 catch {
     $valid = $false

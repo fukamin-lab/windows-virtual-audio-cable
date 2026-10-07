@@ -15,6 +15,10 @@ internal static class WitnessedProcessSessionSelfTests
         Directory.CreateDirectory(output);
         File.WriteAllBytes(Path.Combine(output, "Wvac.LiveAudio.exe"), []);
         File.WriteAllBytes(Path.Combine(output, "Wvac.LiveAudio.dll"), []);
+        string moduleOutput = WitnessedModuleAssociation.Output(fixture);
+        Directory.CreateDirectory(moduleOutput);
+        foreach (var descriptor in WitnessedModuleAssociation.SoftwareDescriptors(fixture))
+            File.WriteAllBytes(descriptor.Path, []);
         string foreign = Path.Combine(output, "foreign.dll");
         var raceCandidate = new Reader(); var raceProcess = new Reader();
         var raceNames = new Namespaces(foreign);
@@ -197,11 +201,13 @@ internal static class WitnessedProcessSessionSelfTests
         ExpectFailure(() => AudioSnapshot.WitnessedBaseline(defaults, [controls[0] with { ExactVolume = double.NaN }, controls[1]]));
         ExpectFailure(() => AudioSnapshot.WitnessedBaseline([.. defaults[..5], defaults[0]], controls));
     }
-    private sealed class Reader(string mode = "ok") : IFixedFileIdentityReader
+    internal sealed class Reader(string mode = "ok") : IFixedFileIdentityReader
     {
         internal List<Lease> Leases = [];
         internal bool Late => mode == "late";
         internal bool ReadAfterDispose;
+        internal bool ExtraModuleByte;
+        internal Action? OnContentRead;
         internal bool BreakWhenCapture;
         private readonly CancellationTokenSource _break = new();
         internal void Break() => _break.Cancel();
@@ -211,13 +217,17 @@ internal static class WitnessedProcessSessionSelfTests
             bool file = path.Kind == FixedBindingPathKind.File;
             var candidate = file && path.LogicalId.StartsWith("witnessed-candidate/file/", StringComparison.Ordinal)
                 ? WitnessedArtifactCandidateProfile.Files.Single(x => path.LogicalId == "witnessed-candidate/file/" + x.Path) : null;
+            byte[]? content = file && path.LogicalId.StartsWith("witnessed/modules/", StringComparison.Ordinal)
+                ? WitnessedModuleAssociationSelfTests.BytesForRole(path.LogicalId.Split('/')[^1], mode) : null;
+            if (content is not null && mode == "module_pe") content = [1, 2, 3];
+            if (content is not null && ExtraModuleByte) content = [.. content, 17];
             var identity = new FixedFileIdentity(path.LogicalId, path.Kind, 1, (ulong)Leases.Count + 1,
-                candidate?.Bytes ?? 10, 1, (file ? 0u : (uint)FileAttributes.Directory) |
+                candidate?.Bytes ?? content?.Length ?? 10, 1, (file ? 0u : (uint)FileAttributes.Directory) |
                 (mode == "reparse" ? (uint)FileAttributes.ReparsePoint : 0),
-                candidate?.Sha256 ?? (mode == "namespace" ? new('f', 64) : path.ExpectedMembershipSha256 ?? new('a', 64)));
-            var lease = new Lease(this, identity, mode == "hash"); Leases.Add(lease); return lease;
+                candidate?.Sha256 ?? (content is not null ? RecoveryCard.Sha256Hex(content) : mode == "namespace" ? new('f', 64) : path.ExpectedMembershipSha256 ?? new('a', 64)));
+            var lease = new Lease(this, identity, mode == "hash", content, mode); Leases.Add(lease); return lease;
         }
-        internal sealed class Lease(Reader owner, FixedFileIdentity identity, bool invalid) : IFixedFileIdentityLease
+        internal sealed class Lease(Reader owner, FixedFileIdentity identity, bool invalid, byte[]? content, string mode) : IFixedFileContentLease
         {
             internal bool Disposed;
             private int _confirmations;
@@ -230,6 +240,13 @@ internal static class WitnessedProcessSessionSelfTests
                     if (owner.BreakWhenCapture) owner.Break();
                     return invalid || (owner.Late && _confirmations > 1) || owner.BreakWhenCapture ? _completion : null;
                 }
+            }
+            public byte[] ReadVerifiedFileBytes(int maximumBytes)
+            {
+                if (Disposed || content is null || content.Length > maximumBytes || mode == "module_unavailable")
+                    throw new GateS2Exception("software_module_content_unavailable");
+                owner.OnContentRead?.Invoke();
+                return mode == "module_hash" ? [.. content, 1] : content.ToArray();
             }
             public FixedFileIdentity Identity => identity;
             public Task BreakRequested => Task.Delay(Timeout.Infinite, owner._break.Token);
@@ -256,7 +273,7 @@ internal static class WitnessedProcessSessionSelfTests
             public void Dispose() => owner.Disposals++;
         }
     }
-    private sealed class Runner(string mode = "pass") : IFixedProcessRunner
+    internal sealed class Runner(string mode = "pass") : IFixedProcessRunner
     {
         internal WitnessedProcessSession? Session;
         internal FixedProcessRequest? Request;

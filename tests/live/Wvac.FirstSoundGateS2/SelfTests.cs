@@ -50,6 +50,7 @@ internal static class SelfTests
         bool witnessedProcessMatrix = false;
         bool witnessedOwnershipBridgeMatrix = false;
         bool namespaceFixtureMatrix = false;
+        bool witnessedModuleAssociationMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -234,7 +235,8 @@ internal static class SelfTests
             witnessedArtifactCandidateMatrix = WitnessedArtifactCandidateSelfTests.Run(store, root);
             witnessedRecoveryMatrix = WitnessedRecoverySelfTests.Run(store, root);
             witnessedProcessMatrix = WitnessedProcessSessionSelfTests.Run(store, root);
-            witnessedOwnershipBridgeMatrix = WitnessedOwnershipBridgeSelfTests.Run(store);
+            witnessedModuleAssociationMatrix = WitnessedModuleAssociationSelfTests.Run(store, root);
+            witnessedOwnershipBridgeMatrix = WitnessedOwnershipBridgeSelfTests.Run(store, root);
             NamespaceFixtureSelfTests.Run();
             namespaceFixtureMatrix = true;
 
@@ -247,7 +249,7 @@ internal static class SelfTests
                           staleRevisionRejected && l0ActionPlannerMatrix &&
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
                           ownerVerifiedApprovalMatrix && witnessedConnectionMatrix && witnessedArtifactCandidateMatrix &&
-                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedOwnershipBridgeMatrix && namespaceFixtureMatrix &&
+                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && namespaceFixtureMatrix &&
                           cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
@@ -276,6 +278,7 @@ internal static class SelfTests
                 witnessedArtifactCandidateSyntheticMatrix = witnessedArtifactCandidateMatrix,
                 witnessedRecoverySyntheticMatrix = witnessedRecoveryMatrix,
                 witnessedProcessSyntheticMatrix = witnessedProcessMatrix,
+                witnessedModuleAssociationSyntheticMatrix = witnessedModuleAssociationMatrix,
                 witnessedOwnershipBridgeSyntheticMatrix = witnessedOwnershipBridgeMatrix,
                 namespaceFixtureSyntheticMatrix = namespaceFixtureMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
