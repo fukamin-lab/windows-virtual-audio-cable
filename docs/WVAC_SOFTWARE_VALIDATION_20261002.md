@@ -1,5 +1,52 @@
 # WVAC software作業結果 — 2026-10-08更新
 
+## 2026-10-08 held loader configuration syntax
+
+**HELD CONFIG SYNTAX SOURCE IMPLEMENTED / EFFECTIVE CLR POLICY UNRESOLVED / NATIVE COLLECTOR
+NOT_CONNECTED**. Incoming permission profile, PRIVATE repository, local/live branch HEAD and tree
+matched `bfcbd86e`. Canonical dirty status remained hash-identical. Incoming source/output/evidence,
+40 driver inputs, six unsigned artifacts and unexecuted helper hashes matched before editing.
+
+The independent custody now reads its already-held application/machine config bytes during acquisition
+only. A bounded immutable structural inventory retains XML element/parent positions, namespace kinds
+and hashes, attribute/content lengths and hashes, unknown/duplicate sections and external-reference
+syntax. It never follows references, activates sections or evaluates effective CLR binding policy.
+DTD/resolver are disabled; malformed/oversized inputs or broken custody reject the whole preparation.
+Both config observations join manifest/file identities in the V3 custody digest. Publication reuses
+the frozen inventory. Publisher policy/host override inputs, loaded selection and NI eligibility are
+explicitly unproven. Existing FirstSound pin/domain and disabled A1/L0 composition remain unchanged.
+
+One Astra read-only actual-diff review found a P2: namespace URIs reappeared as raw expanded-name
+values despite hashing xmlns attributes. Parent replaced both element/attribute namespaces with fixed
+kinds plus hashes, added URI-serialization/hash-change tests, and classified wrong-namespace loader
+sections as unsupported. The one repair follow-up found no remaining blocking findings. Reviewer
+performed no build/test/native probe. Parent executed the following final repaired evidence:
+
+- canonical Release build: zero warnings/errors;
+- full S2: PASS, including `securityLoaderInputSyntaxSyntheticMatrix=true`, existing fake custody/
+  manifest/recovery/namespace matrices, and verified normal owned-temp cleanup;
+- Core196/196 and nearby source contracts7/7: PASS;
+- current rebuilt ProofOperator software selftest: PASS, gate/forward/system-mutation flags false.
+
+The earlier isolated custody matrix passed before namespace repair; the final repaired matrix was
+verified by full S2. Referenced DLL bytes changed and generated informational versions name the build
+parent `bfcbd86e`; this is not proof of the only byte difference or full source-build/loaded-image
+provenance. Driver/helper source was unaffected and those artifacts were not rebuilt.
+
+The ordinary existing read-only readiness reader reported target device/package/service/store0,
+legacy certificate-family read success/count0, HVCI configured/running and strict KMCI true, runtime
+TESTSIGNING false, pending reboot true with three non-WVAC rename pairs. Secure Boot/BitLocker reads
+failed; separate fixed BCD enum ended1. Privileged security baseline, historical standalone key
+absence and four-role/six-default/ordinary-audio evidence remain unknown/unacquired. Current x64
+kernel read reported10.0.26200.0. A separate ordinary config-file inventory was read, without claiming
+actual held custody or effective policy. It was not a dedicated getter/native collector invocation.
+
+Evidence stays local/ignored in `out/current-security-loader-source-20261008/`. Dedicated security
+PrepareCurrent/getter/helper APIs, stopped native probes and driver/device/security/certificate/key/
+audio/reboot mutations were NOT_EXECUTED. No actual run/card or run-owned material was created.
+First Sound, recovery-material access and production admission remain NOT_PROVEN. Old unowned
+temporary roots are preserved; owned test roots completed their normal guarded cleanup.
+
 ## 2026-10-08 held CLR4 manifest candidate graph
 
 **HELD MANIFEST CANDIDATE GRAPH SOURCE IMPLEMENTED / CLR POLICY AND NATIVE IMAGE RESOLUTION

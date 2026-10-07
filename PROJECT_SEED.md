@@ -25,6 +25,10 @@
 > Framework64／GACのname/version/culture/token一致候補を物理file別に保持し、欠落・曖昧・未対応を分ける。
 > helperのMVID／hashとsource／builder hashは同じcustodyの観測であり、build provenanceではない。
 > CLR binding policy／実ロード／NGen適合性／native collectorは引き続き未証明・未接続である。
+> 同日のloader-input sliceで、同じ保持leaseのapp／machine config bytesを取得中だけ解析する不変観測を追加した。
+> XML構造と属性／本文hash、重複・未知要素・外部参照記載を有界保持し、構文位置と有効policyを区別する。
+> DTD／外部resolver／section実行／参照先探索は行わず、custody V3へconfig観測digestをbindする。
+> publisher policy入力／host override入力／policy適用・実ロード選択・NI適合性は固定falseのままである。
 > LiveAudio内に独立したnative 4-role所有権・変更前scalar/mute読取leaseをsource実装した。
 > 現物4端点・6既定・普通音声inventoryの非重複と保持identityを照合し、setterや署名証明を返さない。
 > S2にはnative自己取得の二重preparationと読取専用facadeを接続し、通常inventory・6既定・active音量を

@@ -23,6 +23,7 @@ test('partial security custody remains separate from collection and execution au
   const wrapper = fs.readFileSync(path.join(root, 'tests/run-first-sound-gate-s2-tests.ps1'), 'utf8');
   assert.match(wrapper, /witnessedSecurityCustodySyntheticMatrix -eq \$true/u);
   assert.match(wrapper, /securityManifestCandidateGraphSyntheticMatrix -eq \$true/u);
+  assert.match(wrapper, /securityLoaderInputSyntaxSyntheticMatrix -eq \$true/u);
   assert.match(wrapper, /securityDependencyClosureComplete -eq \$false/u);
   assert.match(wrapper, /nativeSecurityCollectorConnected -eq \$false/u);
 });
@@ -37,6 +38,15 @@ test('held manifest candidates cannot claim CLR loaded selection or build proven
   const publish = session.match(/private HeldSecurityInputs Publish\([\s\S]*?private void RequireBorrow/u)?.[0];
   assert.ok(publish);
   assert.doesNotMatch(publish, /\.Acquire\(|Directory\.Get|DirectoryInfo|OpenVerified|owner\.Hold/u);
+});
+
+test('held loader syntax cannot activate configuration or follow external inputs', () => {
+  const loader = source('WitnessedSecurityLoaderInputs.cs');
+  for (const claim of ['BindingPolicyResolved', 'PublisherPolicyInputsAcquired', 'HostOverrideInputsAcquired',
+    'ActualLoadedSelectionVerified', 'NativeImageEligibilityVerified']) assert.ok(loader.includes(`${claim} => false`));
+  assert.match(loader, /DtdProcessing = DtdProcessing\.Prohibit, XmlResolver = null/u);
+  assert.doesNotMatch(loader, /Assembly\.Load|Process\.Start|ConfigurationManager|File\.Read|DirectoryInfo|OpenVerified|HttpClient|COMPLUS_/u);
+  assert.match(source('WitnessedSecurityCustodySession.cs'), /loaderInputsSha256 = owner\._loader\.Sha256/u);
 });
 
 test('public security custody test uses synthetic roots and retains strict claim limits', () => {

@@ -139,7 +139,7 @@ nodes. Existing five-seed multiversion/architecture rejection is unchanged. Limi
 Existing 512-file/128-namespace/8192-entry budgets also apply. Exceeding a budget rejects the whole
 preparation and unwinds retained leases; no truncated graph is published as complete.
 
-The immutable graph digest joins the independent `WVAC_SECURITY_INPUT_CUSTODY_V2` binding. Publication
+The immutable graph digest joins the independent custody binding (V2 initially, V3 with loader inputs below). Publication
 does not acquire more files or explore the filesystem. Helper file identity/MVID/hash and held producer
 source/build-script hashes are co-observations in the same custody only. They are not compiler-output
 provenance, signature verification or actual child image association. Changed bytes with the same name
@@ -155,6 +155,41 @@ not select NI bytes; runtime/configuration/dependency/security eligibility remai
 The collector/Job/stop/origin issuer and MI/BCD/provider boundaries remain disconnected. The existing
 synthetic custody command/full wrapper includes `securityManifestCandidateGraphSyntheticMatrix`;
 there is no new current-machine command or relaxation of the native STOP/live gates.
+
+## Held loader configuration syntax — 2026-10-08
+
+`WitnessedSecurityLoaderInputs` observes the two already-held PowerShell application and Framework64
+machine config files through their original verified file leases, during acquisition only. It binds
+each logical file identity and exact byte digest, ordered XML element/parent structure, namespace kind/hash,
+attribute names/value lengths/digests, and content-node type/length/digest. Attribute and content values
+are not published as raw strings. Comments/whitespace and sections outside the loader scope remain
+accounted for; the file digest binds the complete original bytes, including encoding and markup.
+
+The classifier recognizes only documented structural positions for startup/runtime and asm.v1 binding
+directives. It does not validate attribute semantics, apply `appliesTo`, redirect versions, determine
+precedence or resolve paths. Missing and duplicate loader sections remain distinguishable; unknown or
+misplaced loader elements remain unsupported syntax. External-reference attributes are counted but
+never followed. Namespace declarations are retained as attribute digests; namespace URIs in expanded
+names are also stored as fixed kinds plus hashes, including unknown URIs. Classification uses only the
+fixed namespace kind and local name ([runtime assemblyBinding schema](https://learn.microsoft.com/en-us/dotnet/framework/configure-apps/file-schema/runtime/assemblybinding-element-for-runtime)).
+
+XML is read from held bytes with DTD prohibited and no resolver. No configuration section is activated,
+assembly loaded, environment changed, compiler invoked, filesystem target explored or URL fetched.
+Each config is limited to 1 MiB bytes/decoded characters, 4096 elements, 16384 attributes, 8192 content
+nodes, depth below32 and 8192 characters/value. Both fixed documents must finish with matching held
+length/hash and final custody confirmation. Failure rejects the whole preparation and unwinds it;
+there is no partial success. The immutable syntax digest joins manifest/file identities in
+`WVAC_SECURITY_INPUT_CUSTODY_V3`. Publication reuses this object and does no config parsing or discovery.
+
+`BindingPolicyResolved`, `PublisherPolicyInputsAcquired`, `HostOverrideInputsAcquired`,
+`ActualLoadedSelectionVerified` and `NativeImageEligibilityVerified` remain fixed false. GAC publisher
+policy resources, host/AppDomain configuration overrides, framework unification, load history/context,
+codebase/probing decisions and native-image eligibility remain unresolved. CLR configuration precedes
+and interacts with those choices; an empty runtime section cannot prove policy absence
+([CLR binding](https://learn.microsoft.com/en-us/dotnet/framework/deployment/how-the-runtime-locates-assemblies),
+[assembly unification](https://learn.microsoft.com/en-us/dotnet/framework/configure-apps/redirect-assembly-versions)).
+The existing synthetic custody command and full S2 wrapper require
+`securityLoaderInputSyntaxSyntheticMatrix=true`; no current-machine collector or origin issuer is connected.
 
 ## Dedicated security getter source — 2026-10-07
 
@@ -375,6 +410,19 @@ durable preparation/restart custody, signature/build provenance, privileged read
 signal contract remain unproven or unimplemented as described above.
 
 ## Next acceptance unit
+
+The next source slice is publisher-policy/host-override input accounting beyond the two held config
+syntax observations. Use held manifest identities and original selection namespaces to identify the
+bounded evidence needed for policy artifacts/resources, and consult the CLR4 official schema before
+implementing a fixed acquisition-only observation contract. Do not turn config syntax or one exact
+manifest candidate into effective-policy resolution, loaded selection or NI eligibility. Publisher
+policy and host override inputs are explicitly unacquired. Preserve the stopped native probes and do
+not connect a runner/token/origin/production path. MI/BCD providers, actual child/source-build evidence
+and independent Job/stop remain separate unfinished edges.
+Publisher policy assemblies may link a separate configuration file
+([publisher policy construction](https://learn.microsoft.com/en-us/dotnet/framework/configure-apps/how-to-create-a-publisher-policy)).
+Keep the current single-module manifest parser strict; any policy-specific artifact/resource custody
+requires a separate bounded contract rather than relaxing that parser or activating policy assemblies.
 
 The narrow completion diagnostic source now captures the first Win32 observation for the intermittent
 read-only runtime namespace revocation observed at source checkpoint

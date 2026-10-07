@@ -34,6 +34,13 @@ candidate expansion and no publication-time exploration. The same synthetic matr
 requires `securityManifestCandidateGraphSyntheticMatrix=true`. Missing/ambiguous/unsupported candidates
 remain explicit. One exact candidate is not actual CLR selection; policy, native-image eligibility,
 loaded child association and build provenance remain unverified. See the current connection graph.
+The same acquisition now observes the two already-held app/machine config byte streams as bounded,
+immutable XML syntax. It retains duplicate/unknown sections and external-reference syntax without
+following paths or activating configuration. Attribute/content values and namespace URIs are hashes;
+namespace kinds alone are used for structural classification. The V3 custody digest includes these
+observations. The existing command/full wrapper additionally requires
+`securityLoaderInputSyntaxSyntheticMatrix=true`. Publisher/host-override inputs, effective policy,
+loaded selection and NI eligibility remain unproven. No current-machine acquisition is exposed.
 Next complete the loader-policy/native-image/provider closure, actual child helper/source binding
 and independent Job/invocation-stop/native-origin boundary in source. Do not retry stopped probes.
 

@@ -22,10 +22,11 @@ internal static class WitnessedSecurityCustodySelfTests
         File(Path.Combine(project, "out/security-readback-native/Release/Wvac.SecurityReadback.Native.dll"), WitnessedModuleAssociationSelfTests.SecurityHelperBytes(name));
         foreach (var path in new[] { "tools/security-readback/SecurityReadbackNative.cs", "tools/Build-WvacSecurityReadbackNative.ps1" }) File(Path.Combine(project, path));
         foreach (var path in SecurityGetterSourceContract.WindowsFiles) File(Path.Combine(windows, path));
+        File(Path.Combine(windows, "System32/WindowsPowerShell/v1.0/powershell.exe.config"), System.Text.Encoding.UTF8.GetBytes("<configuration><runtime><AppContextSwitchOverrides value='fixture=true'/></runtime></configuration>"));
         File(Path.Combine(windows, "Microsoft.NET/Framework64/v4.0.30319/mscorlib.dll"),
             WitnessedSecurityManifestGraphSelfTests.Bytes("mscorlib", version: new Version(4, 0, 0, 0)));
         File(Path.Combine(windows, "System32/mi.dll"));
-        File(Path.Combine(windows, "Microsoft.NET/Framework64/v4.0.30319/Config/machine.config"));
+        File(Path.Combine(windows, "Microsoft.NET/Framework64/v4.0.30319/Config/machine.config"), System.Text.Encoding.UTF8.GetBytes("<configuration/>"));
         Directory.CreateDirectory(Path.Combine(windows, "Microsoft.NET/assembly/GAC_64"));
         foreach (var family in WitnessedSecurityCatalog.GacFamilies)
             File(Path.Combine(windows, "Microsoft.NET/assembly/GAC_MSIL", family, "v4.0_1.0.0.0__fixture", family + ".dll"),
@@ -38,6 +39,7 @@ internal static class WitnessedSecurityCustodySelfTests
         var path = Fixture(root, "good"); var reader = new Reader();
         RunNamespaceTests(store, root);
         WitnessedSecurityManifestGraphSelfTests.Run(store, root);
+        WitnessedSecurityLoaderInputsSelfTests.Run(store, root);
         using (var owner = WitnessedSecurityCustodySession.ForSoftwareVerification(path, store, reader))
         {
             using var borrow = owner.BorrowForRead(); var summary = borrow.Publish();
@@ -222,6 +224,12 @@ internal static class WitnessedSecurityCustodySelfTests
         }
         public byte[] ReadVerifiedFileBytes(int maximumBytes)
         {
+            if (_path.Path.EndsWith(".config", StringComparison.Ordinal))
+            {
+                if (_reader.Mode == "loader_break") _reader.Leases[0].Break();
+                if (_reader.Mode == "loader_read_throw") throw new IOException();
+                if (_reader.Mode == "loader_read_hash") return [9];
+            }
             if (_reader.Mode == "graph_break") _reader.Leases[0].Break();
             if (_reader.Mode is "read_borrow_dispose" or "read_owner_and_borrow_dispose")
             {
