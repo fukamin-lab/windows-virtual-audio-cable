@@ -44,6 +44,21 @@ certificate/key/reboot, audio preparation/setter or PCM action was executed. Exe
 provenance, durable native preparation binding, fixed quarter-volume child/signal contract,
 signatures, privileged preparation and live admission remain separate unfinished edges.
 
+At clean private source checkpoint `be159ec2a26a78bdb7e3271a355538acf5ceda8f`, tree
+`f625c6c2f30e9299d40757909eaf723551f1ec01`, one fixed read-only native invocation rejected custody.
+It captured `dotnet_runtime / 10.0.12 / ProcessConfirm`, successful GetOverlappedResult, returned24
+bytes and verified output: OriginalLevel3 -> NewLevel0, Flags1 (ACK_REQUIRED). MODES_PROVIDED was
+absent, so access/share modes were not interpreted. Capture was neither truncated nor unavailable.
+This establishes an observed oplock break response, not the initiating process, namespace change,
+continuous stability or a source/build mismatch. It also does not explain the earlier hostfxr6.0.35
+refusal. Preserve `native-completion-readback.json` and `native-completion-classification.json`;
+exit1 is the custody refusal, not a synthetic-test failure. No retry was performed and no live
+admission/card/child/audio/system action occurred. Tooling fields were parent-supplied bindings
+independently matched to then-clean private Git/remote state, not proof by the reader or executing
+module. Next cause investigation should use a fixed owned temporary fixture to distinguish the
+reader's own opens/confirmation from controlled namespace changes, without repeatedly querying the
+installed runtime or weakening permanent revocation. Executing-module provenance remains separate.
+
 ## 2026-10-07 S2 read-only ownership observation bridge
 
 **S2 READ-ONLY OWNERSHIP BRIDGE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

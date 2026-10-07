@@ -193,6 +193,13 @@ session failure disposal, preserves the first record, and checks existing custod
 collection. Collection stage is not the exact break time or actor. No completion means `not_observed`,
 not absence of a cause. A bounded new read-only observation may answer the new completion-status
 question; it cannot erase earlier refusals or grant admission. No retry-until-PASS policy is allowed.
+One invocation at clean private `be159ec` actually captured a verified24-byte completion for
+`dotnet_runtime / 10.0.12` during collection at ProcessConfirm: level3 ->0, Flags1 ACK_REQUIRED,
+with no MODES_PROVIDED. Custody was rejected. The actor/cause and any actual namespace mutation
+remain unknown. Do not infer an updater, source mismatch or self-break from those fields alone.
+Next use a bounded owned temporary fixture to isolate the influence of the reader's own directory/
+ancestor opens and ConfirmCurrent versus a controlled namespace change. Preserve the installed-
+runtime refusal and avoid another real-runtime invocation without a new fixed diagnostic question.
 
 Complete durable preparation binding and executing S2/module provenance, add signature verification
 and fresh privileged preparation readers, and define the witnessed
