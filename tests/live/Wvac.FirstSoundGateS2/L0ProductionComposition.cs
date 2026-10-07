@@ -38,6 +38,10 @@ internal interface IFirstSoundConnection
     L0PortReconciliation ReconcileRecovery(L0RecoveryOperation operation);
     string CollectFinalRestorationSample();
 }
+internal interface IWitnessedRecoveryConnection
+{
+    L0PortExecution ExecuteWitnessedRecovery(L0RecoveryOperation operation, IL0ExecutionContext context);
+}
 
 internal sealed class L0FixedForwardPort
 {
@@ -79,8 +83,10 @@ internal sealed class L0FixedRecoveryPort
         _connection = connection ?? throw new ArgumentNullException(nameof(connection));
     }
 
-    internal L0PortExecution Execute(string operation) =>
-        _connection.ExecuteRecovery(Parse(operation));
+    internal L0PortExecution Execute(string operation, IL0ExecutionContext? context = null) =>
+        context is not null && _connection is IWitnessedRecoveryConnection witnessed
+            ? witnessed.ExecuteWitnessedRecovery(Parse(operation), context)
+            : _connection.ExecuteRecovery(Parse(operation));
 
     internal L0PortReconciliation Reconcile(string operation) =>
         _connection.ReconcileRecovery(Parse(operation));
@@ -124,7 +130,7 @@ internal sealed class L0FixedCoordinatorPort : IL0CoordinatorPort
 
     public L0PortExecution Execute(string operation, IL0ExecutionContext context) => L0FixedForwardPort.IsOperation(operation)
         ? _forward.Execute(operation, context)
-        : _recovery.Execute(operation);
+        : _recovery.Execute(operation, context);
 
     public L0PortReconciliation Reconcile(string operation) => L0FixedForwardPort.IsOperation(operation)
         ? _forward.Reconcile(operation)

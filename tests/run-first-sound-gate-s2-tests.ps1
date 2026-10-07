@@ -22,7 +22,12 @@ function Remove-VerifiedOutput {
         return $false
     }
     if ([IO.Directory]::Exists($full)) {
-        [IO.Directory]::Delete($full, $true)
+        $ownedItems = @(Get-Item -LiteralPath $full -ErrorAction Stop) +
+            @(Get-ChildItem -LiteralPath $full -Recurse -ErrorAction Stop)
+        if (@($ownedItems | Where-Object {
+            ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
+        }).Count -ne 0) { return $false }
+        Remove-Item -LiteralPath $full -Recurse -ErrorAction Stop
     }
     return -not [IO.Directory]::Exists($full)
 }

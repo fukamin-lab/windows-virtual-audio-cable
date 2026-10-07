@@ -7,10 +7,26 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-## 2026-10-06 witnessed-mode source extension
+## 2026-10-07 witnessed recovery protocol
 
-The Owner selected a witnessed limited run and authorized connection implementation and software
-verification only. Actual machine operations require a separate review of exact changes and recovery.
+The distinct recovery payload/card and recovery-only materializer bind the current unsigned
+candidate without weakening old V1 artifact or approval admission. Four-role target baselines and
+each volume/mute attempt are durable before a synthetic setter. Unknown adjustment enters recovery;
+unknown recovery is never retried. Target samples must follow operation/attempt boundaries. Typed
+security observations separate configured restoration from post-reboot runtime and boot transition.
+Final cleanup requires exact owned absence proofs and two fresh, distinct stable observations after
+restoration, including ordinary-use observations. Materialization itself has no live admission.
+
+The actual current process catalog/session, native ownership/readers/actions and privileged
+preparation collector are still absent. The old native session rejects witnessed cards. No real card,
+certificate/key/signature, device, security/reboot or audio mutation was performed. See the current
+[connection graph](WVAC_WITNESSED_CONNECTION_GRAPH.md) and validation record for remaining edges.
+
+## 2026-10-06 witnessed-mode source extension (historical slice)
+
+The Owner initially selected a witnessed limited run and connection/software work. The newer
+permission at this document's entry supersedes the historical separate-approval wait; concrete
+machine baseline, exact changes and recovery facts must still be established before execution.
 The source connects the coordinator's current durable `started` transition to the existing fixed,
 one-shot First Sound process port. The execution context expires when the synchronous port returns;
 the connection checks independent run/source/tree/artifact/approval/process bindings and the acquired

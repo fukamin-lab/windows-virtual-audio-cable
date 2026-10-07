@@ -29,6 +29,8 @@ internal static class Program
                     "selftest-resume" => RunSyntheticResume(childRoot!, childRequest.RunId),
                     "selftest-private-consume" => RunSyntheticPrivateConsume(
                         childRoot!, childRequest.RunId),
+                    "selftest-witnessed-private" => RunSyntheticWitnessedPrivate(
+                        childRoot!, childRequest.RunId),
                     "selftest-lock-probe" => RunSyntheticLockProbe(
                         childRoot!, childRequest.RunId),
                     _ => throw new GateS2Exception("invalid_arguments"),
@@ -111,7 +113,7 @@ internal static class Program
         root = null;
         if (args.Length != 2 ||
             args[0] is not ("selftest-resume" or "selftest-private-consume" or
-                "selftest-lock-probe") ||
+                "selftest-witnessed-private" or "selftest-lock-probe") ||
             !string.Equals(Environment.GetEnvironmentVariable("WVAC_S2_SYNTHETIC_CHILD"), "1",
                 StringComparison.Ordinal))
         {
@@ -179,6 +181,28 @@ internal static class Program
         _ = store.Load(runId);
         return Emit(true, "selftest-lock-probe", "exclusive_lock_acquired", "pass", false,
             new { exclusive = true }, scope: "synthetic_temp_only");
+    }
+
+    private static int RunSyntheticWitnessedPrivate(string root, string runId)
+    {
+        if (!IsSafeSyntheticRoot(root)) throw new GateS2Exception("unsafe_synthetic_root");
+        RecoveryCardStore store = new(root);
+        using RecoveryCardLease lease = store.AcquireLease(runId);
+        RecoveryCard card = store.Load(runId);
+        bool recovered = card.ConsumeWitnessedRecoveryState(state =>
+            state.Progress.Baselines.Length == 4 && state.Progress.Attempts.Length == 3 &&
+            state.Progress.Attempts[^1].State == "started" &&
+            state.Payload.ProcessBindingSha256 == WitnessedRecoverySelfTests.Pin);
+        if (!recovered) throw new GateS2Exception("fresh_witnessed_private_mismatch");
+        try
+        {
+            _ = card.ConsumePrivateRecoveryState(state => state.Payload.RunId);
+            throw new GateS2Exception("legacy_decoder_admitted_witnessed_card");
+        }
+        catch (GateS2Exception exception) when (exception.Reason == "legacy_private_payload_required") { }
+        return Emit(true, "selftest-witnessed-private", "fresh_witnessed_private_recovered",
+            "pass", false, new { fourBaselinesRecovered = true, uncertainAttemptPreserved = true },
+            scope: "synthetic_temp_only");
     }
 
     private static T ReadRequest<T>()

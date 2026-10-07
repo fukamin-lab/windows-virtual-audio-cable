@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-06): `WITNESSED STOP RECOVERY SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-07): `WITNESSED RECOVERY PROTOCOL SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -42,7 +42,11 @@ coordinatorのdurable開始状態から固定First Sound child portへ接続し�
 確認した証拠を保護保存し、fresh再開時も同じrun／source／artifact／approval／process pin／取得済みdriver selectorへ
 照合する。音声結果はunknownのまま停止義務だけを閉じ、他の復旧義務と2安定標本を維持する。
 証拠欠落・drain不明・曖昧な開始状態はBLOCKEDで、PID／名前検索や新sessionの起動で補わない。
-実機platform操作、承認後の構築、current artifact bindingは未完成。旧A1／L0を自動有効化せず、実機操作は別承認とする。
+2026-10-07にはunsigned candidateと区別したwitnessed recovery payload／cardとrecovery-only materializer、
+4 role各音量・muteのdurable attempt、owned selectorを照合する復旧証拠、fresh二重最終標本を実装し、
+途中失敗／別process再開／old sample replay／同一boot拒否をsynthetic検証した。
+現行process catalog/session、native ownership・固定primitive／live admissionは未完成。
+旧A1／L0 disabledを維持し、最新のOwner許可を聞き直さず、未確定の実機baseline・復旧アクセスを確定する。
 
 最初の到達点は、配布や長時間proofではなく、Ownerの実機で4 roleを安全に識別し、
 shared modeの実PCMをCable A、Cable B、同時の順に通す`First Sound`である。

@@ -27,7 +27,7 @@ internal interface IFirstSoundSoftwareSession : IFirstSoundProcessSession
 
 // The audio edge is implemented here. Platform operations remain a fixed injected connection;
 // no production platform materializer, activation switch, approval or live CLI is introduced.
-internal sealed class WitnessedFirstSoundConnection : IFirstSoundConnection, IDisposable
+internal sealed class WitnessedFirstSoundConnection : IFirstSoundConnection, IWitnessedRecoveryConnection, IDisposable
 {
     private readonly RecoveryCardStore _store;
     private readonly WitnessedFirstSoundBinding _binding;
@@ -74,6 +74,8 @@ internal sealed class WitnessedFirstSoundConnection : IFirstSoundConnection, IDi
         _readProcessPin = readProcessPin;
         _realProcess = realProcess;
         _cancellation = cancellation;
+        if (realProcess && store.Load(binding.RunId).IsWitnessed)
+            throw new GateS2Exception("legacy_process_session_cannot_admit_witnessed_card");
         _audio = new(session, binding.RunId, binding.DeviceInstanceId, binding.PublishedInf, key);
     }
 
@@ -90,7 +92,12 @@ internal sealed class WitnessedFirstSoundConnection : IFirstSoundConnection, IDi
         _binding.RequireCard(card);
         if (context.Binding.RunId != _binding.RunId || _readProcessPin() != _binding.ProcessPinSetSha256)
             throw new GateS2Exception("first_sound_binding_mismatch");
-        bool selectorBound = card.ConsumePrivateRecoveryState(state =>
+        bool selectorBound = card.IsWitnessed ? card.ConsumeWitnessedRecoveryState(state =>
+            state.Payload.ProcessBindingSha256 == _binding.ProcessPinSetSha256 &&
+            state.Payload.PlannedSelectors.DeviceInstanceId == _binding.DeviceInstanceId &&
+            state.Evidence.TryGetValue("driver_install", out WitnessedStepEvidence? driver) &&
+            driver.Driver?.DeviceInstanceId == _binding.DeviceInstanceId &&
+            driver.Driver.PublishedInf == _binding.PublishedInf) : card.ConsumePrivateRecoveryState(state =>
             state.Payload.PlannedSelectors.DeviceInstanceId == _binding.DeviceInstanceId &&
             state.Evidence.TryGetValue("driver_install", out PrivateStepEvidenceV1? driver) &&
             driver.Selectors.DeviceInstanceId == _binding.DeviceInstanceId &&
@@ -101,27 +108,41 @@ internal sealed class WitnessedFirstSoundConnection : IFirstSoundConnection, IDi
         FirstSoundProcessEvidence result = _audio.RunOnceAsync(_cancellation, observed =>
         {
             PrivateFirstSoundStopV1 stop = PrivateFirstSoundStopV1.From(observed, _binding);
-            PrivateStepEvidenceV1 proof = Evidence("first_sound_test", stop.Digest());
-            proof.FirstSoundStop = stop;
-            context.RecordFirstSoundStop(PrivateRecoveryCodec.EncodeRequest(proof));
+            context.RecordFirstSoundStop(EvidenceRequest(card, "first_sound_test", stop.Digest(), stop: stop));
         }).AsTask().GetAwaiter().GetResult();
         string json = result.PublicResult.GetRawText();
         byte[] bytes = Encoding.UTF8.GetBytes(json);
         try
         {
-            PrivateStepEvidenceV1 evidence = Evidence("first_sound_test", RecoveryCard.Sha256Hex(bytes));
-            evidence.FirstSound = new PrivateFirstSoundResultV1
+            PrivateFirstSoundResultV1 observed = new()
             {
                 Verdict = result.Passed ? "PASS" : "FAIL", Reason = result.Reason,
                 FailedStep = result.FailedStep, ExitCode = result.ProcessExitCode, PublicResultJson = json,
             };
-            return new(false, PrivateRecoveryCodec.EncodeRequest(evidence),
+            return new(false, EvidenceRequest(card, "first_sound_test", RecoveryCard.Sha256Hex(bytes), result: observed),
                 FirstSoundFailed: !result.Passed, RealOperationsPerformed: _realProcess);
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
     public L0PortExecution ExecuteRecovery(L0RecoveryOperation operation) => _platform.ExecuteRecovery(operation);
+    public L0PortExecution ExecuteWitnessedRecovery(L0RecoveryOperation operation, IL0ExecutionContext context)
+    {
+        if (!context.ReadStartedCard(RecoveryName(operation)).IsWitnessed) return _platform.ExecuteRecovery(operation);
+        return _platform is IWitnessedRecoveryConnection witnessed
+            ? witnessed.ExecuteWitnessedRecovery(operation, context)
+            : throw new GateS2Exception("witnessed_platform_recovery_unavailable");
+    }
+    private static string RecoveryName(L0RecoveryOperation operation) => operation switch
+    {
+        L0RecoveryOperation.WvacAudioRestore => "wvac_audio_restore",
+        L0RecoveryOperation.DriverUninstall => "driver_uninstall",
+        L0RecoveryOperation.CertificateCleanup => "certificate_cleanup",
+        L0RecoveryOperation.SecurityRestore => "security_restore",
+        L0RecoveryOperation.RebootAfterSecurityRestore => "reboot_after_security_restore",
+        L0RecoveryOperation.FinalRestoration => "final_restoration",
+        _ => throw new GateS2Exception("l0_not_recovery_operation"),
+    };
 
     public L0PortReconciliation ReconcileForward(L0ForwardOperation operation)
     {
@@ -136,13 +157,26 @@ internal sealed class WitnessedFirstSoundConnection : IFirstSoundConnection, IDi
             throw new GateS2Exception("first_sound_stop_binding_mismatch");
         // No child call or success inference. Durable exact stop proof closes only the stop
         // obligation; absence stays recovery-only and blocks final restoration/cleanup.
-        return new(RecoveryCard.OutcomeUnknown, true, PrivateRecoveryCodec.EncodeRequest(Evidence(
-            "first_sound_test", RecoveryCard.Sha256Hex(Encoding.UTF8.GetBytes("first_sound_outcome_unknown")))));
+        return new(RecoveryCard.OutcomeUnknown, true, EvidenceRequest(card,
+            "first_sound_test", RecoveryCard.Sha256Hex(Encoding.UTF8.GetBytes("first_sound_outcome_unknown"))));
     }
 
     public L0PortReconciliation ReconcileRecovery(L0RecoveryOperation operation) => _platform.ReconcileRecovery(operation);
     public string CollectFinalRestorationSample() => _platform.CollectFinalRestorationSample();
     public void Dispose() => _audio.Dispose();
+
+    private string EvidenceRequest(RecoveryCard card, string operation, string digest,
+        PrivateFirstSoundResultV1? result = null, PrivateFirstSoundStopV1? stop = null)
+    {
+        if (card.IsWitnessed)
+            return WitnessedRecoveryCodec.Request(new WitnessedStepEvidence(
+                WitnessedStepEvidence.EvidenceCode, 1, _binding.RunId, _binding.SourceCommit,
+                _binding.SourceTree, _binding.ArtifactManifestSha256, _binding.ApprovalDigest,
+                operation, digest, null, null, null, null, result, stop, null, null, null, false));
+        PrivateStepEvidenceV1 evidence = Evidence(operation, digest);
+        evidence.FirstSound = result; evidence.FirstSoundStop = stop;
+        return PrivateRecoveryCodec.EncodeRequest(evidence);
+    }
 
     private PrivateStepEvidenceV1 Evidence(string operation, string digest) => new()
     {

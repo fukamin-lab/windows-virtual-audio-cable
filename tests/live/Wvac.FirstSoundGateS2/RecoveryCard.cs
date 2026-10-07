@@ -43,6 +43,8 @@ internal sealed class RecoveryCardPayload
     // Optional historical V1 extension; retained independently from the audio verdict.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProtectedFirstSoundStop { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProtectedWitnessedProgress { get; set; }
 }
 
 internal sealed class RecoveryCardEnvelope
@@ -51,7 +53,7 @@ internal sealed class RecoveryCardEnvelope
     public required string PayloadSha256 { get; set; }
 }
 
-internal sealed class RecoveryCard
+internal sealed partial class RecoveryCard
 {
     internal const string CardCode = "WVAC_FIRST_SOUND_RECOVERY_CARD_V1";
     internal const string NotStarted = "not_started";
@@ -203,6 +205,19 @@ internal sealed class RecoveryCard
         {
             throw new GateS2Exception("started_step_requires_reconciliation");
         }
+        if (IsWitnessed && operation is "wvac_audio_adjust" or "wvac_audio_restore" or "final_restoration" or
+            "security_prepare" or "reboot_after_security_prepare" or "security_restore" or "reboot_after_security_restore")
+        {
+            var progress = ConsumeWitnessedRecoveryState(state => state.Progress);
+            var now = DateTimeOffset.UtcNow;
+            WriteWitnessedProgress(operation switch
+            {
+                "wvac_audio_adjust" => progress with { AudioAdjustStartedAtUtc = now },
+                "wvac_audio_restore" => progress with { AudioRestoreStartedAtUtc = now },
+                "final_restoration" => progress with { FinalStartedAtUtc = now },
+                _ => progress with { SecurityStarts = [.. progress.SecurityStarts, new(operation, now)] },
+            });
+        }
         requested.State = Started;
         requested.ObligationCreated = false;
         requested.ProtectedEvidence = null;
@@ -218,21 +233,21 @@ internal sealed class RecoveryCard
         }
         step.ProtectedEvidence = ProtectEvidence(operation, obligationCreated, false,
             evidenceBase64);
-        if (operation == "first_sound_test" && ConsumePrivateRecoveryState(
-                state => state.Evidence[operation].FirstSound?.Verdict == "FAIL"))
+        if (operation == "first_sound_test" && ReadFirstSoundVerdict() == "FAIL")
         {
             step.ProtectedEvidence = null;
             throw new GateS2Exception("first_sound_failure_requires_failed_state");
         }
         step.ObligationCreated = obligationCreated;
         if (operation != "final_restoration") step.State = Completed;
+        if (IsWitnessed) ApplyWitnessedCompletion(operation);
     }
 
     internal void FailFirstSound(string evidenceBase64)
     {
         RecoveryStep step = RequireStarted("first_sound_test");
         step.ProtectedEvidence = ProtectEvidence(step.Name, false, false, evidenceBase64);
-        if (!ConsumePrivateRecoveryState(state => state.Evidence[step.Name].FirstSound?.Verdict == "FAIL"))
+        if (ReadFirstSoundVerdict() != "FAIL")
         {
             step.ProtectedEvidence = null;
             throw new GateS2Exception("first_sound_failure_evidence_required");
@@ -278,6 +293,7 @@ internal sealed class RecoveryCard
         if (Payload.Steps[5].State == NotStarted ||
             Payload.Steps.Take(5).Any(step => step.State != Completed))
             throw new GateS2Exception("first_sound_stop_state_invalid");
+        if (IsWitnessed) return ReadWitnessedFirstSoundStop();
         byte[] encrypted = DecodePrivate(Payload.ProtectedFirstSoundStop);
         byte[] clear = [];
         try
@@ -303,6 +319,7 @@ internal sealed class RecoveryCard
 
     internal void AddRestorationSample(string digest)
     {
+        if (IsWitnessed) throw new GateS2Exception("witnessed_typed_sample_required");
         RequireSha(digest);
         RecoveryStep final = Payload.Steps[^1];
         if (final.Name != "final_restoration" || final.State != Started ||
@@ -349,6 +366,9 @@ internal sealed class RecoveryCard
         // closes; all driver/certificate/security/audio restoration obligations still apply.
         if (Payload.Steps[5].State == OutcomeUnknown && ReadFirstSoundStop() is not null)
             unresolved.Remove("first_sound_test");
+        if (IsWitnessed && ConsumeWitnessedRecoveryState(state =>
+            state.Progress.Attempts.Length > 0 && state.Progress.Restoration is null))
+            unresolved.Add("wvac_audio_adjust");
         return unresolved.Order(StringComparer.Ordinal).ToArray();
     }
 
@@ -384,7 +404,7 @@ internal sealed class RecoveryCard
 
     internal void Validate()
     {
-        if (Payload.Code != CardCode || Payload.Version != 1 || Payload.Revision < 0 ||
+        if ((Payload.Code != CardCode || Payload.Version != 1) && !IsWitnessed || Payload.Revision < 0 ||
             RequireRunId(Payload.RunId) != Payload.RunId)
         {
             throw new GateS2Exception("card_invalid");
@@ -456,7 +476,12 @@ internal sealed class RecoveryCard
             throw new GateS2Exception("card_invalid");
         }
         foreach (string digest in Payload.RestorationSamples) RequireSha(digest);
-        _ = ConsumePrivateRecoveryState(static state => state.Payload.Version);
+        if (IsWitnessed) _ = ConsumeWitnessedRecoveryState(static state => state.Payload.Version);
+        else
+        {
+            if (Payload.ProtectedWitnessedProgress is not null) throw new GateS2Exception("card_invalid");
+            _ = ConsumePrivateRecoveryState(static state => state.Payload.Version);
+        }
         _ = ReadFirstSoundStop();
     }
 
@@ -518,6 +543,7 @@ internal sealed class RecoveryCard
     private string ProtectEvidence(string operation, bool obligationCreated, bool outcomeUnknown,
         string evidenceBase64)
     {
+        if (IsWitnessed) return ProtectWitnessedEvidence(operation, obligationCreated, outcomeUnknown, evidenceBase64);
         byte[] evidence = DecodePrivate(evidenceBase64);
         try
         {
@@ -541,6 +567,7 @@ internal sealed class RecoveryCard
 
     internal T ConsumePrivateRecoveryState<T>(Func<PrivateRecoveryStateV1, T> consumer)
     {
+        if (IsWitnessed) throw new GateS2Exception("legacy_private_payload_required");
         PrivateRecoveryPayloadV1 payload = ReadPrivatePayload();
         Dictionary<string, PrivateStepEvidenceV1> evidence = new(StringComparer.Ordinal);
         foreach (RecoveryStep step in Payload.Steps.Where(step => step.ProtectedEvidence is not null))

@@ -161,6 +161,8 @@ internal sealed class WitnessedArtifactCandidate : IDisposable
         }
     }
 
+    internal WitnessedToolingSource ToolingSource { get { RequireCurrent(); return _tooling; } }
+
     internal string BindingSha256
     {
         get

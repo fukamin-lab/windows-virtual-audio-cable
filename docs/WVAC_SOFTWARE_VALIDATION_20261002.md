@@ -1,4 +1,54 @@
-# WVAC software作業結果 — 2026-10-06更新
+# WVAC software作業結果 — 2026-10-07更新
+
+## 2026-10-07 witnessed recovery protocol
+
+**WITNESSED RECOVERY PROTOCOL SOFTWARE VALIDATED / FIRST SOUND NOT_PROVEN**.
+The sole writer remained the existing product-hardening worktree, starting at `320a166f`.
+The canonical dirty checkout was read-only. The current Owner permission was retained without
+repeating routine approval; actual baseline and recovery-access facts were not inferred from it.
+
+The distinct witnessed card/private format binds the current unsigned candidate and separates
+tooling provenance from retained driver build provenance. Recovery-only materialization uses the
+existing per-run lease/revision/atomic store/DPAPI and grants no live admission or approval.
+Historical V1 decode rejects witnessed state; historical pins and A1/L0 default activation remain fixed.
+The new target adapter is constructible only for a synthetic temp store. Four role/control baselines
+and each of eight adjustment attempts are saved and reread before its fake setter; recovery has
+separate attempts, exact four-control postconditions and no retry of uncertain mutations.
+Security observations bind sample identity/capture time to durable step starts, with configured
+restoration before reboot and runtime/changed-boot verification afterwards. Two final stable samples
+must follow that restored boot and exact owned driver/certificate/target restoration observations.
+
+| Executed verification | Result and local evidence under `out/witnessed-recovery-20261007/` |
+| --- | --- |
+| Release build / full synthetic selftest / policy / integrity | Final S2 wrapper PASS, all exit0; `s2-wrapper-final.log`; realOperationsPerformed=false/systemMutated=false |
+| Core regression | 189/189 PASS, FAIL/SKIP0; `core.log` |
+| Related First Sound/S2 documentation contracts | 17/17 PASS, FAIL/SKIP0; `docs-contract.log` |
+| New failure/recovery matrix | Eight interruption positions; durable baselines/attempts; separate OS-process DPAPI readback; wrong ownership/legacy/duplicate/missing-field rejection; no setter or child relaunch during unknown reconciliation; incomplete or unstable final samples block cleanup; uncertain restoration stays unresolved |
+
+One read-only GPT-6-Astra consultant first checked the architecture and then reviewed the actual
+recovery diff. It found two P1 blockers: a pre-adjustment snapshot could close target restoration,
+and security restoration conflated configured and runtime state without a boot transition or
+capture time. Parent corrected both and executed rejection tests for replayed baseline/security
+samples and same-boot reboot completion. The reviewer did not execute tests or reread the final
+correction; this record does not label that final revision independently reapproved. Parent also
+reproduced duplicate JSON admission in the first selftest and added recursive duplicate rejection.
+Initial failing selftests are failed evidence; only the subsequent final wrapper is PASS.
+
+No actual run/card, certificate/private key/signature, driver/device/install/uninstall, security/reboot,
+ordinary/default audio change, real child or real PCM was performed. Current catalog/session factory,
+native ownership/readers/actions, privileged preparation collection and live admission remain
+unconnected. Their next exact boundary is in the [connection graph](WVAC_WITNESSED_CONNECTION_GRAPH.md).
+The 40 driver inputs and six retained artifacts are unchanged, so prior native/WDK evidence remains
+applicable within its original software scope; no rebuild was done solely because the chat changed.
+
+Final non-admin readiness still reports target device/package/service/certificate-family residue0,
+runtime TESTSIGNING=false, HVCI configured/running and KMCI strict. It now reports pendingReboot=true:
+three PendingFileRenameOperations deletion pairs, none mentioning WVAC, the writer worktree or its
+synthetic/verification roots; CBS and WindowsUpdate RebootRequired are false. The origin is unknown.
+No entries were cleared and no reboot was performed. This blocks a live preparation baseline but
+does not block the next source unit. Secure Boot/configured BCD/BitLocker and recovery access remain
+unknown. Historical residual signer key presence is still unverified; certificate-family0 is not key absence.
+
 
 ## 2026-10-06 current unsigned candidate custody
 

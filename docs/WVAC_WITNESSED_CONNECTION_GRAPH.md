@@ -1,6 +1,6 @@
 # WVAC witnessed connection graph — current unsigned candidate
 
-2026-10-06. Source/software unit only. First Sound and actual recovery remain NOT_EXECUTED/NOT_PROVEN.
+2026-10-07. Source/software units only. First Sound and actual recovery remain NOT_EXECUTED/NOT_PROVEN.
 
 ## Current human scope
 
@@ -50,16 +50,50 @@ verification; output explicitly says `toolingBindingOnly=true` and
 private repository, branch, live remote and exact commit/tree. Driver provenance remains the retained
 build provenance, regardless of a later tooling commit. This is not a hermetic build guarantee.
 
-The returned candidate owns only read-only leases. It has no approval/card/sign/install conversion,
+The returned candidate owns only read-only leases. It has no approval/sign/install conversion,
 no signed-package field, and always reports `unsignedCandidateOnly=true`/`liveAdmission=false`.
-Old `PrivateArtifactSetV1`, old card/pin parsers, A1 and disabled L0 remain unchanged. A later recovery
-payload accepting this driver must have a distinct code/version and explicit witnessed materializer;
-an optional V1 artifact override would alter historical authority and is not an acceptable route.
+The explicit recovery-only materializer described below consumes its current custody without
+granting live admission. Historical `PrivateArtifactSetV1` and pin/admission parsers remain fixed;
+the shared card has an explicit witnessed dispatch and the legacy decoder rejects that variant.
+An optional V1 artifact override would alter historical authority and is not an acceptable route.
 Signing must use a run-owned separate staging copy and retain this original unsigned package and
 provenance. Signed bytes, signer identity and Windows signature verification are new evidence and
 cannot inherit the unsigned digest or be inferred from a certificate label.
 
 ## Supported connection graph and remaining source edges
+
+### Recovery format and synthetic target protocol completed on 2026-10-07
+
+`WVAC_WITNESSED_RECOVERY_CARD_V1` / `WVAC_WITNESSED_PRIVATE_RECOVERY_V1` use separate
+strict codecs under the existing per-run lease, revision, atomic store and CurrentUser DPAPI.
+The payload binds tooling and retained driver provenance separately, unsigned candidate custody,
+human-scope evidence digest, process binding, a two-observation security/audio preparation pair,
+volume-specific recovery-access evidence and planned run-owned selectors. Materialization reports
+`recoveryOnly=true`, `liveAdmission=false`, `approvalIssued=false`; digests bind supplied facts and
+do not establish authorization, Git currentness, recovery access or native ownership themselves.
+
+The target adapter can currently be constructed only with a synthetic temp store. It records four
+strong role/control baselines, then saves and rereads a distinct attempt before each of the eight
+fixed volume/mute setters. A failed setter retains its started attempt; reconciliation performs no
+setter or relaunch. Recovery has separate per-control attempts, and uncertain recovery is not retried.
+Every target observation must follow the current operation start and previous readbacks; a fresh
+snapshot collected before adjustment cannot masquerade as restoration. Restoration needs a separate
+unused observation after all related attempts, matching all four baseline values. Ordinary controls
+and six default roles are checked independently against the original baseline.
+
+Security evidence contains a unique sample ID, UTC capture time and typed state. Its durable step
+start precedes the observation. Configured restoration is checked before reboot; runtime restoration
+and a changed boot are checked afterwards. Final evidence must follow that restored boot, target
+restoration and exact owned driver/certificate absence observations. Cleanup requires two distinct,
+chronological, fresh observations with the same boot/state and observed ordinary use. Required bool
+and number fields, duplicate JSON members, wrong owned selectors and legacy evidence are rejected.
+The fixed child still saves its same-invocation stop proof separately from the audio verdict.
+
+This completes a source recovery protocol, not production primitive execution. There is no current
+process catalog/session factory, native target ownership reader, signature verifier, privileged
+preparation collector or live platform admission. The old native session constructor rejects a
+witnessed card. A1/L0 default activation remains disabled. See the current validation record for
+executed synthetic checks and the two independent review findings corrected by the parent.
 
 The candidate reader and fixed audio connection exist. The following platform edges are still not
 connected to a real witnessed materializer. A fixed port's existence or a synthetic receipt is not
@@ -67,13 +101,13 @@ proof that its live edge is connected or that a recovery obligation can close.
 
 | Edge | Required binding/evidence | Reusable component and remaining boundary |
 | --- | --- | --- |
-| admission/materialization | current clean tooling + unsigned candidate custody + exact human scope + fresh privileged security/audio pair + current recovery access | New witnessed payload/version and one run/card under its existing lease; no old approval issuer or activation toggle |
+| admission/materialization | current clean tooling + unsigned candidate custody + exact human scope + fresh privileged security/audio pair + current recovery access | Distinct recovery-only payload/materializer implemented; native collectors and live admission still absent; no old approval issuer or activation toggle |
 | security prepare / reboot | exact baseline/desired values, durable attempt before each mutation; fresh configured/runtime readbacks and boot identity transition | Extract fixed stateless BCD/BitLocker read/action helpers; physical Secure Boot is an observable action; do not revive old receipt dispatcher |
 | certificate / signed copy | one run-owned selector, public identity, exact package custody and lawful signature verification | Old certificate authority is not the new materializer. Keep historic residual-key recovery separate; consumed reader/frozen candidate stay unchanged |
 | root create / install | run-specific root instance, one install, actual acquired published INF and installed INF hash, four unique strong role bindings | `InstallWindowPort` contains fixed actions/readers but its whole session requires old `ReceiptOperatorFacade` and observer graph; extract the actions/readbacks instead of passing fabricated old authority |
-| target audio adjustment | acquired four WVAC roles; exact target control baseline; ordinary/default controls unchanged | A single `AudioEndpointId` in old V1 cannot silently represent four modified controls. New payload must track each target that can require restoration |
+| target audio adjustment | acquired four WVAC roles; exact target control baseline; ordinary/default controls unchanged | Per-control durable protocol and synthetic adapter implemented; native ownership reader/setters/admission remain absent. A single old V1 endpoint is not four controls |
 | First Sound | active durable started context; exact run/source/tree/artifact/approval/process/driver binding; one fixed child; result and same-held-handle stop capsule | Existing `WitnessedFirstSoundConnection` and `FirstSoundProcessPort`; a new current process catalog must replace historical package/observer dependencies explicitly, without editing old constants |
-| recovery | target audio controls, exact root/published INF/package/service absence, exact run certificate/key absence, baseline security/boot and ordinary audio | Evidence must describe observed postconditions under exact selectors. Missing/ambiguous ownership or evidence stays unknown/BLOCKED; no retry or name/PID-based stop inference |
+| recovery | target audio controls, exact root/published INF/package/service absence, exact run certificate/key absence, baseline security/boot and ordinary audio | Typed owned-selector/postcondition protocol implemented; actual stateless native actions/readers still unconnected. Missing/ambiguous ownership or evidence stays unknown/BLOCKED |
 | final restoration / cleanup | every obligation closed plus two fresh stable security/default-role/ordinary-control samples and ordinary-use observation | Existing planner/card ordering is a reusable contract, not authority to consume old `WindowsFinalRestorationPort` receipt payloads |
 
 For the fixed child, result uncertainty never authorizes relaunch. Only a saved same-invocation stop
@@ -84,10 +118,13 @@ attempt-before-mutation and unknown-state reconciliation throughout the new grap
 
 ## Next acceptance unit
 
-Implement the distinct witnessed payload/materializer and narrow current process/platform adapters
-against this graph, with synthetic failure/restart/ownership/missing-proof tests. The actual primitive
-boundaries, not a generic callback surface, must be fixed. Obtain a current privileged read-only pair
-without old artifact admission or consumed probes. Read the residual recovery source/frozen binding
+Implement the distinct current process catalog/session factory and narrow platform actions/readers
+against the completed witnessed recovery protocol, with failure/ownership/missing-proof tests. The actual primitive
+boundaries, not a generic callback surface, must be fixed. Current non-admin readiness has three
+non-WVAC pending deletion pairs and pendingReboot=true; cause unknown, no entries cleared or reboot
+performed. Keep live baseline admission blocked until fresh evidence establishes a safe state.
+Obtain a current privileged read-only pair without old artifact admission or consumed probes.
+Read the residual recovery source/frozen binding
 only within its exact recovery purpose when needed. After source/tests/review/docs and audited private
 push are clean, rotate as required while carrying the newer Owner instruction. A full approved security
 mutation -> install/test -> rollback/restoration scope must stay within one parent chat from start to

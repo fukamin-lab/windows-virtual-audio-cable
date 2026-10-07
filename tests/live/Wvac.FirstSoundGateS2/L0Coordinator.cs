@@ -29,6 +29,14 @@ internal interface IL0ExecutionContext
     void RecordFirstSoundStop(string evidenceBase64);
 }
 
+// Fixed target journal operations only; no caller-selected native command or action callback.
+internal interface IWitnessedTargetExecutionContext : IL0ExecutionContext
+{
+    void RecordTargets(WitnessedTargetObservation observation);
+    string BeginTarget(string role, string component, string direction);
+    void CompleteTarget(string attemptId, WitnessedTargetObservation observation);
+}
+
 internal sealed record L0PortReconciliation(string Resolution, bool ObligationCreated,
     string EvidenceBase64);
 
@@ -101,8 +109,7 @@ internal sealed class L0Coordinator
             card.Complete(operation, receipt.ObligationCreated, receipt.EvidenceBase64);
         }
         _store.Save(card);
-        string? verdict = operation == "first_sound_test" ? card.ConsumePrivateRecoveryState(
-            state => state.Evidence[operation].FirstSound?.Verdict) : null;
+        string? verdict = operation == "first_sound_test" ? card.ReadFirstSoundVerdict() : null;
         return new L0CoordinatorResult(decision.Kind, operation,
             receipt.FirstSoundFailed ? "first_sound_verified_failure" : decision.Reason,
             true, receipt.SystemMutated, receipt.RealOperationsPerformed, verdict);
@@ -125,7 +132,8 @@ internal sealed class L0Coordinator
         string operation = RequireOperation(decision);
         string digest = _port.CollectRestorationSample(operation);
         if (string.IsNullOrWhiteSpace(digest)) throw new GateS2Exception("port_invalid");
-        card.AddRestorationSample(digest);
+        if (card.IsWitnessed) card.AddWitnessedRestorationSample(digest);
+        else card.AddRestorationSample(digest);
         _store.Save(card);
         return Result(decision, cardUpdated: true);
     }
@@ -143,7 +151,7 @@ internal sealed class L0Coordinator
         decision.Kind, decision.Operation, decision.Reason, cardUpdated);
 
     private sealed class CurrentExecutionContext(RecoveryCardStore store, RecoveryCard card,
-        string operation) : IL0ExecutionContext, IDisposable
+        string operation) : IWitnessedTargetExecutionContext, IDisposable
     {
         private bool _active = true;
         public L0ExecutionBinding Binding { get; private set; } = L0ExecutionBinding.From(card);
@@ -166,6 +174,35 @@ internal sealed class L0Coordinator
             store.Save(current);
             Binding = L0ExecutionBinding.From(current);
             _ = ReadStartedCard("first_sound_test");
+        }
+
+        public void RecordTargets(WitnessedTargetObservation observation)
+        {
+            RecoveryCard current = ReadStartedCard("wvac_audio_adjust");
+            current.RecordWitnessedTargets(observation);
+            SaveWitnessed(current);
+        }
+        public string BeginTarget(string role, string component, string direction)
+        {
+            string expected = direction == "adjust" ? "wvac_audio_adjust" :
+                direction == "restore" ? "wvac_audio_restore" : throw new GateS2Exception("witnessed_attempt_invalid");
+            RecoveryCard current = ReadStartedCard(expected);
+            string id = current.BeginWitnessedTarget(role, component, direction);
+            SaveWitnessed(current);
+            return id;
+        }
+        public void CompleteTarget(string attemptId, WitnessedTargetObservation observation)
+        {
+            RecoveryCard current = ReadStartedCard(operation);
+            current.CompleteWitnessedTarget(attemptId, observation);
+            SaveWitnessed(current);
+        }
+        private void SaveWitnessed(RecoveryCard current)
+        {
+            if (!current.IsWitnessed) throw new GateS2Exception("witnessed_card_required");
+            store.Save(current);
+            Binding = L0ExecutionBinding.From(current);
+            _ = ReadStartedCard(operation);
         }
 
         public void Dispose() => _active = false;

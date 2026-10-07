@@ -403,7 +403,7 @@ internal static class WitnessedFirstSoundConnectionSelfTests
         bool alive, bool drain) => new(status, code, bytes, bytes.Length, StrictJson.Sha256Hex(bytes),
             0, StrictJson.Sha256Hex([]), alive, drain, true);
 
-    private static string Wire(bool passed)
+    internal static string Wire(bool passed)
     {
         string[] names = ["role_bind", "open_shared_cable_a", "open_shared_cable_b", "short_cable_a",
             "short_cable_b", "short_simultaneous", "five_minute_simultaneous", "stop_residual"];
