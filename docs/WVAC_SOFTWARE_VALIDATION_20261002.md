@@ -40,6 +40,17 @@ successful-read-then-persistent-identity-change and second-ordinary-sample-only 
 removed that flag and added both permanent-revocation cases. The reviewer performed source/diff
 reading and diff whitespace checks, not build/test/native execution or a reread of the final corrections.
 
+After audited private push of source checkpoint `9bf24fe`, the first read-only process-custody
+diagnostic rejected `revoked:witnessed/dotnet/host/fxr/6.0.35/membership`. A bounded repeat returned
+PASS with608 held files/11 namespaces and no child/card/system action. The affected runtime directory's
+observed names/bytes/hashes matched before and after that repeat. This does not explain the initial
+revocation, prove continuous stability or invalidate the first rejection. Both results are
+preserved as `native-clean-process-readback.json`, `native-process-repeat-classified.json` and
+`native-process-repeat-classification.json`. Actual completion status/cause is unknown; do not loosen
+revocation or retry until PASS as an admission policy. Tooling fields were supplied bindings independently
+matched by the parent to then-current clean private Git state; loader/module provenance and signatures
+remain unproven. This read-only file-custody diagnostic is separate from native audio preparation.
+
 Native preparation/COM target ownership was not invoked. Actual four endpoints, signatures, privileged
 security/recovery preparation, fixed quarter-volume child/signal contract, native setters/actions and
 live admission remain NOT_EXECUTED/NOT_PROVEN. No real recovery card, certificate/key/signature,

@@ -181,6 +181,13 @@ edge. Do not project volume-ready=true, change legacy hashes, or infer real PCM 
 
 ## Next acceptance unit
 
+First classify the intermittent read-only runtime namespace revocation observed at source checkpoint
+`9bf24fe`: one invocation rejected `witnessed/dotnet/host/fxr/6.0.35/membership`, and one bounded repeat
+returned608 files/11 namespaces with equal observed names/bytes/hashes around the repeat. The native
+completion status/cause was not captured. Preserve both observations, keep permanent revocation, and
+do not turn success on a repeat into a production admission policy. Any diagnostic extension should
+be fixed/read-only and disclose logical stage/status only, without raw machine/file identities.
+
 Complete durable preparation binding and executing S2/module provenance, add signature verification
 and fresh privileged preparation readers, and define the witnessed
 quarter-volume child/signal contract before narrow platform execution/recovery actions.
