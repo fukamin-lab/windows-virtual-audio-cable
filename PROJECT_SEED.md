@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-07): `ACTIVE / NATIVE OWNERSHIP READER SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-07): `ACTIVE / S2 READ-ONLY OWNERSHIP BRIDGE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -23,7 +23,10 @@
 > 実行tokenはsynthetic temp store専用。ordinary audioのstrict private読取primitiveも追加した。
 > LiveAudio内に独立したnative 4-role所有権・変更前scalar/mute読取leaseをsource実装した。
 > 現物4端点・6既定・普通音声inventoryの非重複と保持identityを照合し、setterや署名証明を返さない。
-> S2接続、署名検証、privileged preparationと実機action／live admissionは未完成。
+> S2にはnative自己取得の二重preparationと読取専用facadeを接続し、通常inventory・6既定・active音量を
+> 対象4端点の読取前後で照合するsourceを追加した。snapshot一致であり連続不変の保証ではない。
+> 実機取得は未実行。署名検証、S2自身のmodule provenance、durableなpreparation binding、
+> privileged preparationと実機action／live admissionは未完成。既存署名／復旧証拠型へ変換しない。
 > S2調整25%と旧First Soundの99%以上／PCM gain条件は未整合で、別の未解決edgeである。
 > 実機baselineと復旧materialへのアクセスは未確定。A1／L0 disabled、旧pinと凍結probeを維持する。
 

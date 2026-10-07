@@ -96,6 +96,8 @@ internal sealed class AudioSnapshot
     // A strict private ordinary-audio preparation primitive. It does not issue readiness,
     // prove target absence or select target controls, and never writes an endpoint property.
     internal WitnessedAudioBaseline WitnessedBaseline() => WitnessedBaseline(_defaults, _controls);
+    internal WitnessedOwnershipAudioFrame OwnershipFrame() =>
+        WitnessedOwnershipAudioFrame.From(_defaults, _inventory, _controls);
     internal static WitnessedAudioBaseline WitnessedBaseline(
         IReadOnlyList<DefaultRoleObservation> defaults, IReadOnlyList<ControlObservation> controls)
     {

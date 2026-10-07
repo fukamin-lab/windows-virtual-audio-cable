@@ -1,5 +1,51 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 S2 read-only ownership observation bridge
+
+**S2 READ-ONLY OWNERSHIP BRIDGE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.
+The sole writer continued from clean private branch checkpoint `3f888c8` after permission continuity
+was repaired with a supported same-directory fork. Active permissions, private remote/branch/HEAD,
+writer ownership and retained40 inputs/6 artifacts were checked before edits; no guard/config changed.
+
+S2 now references LiveAudio through a narrow public read-only native facade, without InternalsVisibleTo,
+endpoint objects or mutation/streaming internals. Native preparation self-captures two strict snapshots
+and UTC times; caller frames/timestamps/callbacks/native flags are not accepted. Immutable private frames
+normalize Windows IDs, retain inactive inventory ID/flow/state, require exact active controls and six
+valid defaults, and preserve finite original scalar/mute. Synthetic preparation cannot open the native
+factory. Three target reads bracket two ordinary snapshots; only the actual four held IDs are excluded.
+Within-capture target changes, ordinary inventory/default/control drift, query failure or lost identity
+return no sample and permanently revoke. Across captures, stable identity can report legitimate target
+volume/mute changes. TryRead and Dispose use the same lock. This is sampled agreement, not continuous
+monitoring, atomicity or proof against ABA changes.
+
+The output has fresh IDs/times and a separate observation type; no existing journal target/driver/
+signature evidence, setter interface or token is produced. The dependency lock adds only a Project
+entry; NAudio versions/content hashes are unchanged. Current child/runtime custody does not prove the
+executing S2 module or its new in-process LiveAudio dependency. Process-local preparation has no durable
+authenticated reboot binding. Both remain explicit production blockers.
+
+Evidence under `out/current-s2-ownership-bridge-20261007/`: final full S2 wrapper build/selftest/policy/integrity
+exit0 (`final-s2-verification.json`); eight new synthetic assertion groups cover native-origin separation,
+input freezing, malformed frames/preparation, zero/muted and changed target controls, inactive inventory,
+ordinary/default drift, permanent query failure and serialized disposal. LiveAudio Release build has
+warning0/error0 and full software selftest passes, including invalid public-facade inputs rejected
+before native acquisition. Final related contracts32/32 PASS; core regression189/189 PASS, FAIL/SKIP0. Retained
+driver40 inputs/6 artifacts mismatch0; unchanged legacy HMAC body SHA-256
+`b7ef918f3076a96a6f8ee9546a8477cf4a780691c944ecaa28f498ce27c35139` and EndpointSet were read back.
+Prior WDK/native results retain their unchanged-driver-input scope; no driver rebuild is claimed here.
+
+One read-only GPT-6-Astra reviewed the architecture and actual diff without a blocking finding.
+It recommended removing the readback's caller-constructible native-origin flag and adding direct
+successful-read-then-persistent-identity-change and second-ordinary-sample-only drift cases. Parent
+removed that flag and added both permanent-revocation cases. The reviewer performed source/diff
+reading and diff whitespace checks, not build/test/native execution or a reread of the final corrections.
+
+Native preparation/COM target ownership was not invoked. Actual four endpoints, signatures, privileged
+security/recovery preparation, fixed quarter-volume child/signal contract, native setters/actions and
+live admission remain NOT_EXECUTED/NOT_PROVEN. No real recovery card, certificate/key/signature,
+driver/device/security/reboot, child/PCM or audio setter was executed. Existing pending reboot and
+unknown privileged security/recovery facts still block live baseline admission.
+
 ## 2026-10-07 distinct native ownership reader source
 
 **NATIVE OWNERSHIP READER SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

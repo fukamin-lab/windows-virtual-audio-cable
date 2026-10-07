@@ -48,6 +48,7 @@ internal static class SelfTests
         bool witnessedArtifactCandidateMatrix = false;
         bool witnessedRecoveryMatrix = false;
         bool witnessedProcessMatrix = false;
+        bool witnessedOwnershipBridgeMatrix = false;
         bool cleanupReadBack = false;
         try
         {
@@ -232,6 +233,7 @@ internal static class SelfTests
             witnessedArtifactCandidateMatrix = WitnessedArtifactCandidateSelfTests.Run(store, root);
             witnessedRecoveryMatrix = WitnessedRecoverySelfTests.Run(store, root);
             witnessedProcessMatrix = WitnessedProcessSessionSelfTests.Run(store, root);
+            witnessedOwnershipBridgeMatrix = WitnessedOwnershipBridgeSelfTests.Run(store);
 
             bool passed = writeBeforeMutation && freshProcessResume && freshPrivateSelectors &&
                           retryRejected && concurrentBeginRejected && reconciledForwardRejected &&
@@ -242,7 +244,7 @@ internal static class SelfTests
                           staleRevisionRejected && l0ActionPlannerMatrix &&
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
                           ownerVerifiedApprovalMatrix && witnessedConnectionMatrix && witnessedArtifactCandidateMatrix &&
-                          witnessedRecoveryMatrix && witnessedProcessMatrix &&
+                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedOwnershipBridgeMatrix &&
                           cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
@@ -271,6 +273,7 @@ internal static class SelfTests
                 witnessedArtifactCandidateSyntheticMatrix = witnessedArtifactCandidateMatrix,
                 witnessedRecoverySyntheticMatrix = witnessedRecoveryMatrix,
                 witnessedProcessSyntheticMatrix = witnessedProcessMatrix,
+                witnessedOwnershipBridgeSyntheticMatrix = witnessedOwnershipBridgeMatrix,
                 cleanupAbsenceReadBack = cleanupReadBack,
                 dpapiCurrentUser = true,
                 ownerSystemAcl = true,

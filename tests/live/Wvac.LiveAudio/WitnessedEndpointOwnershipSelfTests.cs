@@ -21,6 +21,7 @@ internal static class WitnessedEndpointOwnershipSelfTests
             ["notification_root_change_revokes_permanently"] = PermanentRevocation(),
             ["partial_query_failure_returns_no_sample"] = PartialFailure(),
             ["selector_replay_key_and_baseline_validation"] = InvalidInput(),
+            ["public_facade_invalid_input_rejected_before_native_acquisition"] = PublicFacadeInvalidInput(),
             ["owned_key_zeroized_source_disposed"] = Disposal(),
             ["legacy_volume_gate_and_identity_domain_preserved"] = LegacyBoundary(),
         };
@@ -222,6 +223,28 @@ internal static class WitnessedEndpointOwnershipSelfTests
         var replay = new FakeSource(Good());
         return !Open(replay, out _, selector: Selector with { RunId = otherRun,
             DeviceInstanceId = EndpointAttestationSelectorCodec.DeriveDeviceInstanceId(otherRun) });
+    }
+
+    private static bool PublicFacadeInvalidInput()
+    {
+        var baseline = Baseline();
+        var defaults = baseline.Defaults.Select(x => new WitnessedOwnershipDefault(
+            x.Flow == DataFlow.Render ? "playback" : "recording", x.Role switch {
+                Role.Console => "console", Role.Multimedia => "multimedia", _ => "communications" },
+            x.EndpointId)).ToArray();
+        foreach (var (run, inf, roles, ids, key) in new[] {
+            (Selector.RunId, Selector.PublishedInf, defaults.Take(5).ToArray(), baseline.EndpointIds, Key),
+            (Selector.RunId, Selector.PublishedInf, defaults, baseline.EndpointIds, new byte[31]),
+            (Selector.RunId, Selector.PublishedInf, defaults,
+                (IReadOnlyList<string>)new[] { "ordinary-render", "ORDINARY-RENDER" }, Key),
+            (Selector.RunId, Selector.PublishedInf, defaults.Select((x, i) => i == 0 ?
+                x with { Flow = "invalid" } : x).ToArray(), baseline.EndpointIds, Key),
+            ("invalid", "arbitrary.inf", defaults, baseline.EndpointIds, Key) })
+        {
+            if (WitnessedOwnershipReader.TryOpenNative(run, inf, roles, ids, key,
+                    out var reader, out _) || reader is not null) return false;
+        }
+        return true;
     }
 
     private static bool Disposal()

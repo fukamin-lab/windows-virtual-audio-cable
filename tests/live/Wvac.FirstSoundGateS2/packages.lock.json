@@ -17,6 +17,13 @@
           "NAudio.Core": "2.3.0"
         }
       },
+      "wvac.liveaudio": {
+        "type": "Project",
+        "dependencies": {
+          "NAudio.Core": "[2.3.0, 2.3.0]",
+          "NAudio.Wasapi": "[2.3.0, 2.3.0]"
+        }
+      },
       "wvac.proofoperator": {
         "type": "Project",
         "dependencies": {

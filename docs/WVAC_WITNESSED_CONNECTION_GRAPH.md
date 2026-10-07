@@ -96,8 +96,8 @@ binds current candidate/tooling and measured identities, not authorization, clea
 source/build provenance or signature trust. Fixed LiveAudio output names and all installed .NET
 host/runtime namespaces are held without resampling the expected membership after enumeration.
 Actual loader resolution remains unproven. Ordinary audio now has a strict private read-only primitive.
-The separate native ownership reader described below is source implemented, but not connected to
-S2. There is no signature verifier, privileged preparation collector or live platform admission.
+The separate native ownership reader now has a source-only read-only S2 observation bridge described
+below. There is no signature verifier, privileged preparation collector or live platform admission.
 The old native session constructor rejects a
 witnessed card. A1/L0 default activation remains disabled. See the current validation record for
 executed synthetic checks and the two independent review findings corrected by the parent.
@@ -112,7 +112,7 @@ proof that its live edge is connected or that a recovery obligation can close.
 | security prepare / reboot | exact baseline/desired values, durable attempt before each mutation; fresh configured/runtime readbacks and boot identity transition | Extract fixed stateless BCD/BitLocker read/action helpers; physical Secure Boot is an observable action; do not revive old receipt dispatcher |
 | certificate / signed copy | one run-owned selector, public identity, exact package custody and lawful signature verification | Old certificate authority is not the new materializer. Keep historic residual-key recovery separate; consumed reader/frozen candidate stay unchanged |
 | root create / install | run-specific root instance, one install, actual acquired published INF and installed INF hash, four unique strong role bindings | `InstallWindowPort` contains fixed actions/readers but its whole session requires old `ReceiptOperatorFacade` and observer graph; extract the actions/readbacks instead of passing fabricated old authority |
-| target audio adjustment | acquired four WVAC roles; exact target control baseline; ordinary/default controls unchanged | Per-control durable protocol and synthetic adapter implemented; separate native ownership/baseline reader source exists. S2 reader connection, ordinary control proofs, native setters/admission remain absent. A single old V1 endpoint is not four controls |
+| target audio adjustment | acquired four WVAC roles; exact target control baseline; ordinary/default controls unchanged | Per-control durable protocol and synthetic adapter implemented; native ownership/baseline reader has a read-only S2 bridge with ordinary snapshot comparison. Durable/authenticated preparation, native setter/admission and journal evidence conversion remain absent. A single old V1 endpoint is not four controls |
 | First Sound | active durable started context; exact run/source/tree/artifact/approval/process/driver binding; one fixed child; result and same-held-handle stop capsule | Distinct current catalog/session custody and synthetic token exist. S2 scalar0.25 conflicts with legacy unmuted >=0.99 and shared PCM gain0.995..1.005. Fixed witnessed child/signal contract, production token, actual provenance and native admission remain absent; historical constants unchanged |
 | recovery | target audio controls, exact root/published INF/package/service absence, exact run certificate/key absence, baseline security/boot and ordinary audio | Typed owned-selector/postcondition protocol implemented; actual stateless native actions/readers still unconnected. Missing/ambiguous ownership or evidence stays unknown/BLOCKED |
 | final restoration / cleanup | every obligation closed plus two fresh stable security/default-role/ordinary-control samples and ordinary-use observation | Existing planner/card ordering is a reusable contract, not authority to consume old `WindowsFinalRestorationPort` receipt payloads |
@@ -141,11 +141,38 @@ two-pass equality check; this is an observed stable sample, not a promise of ato
 Missing/duplicate controls or a failed query return no partial sample. Dispose unregisters and
 releases held devices and zeroizes the owned key. No MMDevice/setter is exposed.
 
-The baseline is supplied by a future strict preparation connection, not authenticated by this
-reader. Ordinary control state, installed-INF/SYS/CAT hashes and Windows signature evidence are
+The baseline is supplied through the S2 strict preparation connection described below, not
+authenticated by this reader. Installed-INF/SYS/CAT hashes and Windows signature evidence are
 separate obligations; this reader never fills `WitnessedDriverOwnership` with supplied signature
 hashes or fabricates a PASS. There is no production invocation or new public CLI in this slice.
 Only fake read-only sources exercised the reader contract; no actual four endpoints were observed.
+
+## S2 read-only ownership bridge source — 2026-10-07
+
+S2 references LiveAudio through `WitnessedOwnershipReader`, a narrow public read-only facade;
+no InternalsVisibleTo, MMDevice/setter or arbitrary internal access was added. Native preparation
+self-captures two strict `AudioSnapshot` frames and UTC times. It takes no caller snapshots,
+callbacks, timestamps or native-origin flag. Copies normalize Windows endpoint IDs and retain
+all inventory IDs/flow/state (including inactive endpoints), exactly six defaults and readable
+finite active scalar/mute controls. Duplicate/case-duplicate, missing/extra active controls,
+invalid flows/defaults or unstable/stale preparation fail closed. Synthetic preparation cannot
+open the native bridge.
+
+Each serialized read has target/ordinary/target/ordinary/target stages. Only actual held target IDs
+are removed from ordinary comparison, and the preparation must exclude those IDs. Target identity
+and controls must agree within the capture; later captures can reflect legitimate volume/mute
+changes with the same ownership identity. Any ordinary inventory/default/control drift, target
+identity change, notification rejection or query failure returns no partial sample and permanently
+revokes the reader. Dispose uses the same lock. Fresh sample IDs/times label observed agreement;
+double snapshots do not establish continuous monitoring, atomicity or absence of ABA changes.
+
+The output is a separate read-only observation, with no conversion to existing
+`WitnessedDriverOwnership`, journal target evidence, signature evidence, setter ports or a token.
+Native preparation/COM ownership was not invoked; tests use synthetic stores and fake read-only
+ports. Preparation is process-local and cannot currently be durably authenticated across reboot.
+The current process catalog binds the child/runtime closure, not executing S2 or the new in-process
+LiveAudio reference. This module provenance and durable preparation binding remain explicit
+production blockers, separate from signature verification and privileged security/recovery facts.
 
 The existing S2 setter protocol fixes scalar0.25 while old `IsVolumeReady` requires unmuted >=0.99.
 Old shared PCM integrity requires measured gain0.995..1.005. The API scalar does not establish actual
@@ -154,8 +181,8 @@ edge. Do not project volume-ready=true, change legacy hashes, or infer real PCM 
 
 ## Next acceptance unit
 
-Connect the distinct native ownership reader to a fixed witnessed preparation/process boundary,
-add signature verification and fresh privileged preparation readers, and define the witnessed
+Complete durable preparation binding and executing S2/module provenance, add signature verification
+and fresh privileged preparation readers, and define the witnessed
 quarter-volume child/signal contract before narrow platform execution/recovery actions.
 The current catalog/read-only session prepare and synthetic token/custody matrix are implemented;
 do not enable them by treating a matching digest or a recovery-only materialization as authority. The actual primitive

@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-07): `NATIVE OWNERSHIP READER SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-07): `S2 READ-ONLY OWNERSHIP BRIDGE SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -46,7 +46,9 @@ coordinatorのdurable開始状態から固定First Sound child portへ接続し�
 4 role各音量・muteのdurable attempt、owned selectorを照合する復旧証拠、fresh二重最終標本を実装し、
 途中失敗／別process再開／old sample replay／同一boot拒否をsynthetic検証した。
 現行process catalog/sessionと独立native 4-role所有権readerをsource実装した。
-readerのS2接続、署名・privileged preparation・固定primitive／live admissionは未完成。
+S2の読取専用接続はnative自己取得の二重preparation、通常inventory・6既定・active音量照合、
+永久失効とDispose直列化までsource実装した。取得間の一致であり連続不変保証ではない。
+署名・S2 module provenance・durable preparation binding・privileged preparation・固定primitive／live admissionは未完成。
 25%調整と旧First Soundの99%以上・PCM gain条件は別の未解決edgeとして維持する。
 旧A1／L0 disabledを維持し、最新のOwner許可を聞き直さず、未確定の実機baseline・復旧アクセスを確定する。
 

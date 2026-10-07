@@ -30,7 +30,20 @@ LiveAudio now contains a distinct read-only native four-role ownership/baseline 
 four MMDevice objects and notification custody, checks root/container/filter/topology and exact
 ordinary inventory/six default-role exclusion, and reads finite scalar/mute values including zero
 and muted baselines. Its separate identity HMAC excludes volume/mute. It exposes no endpoint object,
-setter, signature/package claim or admission token. This reader is not yet connected to S2.
+setter, signature/package claim or admission token. S2 now references a narrow public read-only
+facade; it does not use InternalsVisibleTo or expose the LiveAudio mutation/streaming internals.
+Its native preparation takes two strict snapshots itself, accepting no caller snapshots/timestamps
+or native-origin flag. All inventory (including inactive endpoints), six defaults and active controls
+are frozen; only the four actually held target IDs are excluded during ordinary-state comparison.
+Three target reads bracket two ordinary snapshots. Target control changes within a capture,
+identity changes between captures, inventory/default/ordinary-control drift or query failure return
+no partial sample and permanently revoke the reader. Legitimate target volume/mute changes between
+captures remain observable. TryRead and Dispose are serialized. This is snapshot agreement, not
+continuous monitoring or an atomic Windows state guarantee.
+The distinct output has no conversion to journal target/driver/signature evidence or setter port.
+Synthetic preparation is rejected before native acquisition. Native preparation/ownership has not
+been invoked. The current child catalog does not bind the executing S2 module or its new in-process
+LiveAudio dependency. Durable preparation binding and module provenance remain production blockers.
 The S2 target protocol's 0.25 scalar is incompatible with legacy First Sound's unmuted >=0.99 gate;
 legacy shared PCM analysis also requires measured gain 0.995..1.005. Actual quarter-volume signal
 gain is unobserved. Do not weaken V1 or label a software fixture a real First Sound PASS.
