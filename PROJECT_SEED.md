@@ -21,6 +21,10 @@
 > durable記録、exact所有物の復旧証拠、fresh二重最終標本はsource／synthetic検証済み。
 > 現行First Sound専用catalog／読取prepare factoryと全session保持・停止不明時の隔離はsource実装済み。
 > 実行tokenはsynthetic temp store専用。ordinary audioのstrict private読取primitiveも追加した。
+> 2026-10-08: 保持fileのPE manifest参照候補を取得中だけ拡張する有界graphをsource実装した。
+> Framework64／GACのname/version/culture/token一致候補を物理file別に保持し、欠落・曖昧・未対応を分ける。
+> helperのMVID／hashとsource／builder hashは同じcustodyの観測であり、build provenanceではない。
+> CLR binding policy／実ロード／NGen適合性／native collectorは引き続き未証明・未接続である。
 > LiveAudio内に独立したnative 4-role所有権・変更前scalar/mute読取leaseをsource実装した。
 > 現物4端点・6既定・普通音声inventoryの非重複と保持identityを照合し、setterや署名証明を返さない。
 > S2にはnative自己取得の二重preparationと読取専用facadeを接続し、通常inventory・6既定・active音量を

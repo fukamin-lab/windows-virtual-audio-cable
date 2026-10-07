@@ -13,7 +13,7 @@ internal static class WitnessedSecurityCustodySelfTests
         { throw new GateS2Exception("security_custody_selftest_" + error.GetType().Name.ToLowerInvariant()); }
         finally { SelfTests.DeleteSyntheticRoot(root); }
     }
-    private static string Fixture(string root, string name)
+    internal static string Fixture(string root, string name)
     {
         string project = Path.Combine(root, "security-custody-" + name), windows = Path.Combine(project, "software-windows");
         void File(string path, byte[]? bytes = null)
@@ -22,11 +22,14 @@ internal static class WitnessedSecurityCustodySelfTests
         File(Path.Combine(project, "out/security-readback-native/Release/Wvac.SecurityReadback.Native.dll"), WitnessedModuleAssociationSelfTests.SecurityHelperBytes(name));
         foreach (var path in new[] { "tools/security-readback/SecurityReadbackNative.cs", "tools/Build-WvacSecurityReadbackNative.ps1" }) File(Path.Combine(project, path));
         foreach (var path in SecurityGetterSourceContract.WindowsFiles) File(Path.Combine(windows, path));
+        File(Path.Combine(windows, "Microsoft.NET/Framework64/v4.0.30319/mscorlib.dll"),
+            WitnessedSecurityManifestGraphSelfTests.Bytes("mscorlib", version: new Version(4, 0, 0, 0)));
         File(Path.Combine(windows, "System32/mi.dll"));
         File(Path.Combine(windows, "Microsoft.NET/Framework64/v4.0.30319/Config/machine.config"));
         Directory.CreateDirectory(Path.Combine(windows, "Microsoft.NET/assembly/GAC_64"));
         foreach (var family in WitnessedSecurityCatalog.GacFamilies)
-            File(Path.Combine(windows, "Microsoft.NET/assembly/GAC_MSIL", family, "v4.0_1.0.0.0__fixture", family + ".dll"));
+            File(Path.Combine(windows, "Microsoft.NET/assembly/GAC_MSIL", family, "v4.0_1.0.0.0__fixture", family + ".dll"),
+                WitnessedSecurityManifestGraphSelfTests.Bytes(family, references: [WitnessedSecurityManifestGraphSelfTests.CoreReference]));
         Directory.CreateDirectory(Path.Combine(windows, "assembly/NativeImages_v4.0.30319_64"));
         return project;
     }
@@ -34,6 +37,7 @@ internal static class WitnessedSecurityCustodySelfTests
     {
         var path = Fixture(root, "good"); var reader = new Reader();
         RunNamespaceTests(store, root);
+        WitnessedSecurityManifestGraphSelfTests.Run(store, root);
         using (var owner = WitnessedSecurityCustodySession.ForSoftwareVerification(path, store, reader))
         {
             using var borrow = owner.BorrowForRead(); var summary = borrow.Publish();
@@ -51,13 +55,14 @@ internal static class WitnessedSecurityCustodySelfTests
             Denied(() => borrow.Publish()); borrow.Dispose();
             Require(reader.Leases.All(x => x.Disposed) && reader.Disposals.SequenceEqual(reader.Leases.Select(x => x.Number).Reverse()), "reverse_release_once");
         }
-        foreach (var mode in new[] { "open_throw", "identity", "hash", "reparse", "namespace_insert", "already_broken" })
+        foreach (var mode in new[] { "open_throw", "identity", "hash", "reparse", "namespace_insert", "already_broken",
+            "helper_name", "helper_empty_mvid", "helper_netmodule", "helper_multiple", "graph_break", "read_throw", "read_hash" })
         {
             var fixture = Fixture(root, mode); var bad = new Reader(mode);
             Denied(() => WitnessedSecurityCustodySession.ForSoftwareVerification(fixture, store, bad));
             Require(bad.Leases.All(x => x.Disposed) && bad.Disposals.SequenceEqual(bad.Leases.Select(x => x.Number).Reverse()), "partial_acquire_cleanup_" + mode);
         }
-        foreach (var mode in new[] { "read_throw", "read_hash", "helper_name", "helper_empty_mvid", "helper_netmodule", "helper_multiple",
+        foreach (var mode in new[] { "read_throw", "read_hash",
             "late_break", "reentrant_dispose", "reentrant_earlier_break" })
         {
             var fixture = Fixture(root, mode); var bad = new Reader();
@@ -164,7 +169,7 @@ internal static class WitnessedSecurityCustodySelfTests
             public void Dispose() { if (_disposed) return; _disposed = true; owner.Disposals++; }
         }
     }
-    private sealed class Reader(string mode = "ok") : IFixedFileIdentityReader
+    internal sealed class Reader(string mode = "ok") : IFixedFileIdentityReader
     {
         internal string Mode = mode;
         internal Action? Action;
@@ -180,7 +185,7 @@ internal static class WitnessedSecurityCustodySelfTests
             return lease;
         }
     }
-    private sealed class Lease : IFixedFileContentLease
+    internal sealed class Lease : IFixedFileContentLease
     {
         private static readonly Task Never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
         private readonly Reader _reader;
@@ -217,6 +222,7 @@ internal static class WitnessedSecurityCustodySelfTests
         }
         public byte[] ReadVerifiedFileBytes(int maximumBytes)
         {
+            if (_reader.Mode == "graph_break") _reader.Leases[0].Break();
             if (_reader.Mode is "read_borrow_dispose" or "read_owner_and_borrow_dispose")
             {
                 _reader.Action!(); _reader.DisposedDuringRead |= _reader.Leases.Any(x => x.Disposed);

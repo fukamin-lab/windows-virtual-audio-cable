@@ -15,9 +15,12 @@ internal static class WitnessedSecurityCatalog
         "actual_child_loaded_helper_and_source_build_association",
         "independent_job_invocation_stop_and_native_origin_issuer" });
 
-    internal static void Acquire(string root, string windows, Action<FixedBindingPath> hold, Action confirm)
+    internal static WitnessedSecurityManifestGraph Acquire(string root, string windows, Action<FixedBindingPath> hold,
+        Func<string, IFixedFileContentLease> heldFile, Action confirm)
     {
         HashSet<string> namespaces = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> heldFiles = new(StringComparer.OrdinalIgnoreCase);
+        List<(string Path, string Role)> managedRoots = [];
         int files = 0, directories = 0;
         void Namespace(string path)
         {
@@ -32,6 +35,7 @@ internal static class WitnessedSecurityCatalog
         {
             path = Path.GetFullPath(path);
             Namespace(Path.GetDirectoryName(path)!);
+            if (!heldFiles.Add(path)) return;
             if (++files > 512) throw Rejected();
             hold(new("security/file/" + files.ToString("D4"), path, FixedBindingPathKind.File));
             confirm();
@@ -73,14 +77,21 @@ internal static class WitnessedSecurityCatalog
                 !version.Name.StartsWith("v4.0_", StringComparison.Ordinal) ||
                 (version.Attributes & FileAttributes.ReparsePoint) != 0) throw Rejected();
             Tree(version.FullName);
-            if (!System.IO.File.Exists(Path.Combine(version.FullName, family + ".dll"))) throw Rejected();
+            string managed = Path.Combine(version.FullName, family + ".dll");
+            if (!System.IO.File.Exists(managed)) throw Rejected();
+            managedRoots.Add((managed, "gac_seed"));
         }
         // Hold the cache selection namespace only. Truncated family names/NI bytes are not associated.
         string assembly = Path.Combine(windows, "assembly"); Namespace(assembly);
         string nativeImages = Path.Combine(assembly, "NativeImages_v4.0.30319_64");
         if (System.IO.File.Exists(nativeImages)) throw Rejected();
         if (Directory.Exists(nativeImages)) Namespace(nativeImages);
+        managedRoots.Add((Path.Combine(windows, "Microsoft.NET/Framework64/v4.0.30319/mscorlib.dll"), "framework_seed"));
+        managedRoots.Add((Path.Combine(root, SecurityGetterSourceContract.ProjectFiles[2]), "helper"));
+        var graph = WitnessedSecurityManifestGraph.Acquire(windows, managedRoots,
+            path => { File(path); return heldFile(path); }, Namespace, confirm);
         confirm();
+        return graph;
     }
     internal static string NamespaceSha256(string path)
     {

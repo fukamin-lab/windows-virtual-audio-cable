@@ -1,4 +1,49 @@
-# WVAC software作業結果 — 2026-10-07更新
+# WVAC software作業結果 — 2026-10-08更新
+
+## 2026-10-08 held CLR4 manifest candidate graph
+
+**HELD MANIFEST CANDIDATE GRAPH SOURCE IMPLEMENTED / CLR POLICY AND NATIVE IMAGE RESOLUTION
+UNRESOLVED / NATIVE COLLECTOR NOT_CONNECTED**. Incoming PRIVATE repository, branch/local/live remote
+HEAD and clean worktree matched `e07e41c1`. The unrelated dirty canonical checkout's raw status hash
+matched the incoming baseline. Retained40 driver inputs, six unsigned artifacts and the dedicated
+helper matched; driver/helper source did not change and neither was rebuilt.
+
+The graph extends only acquisition-time Framework64/GAC input custody. Verified held bytes provide
+definition identity, MVID, digest and references. DLL/EXE and case-insensitive simple-name candidates
+remain separate physical nodes; missing, ambiguous and unsupported references are distinct. Cycles,
+path/metadata abuse and budget overflow are rejected or bounded. Publication performs no new search
+or acquisition. Source/builder/helper association remains a same-custody co-observation, with policy,
+actual CLR loaded selection, native-image eligibility and build provenance fixed false.
+
+One bounded read-only Astra design consultation plus its one actual-diff review identified two P2
+candidate-under-count defects: GAC EXE omission and case-sensitive manifest-name comparison. Parent
+repaired both and added EXE-only, DLL/EXE duplicate, case mismatch and case-induced ambiguity fixtures.
+The reviewer did not execute tests or independently re-review the repairs. Parent verified the repairs
+through the final full S2 matrix and read back the persisted source/diff.
+
+Final canonical Release build completed with zero warnings/errors. The repaired full S2 wrapper
+passed policy, integrity, fake namespace/recovery/custody/manifest matrices and guarded owned-temp
+cleanup. Core195/195 passed; targeted source contracts6/6 and the earlier isolated custody matrix
+passed. The full wrapper requires `securityManifestCandidateGraphSyntheticMatrix=true` and preserves
+`securityDependencyClosureComplete=false`/`nativeSecurityCollectorConnected=false`.
+
+Rebuilt referenced assemblies were not byte-identical to incoming outputs; their generated AssemblyInfo
+contains the current build-parent HEAD `e07e41c1`. This observation does not prove the only byte-level
+difference. The current canonical ProofOperator software `selftest` was therefore rerun and passed,
+with gate/forward/system-mutation flags false. Older full ProofOperator evidence remains historical
+instead of being relabeled as proof of the changed bytes. No native opt-in smoke was requested.
+
+Ordinary read-only readiness reported target device/package/service/store0, legacy certificate-family
+read success/count0, configured/running HVCI and strict KMCI true, runtime TESTSIGNING false, pending
+reboot true with three non-WVAC rename pairs. SecureBoot/BitLocker/BCD reads failed and remain unknown.
+Historical standalone key absence, actual four-role ownership, six defaults and ordinary audio were
+not acquired. A separate metadata-file read observed the five fixed GAC definition names/versions and
+sizes; this was not the actual held graph, an assembly load or native API execution.
+
+Current evidence is local/ignored at `out/current-security-manifest-source-20261008/`. Actual security
+PrepareCurrent/getter/helper API/collector, stopped probes and all device/driver/security/certificate/
+key/default-audio/reboot mutations are NOT_EXECUTED in this unit. A1/L0 remain disabled; First Sound,
+recovery access and live admission remain NOT_PROVEN.
 
 ## 2026-10-07 partial independent security input custody
 

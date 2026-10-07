@@ -120,7 +120,7 @@ internal static class Program
     {
         bool passed = WitnessedSecurityCustodySelfTests.RunIsolated();
         return Emit(passed, "selftest-security-custody", "software_security_custody_selftest_pass", "pass", false,
-            new { witnessedSecurityCustodySyntheticMatrix = passed, securityDependencyClosureComplete = false,
+            new { witnessedSecurityCustodySyntheticMatrix = passed, securityManifestCandidateGraphSyntheticMatrix = passed, securityDependencyClosureComplete = false,
                 nativeSecurityCollectorConnected = false, realRecoveryCardCreated = false }, scope: "synthetic_temp_only");
     }
 

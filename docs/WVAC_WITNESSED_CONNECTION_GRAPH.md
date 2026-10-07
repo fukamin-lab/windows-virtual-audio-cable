@@ -1,6 +1,6 @@
 # WVAC witnessed connection graph — current unsigned candidate
 
-2026-10-07. Source/software units only. First Sound and actual recovery remain NOT_EXECUTED/NOT_PROVEN.
+2026-10-08. Source/software units only. First Sound and actual recovery remain NOT_EXECUTED/NOT_PROVEN.
 
 ## Current human scope
 
@@ -118,6 +118,43 @@ Four explicit unresolved obligations remain: transitive CLR/GAC/native-image res
 loader and OS providers, actual child/helper/source association, and independent Job/stop/origin issuer.
 `DeclaredPathsAreHeldClosure=false`, `NativeCollectorConnected=false` and
 `securityDependencyClosureComplete=false` remain. Existing native STOP and live gates remain.
+
+## Held CLR4 manifest candidates — 2026-10-08
+
+During acquisition only, `WitnessedSecurityManifestGraph` reads verified bytes through the same retained
+file leases. Five fixed GAC seeds, Framework64 mscorlib and the helper seed contribute definition identity
+(name, four-part version, culture, public-key token), MVID, file digest and manifest references. Each
+neutral, supported reference inspects only the fixed Framework64 directory and GAC_MSIL/GAC_64 family
+namespaces, considering both DLL and EXE candidates. Actual held metadata determines identity matches;
+simple-name comparison is case-insensitive while preserving manifest spelling
+([assembly names](https://learn.microsoft.com/en-us/dotnet/standard/assembly/names)). A missing entry is observed by
+enumerating its retained parent namespace; access errors do not become absence through `Exists()`.
+
+Physical files remain separate nodes even with identical identity/MVID/bytes. Edges preserve all exact
+candidates: missing in this scope, one exact candidate or ambiguous. Culture-specific and unsupported
+flag semantics remain separately unsupported. Only matching candidates' references are traversed;
+other inspected files remain nodes without a transitive-selection claim. Cycles stop at visited physical
+nodes. Existing five-seed multiversion/architecture rejection is unchanged. Limits are 128 nodes,
+2048 edges, 256 references/file, 32 MiB/file and 256 MiB total inspected bytes; helper remains 1 MiB.
+Existing 512-file/128-namespace/8192-entry budgets also apply. Exceeding a budget rejects the whole
+preparation and unwinds retained leases; no truncated graph is published as complete.
+
+The immutable graph digest joins the independent `WVAC_SECURITY_INPUT_CUSTODY_V2` binding. Publication
+does not acquire more files or explore the filesystem. Helper file identity/MVID/hash and held producer
+source/build-script hashes are co-observations in the same custody only. They are not compiler-output
+provenance, signature verification or actual child image association. Changed bytes with the same name
+and MVID change the graph. No compiler or helper API is invoked by this parser.
+
+`BindingPolicyResolved`, `ActualLoadedSelectionVerified`, `NativeImageEligibilityVerified` and
+`SourceBuildProvenanceVerified` are fixed false. One exact manifest candidate does not establish the
+CLR's decision: application/publisher/machine policy, unification, previous loads, load context and
+probing remain unresolved ([CLR binding](https://learn.microsoft.com/en-us/dotnet/framework/deployment/how-the-runtime-locates-assemblies)).
+Native-image custody remains cache-root-namespace only. Truncated cache names and matching MVIDs do
+not select NI bytes; runtime/configuration/dependency/security eligibility remains unresolved
+([NGen](https://learn.microsoft.com/en-us/dotnet/framework/tools/ngen-exe-native-image-generator)).
+The collector/Job/stop/origin issuer and MI/BCD/provider boundaries remain disconnected. The existing
+synthetic custody command/full wrapper includes `securityManifestCandidateGraphSyntheticMatrix`;
+there is no new current-machine command or relaxation of the native STOP/live gates.
 
 ## Dedicated security getter source — 2026-10-07
 

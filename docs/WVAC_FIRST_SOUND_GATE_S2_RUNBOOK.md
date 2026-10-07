@@ -29,7 +29,12 @@ helper metadata cases in an owned synthetic temp root, removed by verified norma
 no machine getter/native namespace or audio operation. The full wrapper also requires
 `witnessedSecurityCustodySyntheticMatrix=true`, `securityDependencyClosureComplete=false` and
 `nativeSecurityCollectorConnected=false`. There is no new security machine-read command.
-Next complete the transitive loader/native-image/provider closure, actual child helper/source binding
+The source now adds a bounded held-manifest candidate graph, with acquisition-only Framework64/GAC
+candidate expansion and no publication-time exploration. The same synthetic matrix/full wrapper
+requires `securityManifestCandidateGraphSyntheticMatrix=true`. Missing/ambiguous/unsupported candidates
+remain explicit. One exact candidate is not actual CLR selection; policy, native-image eligibility,
+loaded child association and build provenance remain unverified. See the current connection graph.
+Next complete the loader-policy/native-image/provider closure, actual child helper/source binding
 and independent Job/invocation-stop/native-origin boundary in source. Do not retry stopped probes.
 
 ## 2026-10-07 ordinary preparation record-only store

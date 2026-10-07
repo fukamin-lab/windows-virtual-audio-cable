@@ -22,8 +22,21 @@ test('partial security custody remains separate from collection and execution au
   assert.match(getterContract, /DeclaredPathsAreHeldClosure => false/u);
   const wrapper = fs.readFileSync(path.join(root, 'tests/run-first-sound-gate-s2-tests.ps1'), 'utf8');
   assert.match(wrapper, /witnessedSecurityCustodySyntheticMatrix -eq \$true/u);
+  assert.match(wrapper, /securityManifestCandidateGraphSyntheticMatrix -eq \$true/u);
   assert.match(wrapper, /securityDependencyClosureComplete -eq \$false/u);
   assert.match(wrapper, /nativeSecurityCollectorConnected -eq \$false/u);
+});
+
+test('held manifest candidates cannot claim CLR loaded selection or build provenance', () => {
+  const graph = source('WitnessedSecurityManifestGraph.cs');
+  for (const claim of ['BindingPolicyResolved', 'ActualLoadedSelectionVerified', 'NativeImageEligibilityVerified', 'SourceBuildProvenanceVerified']) {
+    assert.ok(graph.includes(`${claim} => false`));
+  }
+  assert.doesNotMatch(graph, /Assembly\.Load|Process\.Start|COMPLUS_|ngen\.exe/u);
+  const session = source('WitnessedSecurityCustodySession.cs');
+  const publish = session.match(/private HeldSecurityInputs Publish\([\s\S]*?private void RequireBorrow/u)?.[0];
+  assert.ok(publish);
+  assert.doesNotMatch(publish, /\.Acquire\(|Directory\.Get|DirectoryInfo|OpenVerified|owner\.Hold/u);
 });
 
 test('public security custody test uses synthetic roots and retains strict claim limits', () => {

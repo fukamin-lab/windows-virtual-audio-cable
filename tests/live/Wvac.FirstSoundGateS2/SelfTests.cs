@@ -292,6 +292,7 @@ internal static class SelfTests
                 witnessedPreparationCapsuleSyntheticMatrix = witnessedPreparationCapsuleMatrix,
                 securityReadbackSoftwareMatrix,
                 witnessedSecurityCustodySyntheticMatrix = witnessedSecurityCustodyMatrix,
+                securityManifestCandidateGraphSyntheticMatrix = witnessedSecurityCustodyMatrix,
                 securityDependencyClosureComplete = false,
                 nativeSecurityCollectorConnected = false,
                 namespaceFixtureSyntheticMatrix = namespaceFixtureMatrix,
