@@ -23,6 +23,23 @@ single postcommit diagnostic batch. Evidence: `out/current-namespace-fixture-202
 Unchanged core189/189, driver/native and prior ProofOperator evidence are reused within their
 recorded source/artifact scopes; no claim of a new full suite or live admission is made.
 
+The final canonical Release build completed warning0/error0. The source unit was normally pushed
+to the exact PRIVATE canonical branch at `7c672dc7de2eacb744c5ff4b52a3db9624f27ba8`, tree
+`9535516a25556004892e099b6922dd986291bed4`, with clean/local=remote. All40 retained build inputs
+and six artifacts still match the fixed manifest; unrelated canonical dirty status is unchanged.
+Workflows/check-runs/statuses were all0: CI is NOT_CONFIGURED, not an asserted CI PASS.
+
+The one postcommit fixture-start request failed before a unified exec process was created:
+`CreateProcess ... access denied (OS error5)`. No shell/fixture execution began for that request;
+the source-binding/result files were absent in the subsequent read-only check. That check succeeded,
+so this is not evidence that all execution is blocked. The origin/cause is UNKNOWN; no automatic
+approval-review decision or PowerShell execution-policy cause was established. No guard/configuration
+was changed and no alternate path/native retry was attempted. The temp namespace fixture remains
+NOT_EXECUTED; no native case outcome/self-break/actor conclusion exists. Current fixture-prefix roots
+were0 and owned cleanup pending0. See `native-start-rejection-readback.json`. Preserve the installed-
+runtime refusal. A new chat must verify active permissions/capability without treating rotation as
+permission to evade the rejection. Independent executing-module provenance work can continue.
+
 ## 2026-10-07 namespace completion diagnostic
 
 **NAMESPACE COMPLETION DIAGNOSTIC SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN**.

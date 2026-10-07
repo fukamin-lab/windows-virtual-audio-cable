@@ -206,6 +206,12 @@ Native fixture evidence is a separate single postcommit batch. See the fixed tem
 fixture section in the S2 runbook; it accepts no caller-selected target or action and grants no
 authority. Unknown drain/exit/cleanup stays unconfirmed; no break in a sample is not continuous
 stability and case correlation alone does not identify an actor.
+The single fixture-start request at clean private `7c672dc` was rejected before unified exec process
+creation with access denied/OS error5. Native fixture execution is NOT_EXECUTED. Subsequent read-only
+execution succeeded; rejection origin/cause remains unknown. Do not infer a native failure, self-break
+or approval-review/policy cause, change a guard, or switch execution routes. Preserve that affected
+action until its cause/capability is established. Module/source provenance is an independent next
+source unit and can proceed while the fixture-start issue is diagnosed.
 
 Complete durable preparation binding and executing S2/module provenance, add signature verification
 and fresh privileged preparation readers, and define the witnessed

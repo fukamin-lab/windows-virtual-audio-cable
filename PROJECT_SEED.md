@@ -32,6 +32,8 @@
 > 全分類で失効を維持し、診断から実行許可を作らない。原因・actor・連続安定性は未証明である。
 > 固定8ケースの明示opt-in一時フォルダー診断と、子終了確認・所有物検証後だけの通常削除をsource実装した。
 > default selftestはfake leaseだけを使う。終了／drain不明は正常観測へ変換せず、installed runtimeを再試行しない。
+> 固定fixtureの実測開始要求はtoolのプロセス作成時にアクセス拒否された。native実行はNOT_EXECUTED。
+> 拒否元／原因は不明で、後続read-only commandは成功した。guard変更や別経路での再実行は行わない。
 > 実機baselineと復旧materialへのアクセスは未確定。A1／L0 disabled、旧pinと凍結probeを維持する。
 
 このファイルは、汎用Windows OSS Virtual Audio Cableの目的、完了条件、書込み範囲、制約、検証方法を歴史的に保持する。
