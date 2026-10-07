@@ -14,12 +14,16 @@ protocol matrices. It takes no root/command/origin input, creates no directory/c
 native process, audio or security getter. The full wrapper requires `securityReadbackSoftwareMatrix=true`
 and `nativeSecurityCollectorConnected=false`. These are software evidence only.
 
-The future getter contract is `WVAC_SECURITY_READBACK_DATA_V1`, bounded to16 KiB and exact schema.
+The dedicated getter source contract is `WVAC_SECURITY_READBACK_DATA_V1`, bounded to16 KiB and exact schema.
 All read-success flags must be true; absent BCD values must be null and present values booleans.
 Unsafe known states can be decoded as data; admission and exact recovery policy are separate.
 The existing broad private-readiness format is rejected by this decoder. No native issuer/collector or
 recovery-access evidence is supplied. Do not invoke the stopped probes or turn these FAKE samples into
-a witnessed preparation/card. Next fix the dedicated getter and full held dependency closure in source,
+a witnessed preparation/card. Dedicated getter source now exists, with a precompiled CLR4 x64 helper.
+`tests/run-security-getter-source-tests.ps1` executes only the pure fake-input projection and statically
+parses the getter/builder; it never loads the helper or queries the machine. The helper builder invokes
+the existing compiler without API queries. Neither successful build nor these tests proves the getter.
+Next fix its full held dependency closure and independent catalog/session in source,
 then review its native-origin/session boundary before any real read-only execution.
 
 ## 2026-10-07 ordinary preparation record-only store

@@ -33,6 +33,7 @@ internal static class SecurityReadbackSelfTests
         $"wvac-s2-synthetic-{Guid.NewGuid():N}"))); // No directory, store, native process or device is created.
     internal static bool Run(RecoveryCardStore store)
     {
+        SourceGetterRequestBoundary();
         DecoderMatrix();
         using (var port = new Port(new Clock()))
         using (var collector = SoftwareSecurityObservationCollector.ForSoftwareVerification(store, port, port.Clock))
@@ -61,6 +62,25 @@ internal static class SecurityReadbackSelfTests
         Reject(() => SoftwareSecurityObservationCollector.ForSoftwareVerification(
             new RecoveryCardStore(Path.Combine(Path.GetTempPath(), "wvac-not-synthetic")), new Port(new Clock()), new Clock()));
         return true;
+    }
+    private static void SourceGetterRequestBoundary()
+    {
+        var request = SecurityGetterSourceContract.Request();
+        Require(FixedProcessCatalog.Validate(request) &&
+            request.Executable == FixedExecutable.WindowsPowerShell &&
+            request.Arguments.SequenceEqual(new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass", "-File", @".\tools\Get-WvacSecurityReadbackData.ps1" }) &&
+            request.Stdin.Length == 0 && request.Secret.Length == 0 &&
+            request.MaximumStdoutBytes == SecurityReadbackDecoder.MaximumBytes &&
+            request.MaximumStderrBytes == 512 && request.Timeout == TimeSpan.FromMinutes(2), "source_getter_fixed_request");
+        var changed = new FixedProcessRequest(request.Operation, request.Executable,
+            request.Arguments.Append("caller-selector"), [], request.MaximumStdinBytes,
+            request.MaximumStdoutBytes, request.MaximumStderrBytes, request.Timeout);
+        Require(!FixedProcessCatalog.Validate(changed), "source_getter_rejects_selector");
+        Require(!ProductionFixedProcessBindingCatalog.IsProductionSessionOperation(request.Operation) &&
+            !SecurityGetterSourceContract.NativeCollectorConnected &&
+            !SecurityGetterSourceContract.DeclaredPathsAreHeldClosure &&
+            SecurityGetterSourceContract.RemainingClosureObligations.Count != 0, "source_getter_not_native_capability");
     }
     private static void DecoderMatrix()
     {

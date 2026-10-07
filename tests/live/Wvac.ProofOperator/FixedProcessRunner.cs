@@ -66,6 +66,8 @@ internal enum FixedProcessOperation
     NativeSmokeRoundTrip,
     NativeSmokeTimeout,
     NativeSmokeCancellation,
+    // Dedicated read-only getter SOURCE shape. No production session capability is issued.
+    CollectWitnessedSecurityData,
 }
 
 internal sealed class FixedProcessRequest
@@ -831,6 +833,12 @@ internal static class FixedProcessCatalog
                 maximumStderrBytes: 16 * 1024,
                 timeout: TimeSpan.FromMinutes(2),
                 secret: secret),
+            FixedProcessOperation.CollectWitnessedSecurityData => new FixedProcessRequest(
+                operation,
+                FixedExecutable.WindowsPowerShell,
+                [.. PowerShellPrefix, @".\tools\Get-WvacSecurityReadbackData.ps1"],
+                [], maximumStdinBytes: 0, maximumStdoutBytes: 16 * 1024,
+                maximumStderrBytes: 512, timeout: TimeSpan.FromMinutes(2), secret: secret),
             FixedProcessOperation.EnableTestSigning => new FixedProcessRequest(
                 operation,
                 FixedExecutable.BcdEdit,
@@ -1011,6 +1019,7 @@ internal static class FixedProcessCatalog
                 "APPDATA", "ComSpec", "LOCALAPPDATA", "OS", "ProgramData", "SystemDrive",
                 "SystemRoot", "TEMP", "TMP", "USERPROFILE", "WINDIR",
             ],
+            FixedProcessOperation.CollectWitnessedSecurityData => ["SystemRoot", "WINDIR"],
             FixedProcessOperation.CollectReadiness or
             FixedProcessOperation.CollectPrivateSecurityReadback or
             FixedProcessOperation.WvacNativeTests =>

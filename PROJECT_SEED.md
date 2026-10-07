@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-07): `ACTIVE / SECURITY DATA DECODER AND SOFTWARE PAIR SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-07): `ACTIVE / DEDICATED SECURITY GETTER SOURCE IMPLEMENTED / HELD CLOSURE PARTIAL / FIRST SOUND NOT_PROVEN`**
 >
 > 現在の実行順、acceptance、承認境界は
 > [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
@@ -38,7 +38,11 @@
 > 専用security getter用のstrictデータ形式と、synthetic限定の二回採取・停止／失効契約をsource実装した。
 > BCDの要素なしと明示OFFを保持し、未知／重複field、読取不成功、型不一致を拒否する。危険状態はデータとしてのみ扱う。
 > Native origin／復旧access／承認を生成せず、FirstSound sessionを再利用・緩和しない。Native collectorは未接続。
-> 既存PrivateSecurityReadbackは広いreadiness全体を実行するため、専用getterと保持dependency closureの確定が次の課題。
+> 広い既存PrivateSecurityReadbackとは別に、boot／DeviceGuard／system volumeの読取専用CIMと固定BCD読取、
+> CLR4 x64事前ビルドhelperによる固定CI／SecureBoot読取を持つ専用getterのsourceを追加した。
+> helperのビルドと偽入力での型・失敗・BCD解析／wire互換性は検証済み。getterとnative APIは未実行。
+> 新しい固定要求は既存production sessionへ接続せず、依存先の宣言を保持済みclosureとは扱わない。
+> CLR4／GAC／MI／BCD providerのclosure、loaded helper対応付け、独立したJob／session／origin issuerが次の課題。
 > loaded image bytes／source-build全体のprovenance、署名検証、native security／recovery-access collectorと
 > production card生成、privileged preparationと実機action／live admissionは未完成。既存証拠型へ変換しない。
 > S2調整25%と旧First Soundの99%以上／PCM gain条件は未整合で、別の未解決edgeである。

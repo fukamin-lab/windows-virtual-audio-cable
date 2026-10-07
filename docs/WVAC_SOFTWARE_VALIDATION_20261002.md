@@ -1,5 +1,38 @@
 # WVAC software作業結果 — 2026-10-07更新
 
+## 2026-10-07 dedicated security getter source
+
+**DEDICATED GETTER SOURCE IMPLEMENTED / HELD CLOSURE PARTIAL / NATIVE COLLECTOR NOT_CONNECTED**.
+Incoming permissions, PRIVATE canonical identity, live branch/head and safe read-only continuity were
+checked from `477c4ea9`. The canonical checkout remains dirty and read-only. Retained40 driver inputs
+and six unsigned artifacts still match. This task did not invoke the dedicated getter, its native APIs,
+stopped fixture/audio probes or any device/driver/security/certificate/key/default-audio/reboot mutation.
+
+The narrow getter uses fixed read-only CIM queries/methods, exact system-drive volume selection,
+precompiled CLR4 x64 CI/SecureBoot reads and fixed current BCD enumeration. Module autoload is off;
+there is no runtime compilation, privilege enabling or caller selector. Pure projection preserves unknown
+reads, strict types, known unsafe states and absent/explicit-off BCD. Duplicate/foreign identifiers and
+cross-line values are rejected. JSON contains a digest instead of the private raw volume identifier.
+The existing Windows compiler built the helper successfully without invoking its APIs. Fixed inputs and
+the observed output hash are recorded; source-to-loaded-bytes and hermetic build are not established.
+
+One bounded independent read-only Astra actual-source review reported no blocking finding. It examined
+the nine specified source/test files and existing decoder/catalog and checked security mappings against
+primary documentation. It did not execute getters, native APIs, tests or OS queries. Parent then added
+and passed individual CI-bit fixtures. The first Node schema comparison had an incomplete field-name
+regex that omitted numeric characters; correcting the test extractor produced PASS. The first evidence
+comparison used a NUL-delimited Git status while the baseline used newline-delimited status; the exact
+baseline command was restored and matched. Neither was a product/native failure or repository drift.
+
+Final pure-source tests3/3, rootless S2 security matrix, canonical Release warning0/error0, complete S2
+wrapper, ProofOperator full selftest and final Core192/192 passed. Evidence is retained in
+`out/current-security-getter-source-20261007/`; tests are synthetic/software only. The new source request
+does not join the old production operation list/resolver. Declared runtime paths explicitly are not a
+held closure. Next work fixes continuous CLR4/GAC/CIM/native-loader/provider custody, actual helper/source
+association and an independent catalog/Job/session/origin issuer. Privileged baseline and recovery-material
+access remain unknown; pending reboot was reported by the ordinary incoming readiness read. No security
+baseline/card/approval/live admission or First Sound evidence was created.
+
 ## 2026-10-07 strict security data and software pair source
 
 **SECURITY DATA / SOFTWARE PAIR SOURCE IMPLEMENTED / NATIVE COLLECTOR NOT_CONNECTED**.
@@ -28,8 +61,9 @@ fix; the final full wrapper repeated for that change is PASS, including S2 build
 integrity, fake namespace contract, V1 recovery/cleanup and all existing/new software matrices.
 Core189/189 PASS is reused for unchanged Node contract inputs; only new C# bodies changed after that
 result. Current-owned cleanup pending0, synthetic/namespace roots0 and four older verification roots
-preserved. Retained40 inputs/6 artifacts and canonical dirty-status hash remain unchanged. No Native
-getter was implemented or executed, and no actual security/recovery-access or First Sound proof exists.
+preserved. Retained40 inputs/6 artifacts and canonical dirty-status hash remain unchanged. In that earlier
+unit no Native getter was implemented or executed; the source added above is still unexecuted and no
+actual security/recovery-access or First Sound proof exists.
 
 ## 2026-10-07 ordinary preparation record-only persistence source
 

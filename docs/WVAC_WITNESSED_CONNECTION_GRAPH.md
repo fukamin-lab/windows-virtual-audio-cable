@@ -82,13 +82,45 @@ publication; a port ignoring cancellation cannot publish success or skip unknown
 Returned immutable pairs always report native origin/recovery access/live admission false. No record
 store, current machine data, production token, native constructor or command/origin input is added.
 
-**Native security collector remains NOT_CONNECTED.** Existing `-PrivateSecurityReadback` runs broad
+**Native security collector remains NOT_CONNECTED.** The dedicated getter source added below does not
+complete its custody/session/origin connection. Existing `-PrivateSecurityReadback` runs broad
 readiness including Add-Type, BitLocker modules, BCD/pnputil and package/tool checks before wrapping.
 Holding only powershell.exe and that script does not hold the actual dependency closure. The next
-source acceptance unit must fix a dedicated read-only getter and its independent fixed catalog/session,
+source acceptance unit must fix the dedicated getter's independent fixed catalog/session,
 module/compiler/loader/namespace custody and before/after/stop validation. Old pin/receipt authority,
 caller JSON, hashes or flags cannot mint native origin. Current native STOP and unproven actual recovery
 material access remain. The software protocol is not completion of this missing connection.
+
+## Dedicated security getter source — 2026-10-07
+
+`Get-WvacSecurityReadbackData.ps1` has no caller selector/arguments. It imports fixed system Utility and
+CimCmdlets manifests with module autoload disabled. It queries only OS boot time, DeviceGuard and the
+Windows system drive's exact `Win32_EncryptableVolume`, calls three read-only BitLocker status methods,
+and runs fixed `bcdedit /enum {current}`. Individual CIM operations have ten-second deadlines; complete
+process timeout, child custody and output/drain limits still require the independent collector.
+
+The precompiled CLR4 x64 helper uses only `NtQuerySystemInformation(103)` and the fixed one-byte UEFI
+`SecureBoot` variable. Imports require System32 search. It neither enables privileges nor writes firmware.
+The firmware API requires the account's system-environment privilege, so missing privilege/access is an
+unknown read, not Secure Boot off: [Microsoft API contract](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfirmwareenvironmentvariablew).
+`Build-WvacSecurityReadbackNative.ps1` uses the existing Windows Framework64 compiler with no config or
+implicit references and rejects reparse ancestry. This is a build, not native API execution or a hermetic
+source-to-loaded-bytes provenance claim.
+
+Pure projection preserves failed/unknown nullable reads and known unsafe states as untrusted DATA_V1.
+It hashes the volume identity privately and emits no raw volume GUID. BCD absent and explicit-off remain
+different; duplicate/current-plus-other identifiers, duplicate keys, cross-line values and unknown values
+fail. English and Japanese identifier labels are supported; other localization remains unknown.
+The rootless fake-input tests compare actual JSON fields/types with the existing strict decoder schema.
+The getter and its API methods have not been executed.
+
+`SecurityGetterSourceContract` declares fixed source/runtime inputs and explicitly reports
+`DeclaredPathsAreHeldClosure=false` and `NativeCollectorConnected=false`. The fixed request has zero
+stdin/secret, bounded output and no caller selector. Its enum value is appended and is deliberately
+absent from the legacy production operation list, resolver and held bindings. It issues no capability.
+Remaining work is an independent continuously held CLR4/PowerShell/GAC/CIM/native-loader/provider
+closure, actual loaded-helper/source association, and Job/session before/after/stop/origin validation.
+These declared paths and successful software tests cannot produce a baseline, recovery access or card.
 
 ## Ordinary preparation record-only persistence — 2026-10-07
 
