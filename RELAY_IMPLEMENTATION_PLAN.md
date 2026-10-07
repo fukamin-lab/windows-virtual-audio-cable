@@ -23,6 +23,9 @@
 > 2026-10-08には取得中だけ拡張する保持manifest候補graphと、同じleaseのapp／machine config bytesを
 > 有界解析する不変構文観測をsource実装した。custody V3へ両digestを結合する。構文位置や候補一致から
 > 有効policy／実ロード／NI適合性を作らず、publisher・host override・provider・actual child／origin edgeを残す。
+> 同日のpolicy sliceではsingle-linked publisher policy専用parserと取得中だけの固定GAC観測を追加した。
+> 同じ保持directory内configのmetadata hashとXML構文を照合し、候補・host未取得義務をcustody V4へbindする。
+> 全policy適用、host/AppDomain入力取得、実ロード／NI適合性／native collectorの証明は行わない。
 
 - Plan input branch: `main`
 - Plan input commit: `7391c206bbd23a7919a345036fe75cef18b89ed1`

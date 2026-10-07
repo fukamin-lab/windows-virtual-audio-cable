@@ -15,7 +15,8 @@ internal static class WitnessedSecurityCatalog
         "actual_child_loaded_helper_and_source_build_association",
         "independent_job_invocation_stop_and_native_origin_issuer" });
 
-    internal static WitnessedSecurityManifestGraph Acquire(string root, string windows, Action<FixedBindingPath> hold,
+    internal sealed record Acquisition(WitnessedSecurityManifestGraph Graph, WitnessedSecurityPublisherPolicyInputs PublisherPolicy);
+    internal static Acquisition Acquire(string root, string windows, Action<FixedBindingPath> hold,
         Func<string, IFixedFileContentLease> heldFile, Action confirm)
     {
         HashSet<string> namespaces = new(StringComparer.OrdinalIgnoreCase);
@@ -90,8 +91,10 @@ internal static class WitnessedSecurityCatalog
         managedRoots.Add((Path.Combine(root, SecurityGetterSourceContract.ProjectFiles[2]), "helper"));
         var graph = WitnessedSecurityManifestGraph.Acquire(windows, managedRoots,
             path => { File(path); return heldFile(path); }, Namespace, confirm);
+        var publisher = WitnessedSecurityPublisherPolicyInputs.Acquire(windows, graph,
+            path => { File(path); return heldFile(path); }, Namespace, confirm);
         confirm();
-        return graph;
+        return new(graph, publisher);
     }
     internal static string NamespaceSha256(string path)
     {

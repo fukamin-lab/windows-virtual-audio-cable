@@ -29,6 +29,10 @@
 > XML構造と属性／本文hash、重複・未知要素・外部参照記載を有界保持し、構文位置と有効policyを区別する。
 > DTD／外部resolver／section実行／参照先探索は行わず、custody V3へconfig観測digestをbindする。
 > publisher policy入力／host override入力／policy適用・実ロード選択・NI適合性は固定falseのままである。
+> 同日のpolicy sliceで、保持manifestの中立strong-name候補から固定GAC policy familyを取得中だけ観測する。
+> 独立parserが単一のFile／ManifestResource linkと同じ保持directory内configのhash／有界構文を照合し、
+> immutable inventoryをcustody V4へbindする。既存single-module parserは緩和しない。
+> これは限定候補の観測であり、有効publisher policy全入力・host/AppDomain overrideは未取得のままである。
 > LiveAudio内に独立したnative 4-role所有権・変更前scalar/mute読取leaseをsource実装した。
 > 現物4端点・6既定・普通音声inventoryの非重複と保持identityを照合し、setterや署名証明を返さない。
 > S2にはnative自己取得の二重preparationと読取専用facadeを接続し、通常inventory・6既定・active音量を

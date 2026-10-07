@@ -40,6 +40,7 @@ internal static class WitnessedSecurityCustodySelfTests
         RunNamespaceTests(store, root);
         WitnessedSecurityManifestGraphSelfTests.Run(store, root);
         WitnessedSecurityLoaderInputsSelfTests.Run(store, root);
+        WitnessedSecurityPublisherPolicyInputsSelfTests.Run(store, root);
         using (var owner = WitnessedSecurityCustodySession.ForSoftwareVerification(path, store, reader))
         {
             using var borrow = owner.BorrowForRead(); var summary = borrow.Publish();
@@ -177,6 +178,7 @@ internal static class WitnessedSecurityCustodySelfTests
         internal Action? Action;
         internal readonly List<Lease> Leases = [];
         internal readonly List<int> Disposals = [];
+        internal int PolicyReads;
         internal bool DisposedDuringConfirm, DisposedDuringRead, DisposedDuringNotification, Notifying, NotificationCompleted;
         public IFixedFileIdentityLease OpenVerified(FixedBindingPath path)
         {
@@ -224,6 +226,13 @@ internal static class WitnessedSecurityCustodySelfTests
         }
         public byte[] ReadVerifiedFileBytes(int maximumBytes)
         {
+            if (Path.GetFileName(_path.Path) == "publisher.config")
+            {
+                _reader.PolicyReads++;
+                if (_reader.Mode == "policy_break") _reader.Leases[0].Break();
+                if (_reader.Mode == "policy_read_throw") throw new IOException();
+                if (_reader.Mode == "policy_read_hash") return [9];
+            }
             if (_path.Path.EndsWith(".config", StringComparison.Ordinal))
             {
                 if (_reader.Mode == "loader_break") _reader.Leases[0].Break();

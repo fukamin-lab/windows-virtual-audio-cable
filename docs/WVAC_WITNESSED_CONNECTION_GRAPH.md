@@ -191,6 +191,41 @@ and interacts with those choices; an empty runtime section cannot prove policy a
 The existing synthetic custody command and full S2 wrapper require
 `securityLoaderInputSyntaxSyntheticMatrix=true`; no current-machine collector or origin issuer is connected.
 
+## Held publisher-policy candidates and unobserved host inputs — 2026-10-08
+
+`WitnessedSecurityPublisherPolicyInputs` accounts for inspected manifest definitions/references, not
+CLR-selected identities. Supported neutral strong-name inputs inspect only the derived
+`policy.<major>.<minor>.<name>` family in the original CLR4 GAC_MSIL/GAC_64 namespaces. Weak names,
+culture/flag semantics, missing family candidates and multiple physical candidates remain distinct.
+Policy assembly versions are observed without choosing newest, applying architecture precedence,
+evaluating redirects or verifying signatures. Family/name/token matches are metadata observations only.
+
+The ordinary manifest parser still rejects AssemblyFiles. The separate policy parser accepts exactly
+one non-metadata File row and one public ManifestResource pointing to that same file at offset0.
+Embedded/foreign resources, multiple resources/modules, unsupported hashes and unsafe linked names
+reject the entire preparation. The linked input must be a bounded `.config` leaf in the same retained
+GAC version directory. SHA1/SHA256/SHA384/SHA512 metadata file hashes are checked against verified held
+bytes; this integrity check is not cryptographic publisher authentication. Linked syntax uses the
+existing DTD-prohibited, resolver-free XML inventory, never section activation or further discovery.
+Resource names and linked filenames are represented by hashes in published candidates.
+
+Limits are256 distinct inspected requests,64 physical policy candidates,16 versions/family/architecture,
+1 MiB per policy manifest/config and32 MiB total inspected policy/config bytes, plus the shared
+512-file/128-namespace budgets. Any read, hash, shape, namespace or budget failure rejects acquisition
+and releases leases in reverse order. The frozen inventory and explicit unobserved-host obligations
+join the V4 custody digest. Publication reuses it without reading config or acquiring another lease.
+
+Host configuration-store data, AppDomain configuration file/bytes and application base/private-bin/load
+context remain **unobserved**, not absent. Configuration bytes can replace application config for
+binding ([AppDomain configuration bytes](https://learn.microsoft.com/en-us/dotnet/api/system.appdomainsetup.setconfigurationbytes?view=netframework-4.8.1));
+the creating host supplies configuration-file context
+([ConfigurationFile](https://learn.microsoft.com/en-us/dotnet/api/system.appdomainsetup.configurationfile)).
+`PublisherPolicyInputsAcquired`, `HostOverrideInputsAcquired`, `BindingPolicyResolved`,
+`ActualLoadedSelectionVerified` and `NativeImageEligibilityVerified` remain false. This covers a bounded
+candidate subset, not all effective policy inputs or closure. No actual getter/helper/child/collector,
+runner, origin, token or production path is connected. The synthetic command/full S2 wrapper requires
+`securityPublisherPolicyInputSyntheticMatrix=true`; all native STOP and live boundaries remain.
+
 ## Dedicated security getter source — 2026-10-07
 
 `Get-WvacSecurityReadbackData.ps1` has no caller selector/arguments. It imports fixed system Utility and
@@ -411,18 +446,17 @@ signal contract remain unproven or unimplemented as described above.
 
 ## Next acceptance unit
 
-The next source slice is publisher-policy/host-override input accounting beyond the two held config
-syntax observations. Use held manifest identities and original selection namespaces to identify the
-bounded evidence needed for policy artifacts/resources, and consult the CLR4 official schema before
-implementing a fixed acquisition-only observation contract. Do not turn config syntax or one exact
-manifest candidate into effective-policy resolution, loaded selection or NI eligibility. Publisher
-policy and host override inputs are explicitly unacquired. Preserve the stopped native probes and do
-not connect a runner/token/origin/production path. MI/BCD providers, actual child/source-build evidence
-and independent Job/stop remain separate unfinished edges.
-Publisher policy assemblies may link a separate configuration file
-([publisher policy construction](https://learn.microsoft.com/en-us/dotnet/framework/configure-apps/how-to-create-a-publisher-policy)).
-Keep the current single-module manifest parser strict; any policy-specific artifact/resource custody
-requires a separate bounded contract rather than relaxing that parser or activating policy assemblies.
+The next source slice must fix the child/host/AppDomain evidence boundary. Determine from the fixed
+CLR4 host source/runtime contract which configuration file/bytes and application-base/private-bin/load
+context inputs could affect this dedicated getter, then define a bounded same-child observation protocol.
+Caller-declared values, config files alone and generated IDs cannot authenticate that child or establish
+override absence. Keep host inputs unacquired until an independent child/source association and held
+invocation/stop/origin boundary exist. Do not invoke actual getters/PrepareCurrent/helper APIs, retry
+stopped native probes or connect production admission while implementing/testing that source contract.
+MI/BCD providers, native-image/content eligibility and full source-build provenance remain separate edges.
+The current independent single-linked policy shape follows the documented linker contract
+([publisher policy construction](https://learn.microsoft.com/en-us/dotnet/framework/configure-apps/how-to-create-a-publisher-policy));
+do not relax the ordinary single-module parser or activate a policy assembly to fill unsupported cases.
 
 The narrow completion diagnostic source now captures the first Win32 observation for the intermittent
 read-only runtime namespace revocation observed at source checkpoint

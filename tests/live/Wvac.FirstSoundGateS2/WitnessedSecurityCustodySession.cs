@@ -23,6 +23,7 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
     private readonly Dictionary<string, IFixedFileIdentityLease> _heldFiles = new(StringComparer.OrdinalIgnoreCase);
     private WitnessedSecurityManifestGraph? _graph;
     private WitnessedSecurityLoaderInputs? _loader;
+    private WitnessedSecurityPublisherPolicyInputs? _publisher;
     private string _sourceSha256 = "", _builderSha256 = "";
     private WitnessedSecurityCustodySession() { }
     internal static WitnessedSecurityCustodySession PrepareCurrent(string root)
@@ -44,15 +45,18 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
         var owner = new WitnessedSecurityCustodySession();
         try
         {
-            owner._graph = WitnessedSecurityCatalog.Acquire(root, windows, path => owner.Hold(path, reader),
+            var acquisition = WitnessedSecurityCatalog.Acquire(root, windows, path => owner.Hold(path, reader),
                 path => owner.HeldFile(path), owner.RequireHeld);
+            owner._graph = acquisition.Graph;
+            owner._publisher = acquisition.PublisherPolicy;
             owner._loader = WitnessedSecurityLoaderInputs.Acquire(windows, owner.HeldFile, owner.RequireHeld);
             owner.RequireHeld();
             owner._sourceSha256 = owner.HeldFile(Path.Combine(root, "tools/security-readback/SecurityReadbackNative.cs")).Identity.Sha256;
             owner._builderSha256 = owner.HeldFile(Path.Combine(root, "tools/Build-WvacSecurityReadbackNative.ps1")).Identity.Sha256;
-            owner._binding = WitnessedRecoveryCodec.Digest(new { domain = "WVAC_SECURITY_INPUT_CUSTODY_V3",
+            owner._binding = WitnessedRecoveryCodec.Digest(new { domain = "WVAC_SECURITY_INPUT_CUSTODY_V4",
                 manifestGraphSha256 = owner._graph.Sha256,
                 loaderInputsSha256 = owner._loader.Sha256,
+                publisherPolicyInputsSha256 = owner._publisher.Sha256,
                 inputs = owner._leases.Select(x => new { x.Identity.LogicalId, kind = (int)x.Identity.Kind,
                     x.Identity.VolumeSerialNumber, x.Identity.FileIndex, x.Identity.Length,
                     x.Identity.LastWriteFileTime, x.Identity.Attributes, x.Identity.Sha256 }).ToArray() });
@@ -144,7 +148,7 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
                 RequireHeld(); RequireBorrow(borrow);
                 var result = new HeldSecurityInputs(this, _binding, _leases.Count(x => x.Identity.Kind == FixedBindingPathKind.File),
                     _leases.Count(x => x.Identity.Kind == FixedBindingPathKind.ExactDirectoryMembership),
-                    _graph ?? throw Closed(), _sourceSha256, _builderSha256, _loader ?? throw Closed());
+                    _graph ?? throw Closed(), _sourceSha256, _builderSha256, _loader ?? throw Closed(), _publisher ?? throw Closed());
                 _published.Add(result, this); return result;
             }
             catch { _revoked = true; throw; }
@@ -189,13 +193,15 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
         internal IReadOnlyList<string> Unresolved => WitnessedSecurityCatalog.Unresolved;
         internal WitnessedSecurityManifestGraph? ManifestGraph { get; }
         internal WitnessedSecurityLoaderInputs? LoaderInputs { get; }
+        internal WitnessedSecurityPublisherPolicyInputs? PublisherPolicyInputs { get; }
         internal string ProducerSourceSha256 { get; }
         internal string BuilderSourceSha256 { get; }
         internal bool SourceBuildProvenanceVerified => false;
         internal HeldSecurityInputs(WitnessedSecurityCustodySession owner, string binding, int files, int namespaces,
-            WitnessedSecurityManifestGraph? graph = null, string source = "", string builder = "", WitnessedSecurityLoaderInputs? loader = null)
+            WitnessedSecurityManifestGraph? graph = null, string source = "", string builder = "", WitnessedSecurityLoaderInputs? loader = null,
+            WitnessedSecurityPublisherPolicyInputs? publisher = null)
         { _owner = owner; BindingSha256 = binding; FileCount = files; NamespaceCount = namespaces;
-            ManifestGraph = graph; ProducerSourceSha256 = source; BuilderSourceSha256 = builder; LoaderInputs = loader; }
+            ManifestGraph = graph; ProducerSourceSha256 = source; BuilderSourceSha256 = builder; LoaderInputs = loader; PublisherPolicyInputs = publisher; }
         internal bool BelongsTo(WitnessedSecurityCustodySession owner) => ReferenceEquals(_owner, owner);
         public override string ToString() => nameof(HeldSecurityInputs);
     }

@@ -1,5 +1,52 @@
 # WVAC software作業結果 — 2026-10-08更新
 
+## 2026-10-08 held publisher-policy inputs and host accounting
+
+**BOUNDED PUBLISHER POLICY SOURCE IMPLEMENTED / HOST INPUTS UNOBSERVED / EFFECTIVE POLICY AND
+NATIVE COLLECTOR NOT_PROVEN**. Incoming permission profile, PRIVATE repository, local/live branch
+HEAD/tree and clean worktree matched `0392afd8`. Canonical dirty status stayed hash-identical. The
+incoming13 source hashes, four canonical Release assemblies, retained14 evidence files,40 driver inputs,
+six unsigned artifacts and unexecuted native helper matched before editing.
+
+An independent fixed policy contract observes candidate `policy.<major>.<minor>.<name>` GAC families
+during acquisition only. Weak/unsupported inputs, missing family matches and physical ambiguity are
+kept distinct. The ordinary single-module parser is unchanged in scope. A separate PE/metadata parser
+accepts only one non-metadata linked File/public ManifestResource at offset0; the validated `.config`
+leaf must remain in the same held version directory. Verified held bytes satisfy both custody SHA256
+and metadata file hashes. Bounded XML syntax never activates sections or follows external references.
+Published resource/link names are hashes. Immutable observations and explicit unobserved host/AppDomain
+obligations join custodyV4. Complete policy/host/effective/load/NI claims remain false. No runner,
+token, native origin, actual getter or production connection was added.
+
+One Astra read-only actual-diff review found no required corrections. The reviewer executed no tests,
+builds or native APIs. Parent verification completed canonical Release with zero warnings/errors,
+isolated synthetic custody PASS, nearby source contracts8/8, Core197/197 and full S2 PASS including
+`securityPublisherPolicyInputSyntheticMatrix=true`. The matrix exercises linked-file/hash/resource
+rejection, missing/ambiguous/name-token/case candidates, bounded versions/file sizes, DTD rejection,
+custody break/read failure/reverse cleanup, no publication-time config reads and digest changes.
+It does not prove effective policy, real GAC acquisition, loaded images or full build provenance.
+The current rebuilt ProofOperator software selftest also passed, with gate/forward/system-mutation
+flags false. All three referenced assembly byte streams changed versus the incoming build, which
+justified this check; no claim is made that informational-version metadata is their only difference.
+Full S2's owned synthetic/build roots were removed and their absence read back. Four older unowned
+S2 roots were preserved. These software checks do not execute native opt-in/helper APIs or live audio.
+
+The ordinary reader initially exited1 because `Get-FileHash` was unavailable in that nested Windows
+PowerShell process. Explicit Utility import let it complete but certificate-family reading remained
+unknown. A separate process with the existing Windows PowerShell module directories as its module
+path completed certificate-family read/count0 and the original baseline observations. That environment
+choice was process-local; no shared module, guard, execution-policy or approval setting was changed.
+The full S2 wrapper used that same fixed module path. This is distinct from the earlier unresolved
+process-create refusals; those native fixture/custody/audio operations were not retried.
+
+Current ordinary readback: Windows x64, target device/package/service/store0, legacy service key/binary
+false, certificate-family read success/count0, HVCI configured/running and strict KMCI true, runtime
+TESTSIGNING false. Secure Boot/BitLocker/BCD remain unknown; pending reboot true with three non-WVAC
+rename pairs. This is source-only continuity, not privileged baseline or recovery-access evidence.
+No actual run/card/material, driver/device/security/certificate/key/audio/reboot mutation was created.
+Driver/helper were not rebuilt. First Sound, recovery access, native collector and production admission
+remain NOT_PROVEN. Local evidence is retained in `out/current-security-policy-source-20261008/`.
+
 ## 2026-10-08 held loader configuration syntax
 
 **HELD CONFIG SYNTAX SOURCE IMPLEMENTED / EFFECTIVE CLR POLICY UNRESOLVED / NATIVE COLLECTOR

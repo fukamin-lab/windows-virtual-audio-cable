@@ -24,8 +24,18 @@ test('partial security custody remains separate from collection and execution au
   assert.match(wrapper, /witnessedSecurityCustodySyntheticMatrix -eq \$true/u);
   assert.match(wrapper, /securityManifestCandidateGraphSyntheticMatrix -eq \$true/u);
   assert.match(wrapper, /securityLoaderInputSyntaxSyntheticMatrix -eq \$true/u);
+  assert.match(wrapper, /securityPublisherPolicyInputSyntheticMatrix -eq \$true/u);
   assert.match(wrapper, /securityDependencyClosureComplete -eq \$false/u);
   assert.match(wrapper, /nativeSecurityCollectorConnected -eq \$false/u);
+});
+
+test('publisher accounting has no host override or execution authority', () => {
+  const policy = source('WitnessedSecurityPublisherPolicyInputs.cs');
+  for (const claim of ['PublisherPolicyInputsAcquired', 'HostOverrideInputsAcquired', 'BindingPolicyResolved',
+    'ActualLoadedSelectionVerified', 'NativeImageEligibilityVerified']) assert.ok(policy.includes(`${claim} => false`));
+  assert.doesNotMatch(policy, /Assembly\.Load|Process\.Start|ConfigurationManager|File\.Read|OpenVerified|HttpClient|COMPLUS_/u);
+  assert.match(source('WitnessedSecurityManifestGraph.cs'), /metadata\.AssemblyFiles\.Any\(\)/u);
+  assert.match(source('WitnessedSecurityCustodySession.cs'), /publisherPolicyInputsSha256 = owner\._publisher\.Sha256/u);
 });
 
 test('held manifest candidates cannot claim CLR loaded selection or build provenance', () => {

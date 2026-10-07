@@ -41,6 +41,14 @@ namespace kinds alone are used for structural classification. The V3 custody dig
 observations. The existing command/full wrapper additionally requires
 `securityLoaderInputSyntaxSyntheticMatrix=true`. Publisher/host-override inputs, effective policy,
 loaded selection and NI eligibility remain unproven. No current-machine acquisition is exposed.
+The independent publisher-policy inventory now observes only fixed CLR4 GAC family candidates and
+one linked config in the same held version directory. Separate File/ManifestResource parsing and
+metadata-hash verification preserve the ordinary single-module parser. The V4 custody digest adds
+this bounded inventory and explicit unobserved host/AppDomain obligations. The command/full wrapper
+also requires `securityPublisherPolicyInputSyntheticMatrix=true`. Unsupported resource shapes,
+unsafe names, missing linked inputs, hashes or custody fail the whole preparation; no partial admission
+is returned. Effective publisher inputs, host override acquisition, loaded selection and NI remain
+unproven. No additional current-machine or production command is exposed.
 Next complete the loader-policy/native-image/provider closure, actual child helper/source binding
 and independent Job/invocation-stop/native-origin boundary in source. Do not retry stopped probes.
 

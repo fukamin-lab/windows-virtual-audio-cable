@@ -294,6 +294,7 @@ internal static class SelfTests
                 witnessedSecurityCustodySyntheticMatrix = witnessedSecurityCustodyMatrix,
                 securityManifestCandidateGraphSyntheticMatrix = witnessedSecurityCustodyMatrix,
                 securityLoaderInputSyntaxSyntheticMatrix = witnessedSecurityCustodyMatrix,
+                securityPublisherPolicyInputSyntheticMatrix = witnessedSecurityCustodyMatrix,
                 securityDependencyClosureComplete = false,
                 nativeSecurityCollectorConnected = false,
                 namespaceFixtureSyntheticMatrix = namespaceFixtureMatrix,

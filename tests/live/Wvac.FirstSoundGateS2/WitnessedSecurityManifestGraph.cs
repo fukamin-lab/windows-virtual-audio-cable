@@ -25,6 +25,9 @@ internal sealed class WitnessedSecurityManifestGraph
     internal bool ActualLoadedSelectionVerified => false;
     internal bool NativeImageEligibilityVerified => false;
     internal bool SourceBuildProvenanceVerified => false;
+    // All inspected definitions/references, not CLR-selected identities. Freeze before policy accounting.
+    internal IReadOnlyList<Reference> PolicyAccountingInputs => Array.AsReadOnly(_nodes
+        .Select(x => new Reference(x.Identity, 0)).Concat(_nodes.SelectMany(x => x.References)).ToArray());
 
     private WitnessedSecurityManifestGraph(IEnumerable<Node> nodes, IEnumerable<Edge> edges)
     {
@@ -156,10 +159,10 @@ internal sealed class WitnessedSecurityManifestGraph
         return new(identity, mvid, (int)pe.PEHeaders.CoffHeader.Machine, Array.AsReadOnly(references.ToArray()));
     }
     // Preserve manifest spelling, but assembly simple-name binding is case-insensitive.
-    private static bool SameIdentity(AssemblyIdentity left, AssemblyIdentity right) =>
+    internal static bool SameIdentity(AssemblyIdentity left, AssemblyIdentity right) =>
         left.Name.Equals(right.Name, StringComparison.OrdinalIgnoreCase) && left.Version == right.Version &&
         left.Culture.Equals(right.Culture, StringComparison.OrdinalIgnoreCase) && left.PublicKeyToken == right.PublicKeyToken;
-    private static AssemblyIdentity Identity(MetadataReader metadata, StringHandle nameHandle, Version version,
+    internal static AssemblyIdentity Identity(MetadataReader metadata, StringHandle nameHandle, Version version,
         StringHandle cultureHandle, BlobHandle keyHandle, AssemblyFlags flags)
     {
         string name = metadata.GetString(nameHandle), culture = metadata.GetString(cultureHandle);

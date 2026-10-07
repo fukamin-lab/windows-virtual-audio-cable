@@ -51,8 +51,15 @@ internal sealed class WitnessedSecurityLoaderInputs
     }
 
     internal static Document Parse(byte[] bytes, string role, string logicalId)
+        => ParseDocument(bytes, role, logicalId, publisher: false);
+
+    internal static Document ParsePublisher(byte[] bytes, string logicalId)
+        => ParseDocument(bytes, "publisher", logicalId, publisher: true);
+
+    private static Document ParseDocument(byte[] bytes, string role, string logicalId, bool publisher)
     {
-        if (bytes.Length is 0 or > MaximumFileBytes || role is not "application" and not "machine") throw Rejected();
+        if (bytes.Length is 0 or > MaximumFileBytes ||
+            (publisher ? role != "publisher" : role is not "application" and not "machine")) throw Rejected();
         var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
             MaxCharactersInDocument = MaximumFileBytes, ConformanceLevel = ConformanceLevel.Document };
         using var reader = XmlReader.Create(new MemoryStream(bytes, writable: false), settings);
