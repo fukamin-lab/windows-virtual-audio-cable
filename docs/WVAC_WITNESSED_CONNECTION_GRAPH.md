@@ -85,9 +85,10 @@ store, current machine data, production token, native constructor or command/ori
 **Native security collector remains NOT_CONNECTED.** The dedicated getter source added below does not
 complete its custody/session/origin connection. Existing `-PrivateSecurityReadback` runs broad
 readiness including Add-Type, BitLocker modules, BCD/pnputil and package/tool checks before wrapping.
-Holding only powershell.exe and that script does not hold the actual dependency closure. The next
-source acceptance unit must complete the dedicated getter's dependency closure and independent
-child/Job/invocation-stop validation. Partial independent input custody now exists below. Old pin/receipt authority,
+Holding only powershell.exe and that script does not hold the actual dependency closure. That closure
+and independent child/Job/invocation-stop validation remain obligations of the present assurance route,
+not instructions to expand it before the corrected Next acceptance unit. Partial independent input
+custody now exists below. Old pin/receipt authority,
 caller JSON, hashes or flags cannot mint native origin. Current native STOP and unproven actual recovery
 material access remain. The software protocol is not completion of this missing connection.
 
@@ -429,7 +430,7 @@ code provenance, durable authenticated preparation, signatures, privileged forwa
 and the fixed quarter-volume PCM contract remain unresolved. A matching MVID or Git claim cannot
 supply one of those missing edges.
 
-The next source unit separates permanent execution consumption from post-child read-only custody.
+The completed software unit separates permanent execution consumption from post-child read-only custody.
 Successful same-invocation before/after confirmation, the shared stop/drain predicate and final held
 custody revalidation permit only an existing reader to capture afterwards. Preparation/factories stay
 Prepared-only. InFlight refuses reads/acquisition; a launch while a borrow exists consumes the attempt
@@ -446,17 +447,49 @@ signal contract remain unproven or unimplemented as described above.
 
 ## Next acceptance unit
 
-The next source slice must fix the child/host/AppDomain evidence boundary. Determine from the fixed
-CLR4 host source/runtime contract which configuration file/bytes and application-base/private-bin/load
-context inputs could affect this dedicated getter, then define a bounded same-child observation protocol.
-Caller-declared values, config files alone and generated IDs cannot authenticate that child or establish
-override absence. Keep host inputs unacquired until an independent child/source association and held
-invocation/stop/origin boundary exist. Do not invoke actual getters/PrepareCurrent/helper APIs, retry
-stopped native probes or connect production admission while implementing/testing that source contract.
-MI/BCD providers, native-image/content eligibility and full source-build provenance remain separate edges.
+The Owner's 2026-10-08 request for an honest progress assessment and correction changes the next unit.
+The six recent security-source units have software evidence, but the native collector, materializer and
+platform/recovery primitives remain unconnected. Do not automatically expand host/AppDomain or other
+loader inventories while those connections and the finite First Sound path remain unspecified.
+The authoritative correction and acceptance table are in RELAY_IMPLEMENTATION_PLAN.md,
+section "2026-10-08 進め方の評価と修正". This is a source-only design/integration decision, not live progress.
+
+First map the required safety outcomes to one bounded witnessed path: exact candidate/tooling/child
+association; fresh security/audio observations and actual recovery access; coherent four-role
+volume/signal/verdict/restoration; durable fixed forward and inverse primitives; and executable-environment
+capability. For each edge identify the concrete failure being prevented, existing component, missing
+call site, evidence needed for completion and stop condition. Distinguish a declaration, fake injection,
+implemented native adapter and actually observed native result. The quarter-volume setter and the legacy
+>=0.99 precondition / gain0.995..1.005 contract must not be connected unchanged; scalar-to-PCM gain is not
+assumed proportional and legacy proof thresholds are not weakened.
+
+Decide and independently review the OS trust boundary versus the self-owned executing code boundary.
+Complete CLR/GAC/AppDomain/NI/MI/BCD closure is a requirement of the currently selected assurance route;
+its necessity for the witnessed product goal must be justified against a bounded alternative before more
+inventory work. This review does not accept weaker same-user tamper/replay protection, activate a route,
+or turn any current false claim true. Under the current route all unresolved closure claims remain false.
+Caller-declared values, config files alone and generated IDs still cannot authenticate a child.
+
+Exit the design gate only with a reviewed route, concrete bindings for all required edges, a coherent
+signal contract, explicit missing real facts and their acquisition feasibility. The first subsequent
+connection implementation is limited to fixed getter -> same-child start/stop -> strict result -> fresh
+pair -> record-only persistence, including fake/wrong-child/timeout/unknown-drain/stale rejection.
+It does not establish live admission or finish install/recovery. If the route or execution capability
+cannot be established, report the specific blocker instead of scheduling another automatic closure unit.
+
+Existing Owner authorization and actual readiness remain distinct. Read the existing process-create
+refusal evidence to diagnose capability; do not retry affected native/custody/fixture/audio actions via a
+different launcher, path or chat. Actual getters/PrepareCurrent/helper APIs and production admission stay
+uninvoked. Unknown baseline/recovery access and every existing stop/restoration obligation remain.
+
 The current independent single-linked policy shape follows the documented linker contract
 ([publisher policy construction](https://learn.microsoft.com/en-us/dotnet/framework/configure-apps/how-to-create-a-publisher-policy));
 do not relax the ordinary single-module parser or activate a policy assembly to fill unsupported cases.
+
+## Retained diagnostic history and unresolved obligations
+
+This chronological record is not a fresh execution instruction. The current Next acceptance unit and
+native STOP take precedence over historical "next" steps below.
 
 The narrow completion diagnostic source now captures the first Win32 observation for the intermittent
 read-only runtime namespace revocation observed at source checkpoint
@@ -487,16 +520,16 @@ The single fixture-start request at clean private `7c672dc` was rejected before 
 creation with access denied/OS error5. Native fixture execution is NOT_EXECUTED. Subsequent read-only
 execution succeeded; rejection origin/cause remains unknown. Do not infer a native failure, self-break
 or approval-review/policy cause, change a guard, or switch execution routes. Preserve that affected
-action until its cause/capability is established. Module/source provenance is an independent next
-source unit and can proceed while the fixture-start issue is diagnosed.
+action until its cause/capability is established. Module/source provenance remains an unresolved
+obligation of the present route; it is not an automatic next source unit after this review.
 
-Complete durable preparation binding and executing-code/source-build provenance beyond the four-file
-association, add signature verification
-and fresh privileged preparation readers, and define the witnessed
-quarter-volume child/signal contract before narrow platform execution/recovery actions.
+The following is the retained unresolved-edge inventory, not an instruction to complete every assurance
+lane before reviewing the corrected critical path. Under the present route, durable preparation binding,
+executing-code/source-build provenance beyond the four-file association, signature verification,
+fresh privileged preparation and the witnessed quarter-volume child/signal contract remain unproven.
 The current catalog/read-only session prepare and synthetic token/custody matrix are implemented;
 do not enable them by treating a matching digest or a recovery-only materialization as authority. The actual primitive
-boundaries, not a generic callback surface, must be fixed. Current non-admin readiness has three
+boundaries, not a generic callback surface, must be fixed. The retained 2026-10-08 non-admin readiness had three
 non-WVAC pending deletion pairs and pendingReboot=true; cause unknown, no entries cleared or reboot
 performed. Keep live baseline admission blocked until fresh evidence establishes a safe state.
 Obtain a current privileged read-only pair without old artifact admission or consumed probes.

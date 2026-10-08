@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-07): `ORDINARY PREPARATION RECORD-ONLY SOURCE IMPLEMENTED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-08): `FIRST SOUND PATH REVIEW / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -41,6 +41,44 @@
 - Source-review input: [`review_muse_spark/`](review_muse_spark/)
 
 ## 1. 結論と最短経路
+
+### 2026-10-08 進め方の評価と修正
+
+本人の忖度なしの評価・方向修正依頼を受け、現行sourceと実行記録を照合した。
+直近のsecurity decoder、getter、保持closure、manifest候補、config構文、publisher policyの6単位は
+softwareとして検証されているが、native collector、実materializer、install／復旧primitiveは未接続である。
+次単位をhost／AppDomainの証拠拡張へ自動的に進めるだけでは、First Soundへ到達する工程が閉じない。
+個別testのPASSや証拠inventoryの増加を、実機受入への接続完了として報告しない。
+
+**方向修正:** 次の無条件なCLR／GAC／AppDomain／native-image／provider closure拡張を保留し、
+本人立会いのFirst Sound一回に必要な信頼境界と、既存の実行・復旧接続を先に有限化する。
+完了済みsourceと保護条件は保持する。現在方式を選ぶなら、その未証明closureを省略できない。
+Windows実行環境を信頼基盤とする代案を比較する場合も、同一userによる差替え・承認再使用への保護差を
+明示してreviewする。今回の方向修正だけで保護差が受容されたことにせず、falseをtrueへ変更しない。
+
+次のacceptance unitは、既存connection graph内で次の表を一つの固定経路へ対応付けるsource-only設計gateとする。
+各行に防ぐ具体的失敗、既存component、未接続call site、完了証拠、停止条件を記し、
+宣言・synthetic注入・実装済みnative port・実観測を区別する。新しい管理frameworkや一般的な証明engineは追加しない。
+
+| First Soundに必要な結果 | 次に閉じる範囲／証拠 | 未達時 |
+| --- | --- | --- |
+| 確認対象と実行物の取り違え防止 | 自作getter／helperと同一childの起動・停止・結果の対応付け。信頼するOS境界と自作codeの検証範囲を固定し、現方式と代案を独立review | 信頼境界が未決ならcollectorのproduction化を止める |
+| fresh security／audio pairと復旧access | 固定getter→同一childの開始／停止→strict結果→fresh pair→record-only保存の一本へ限定。偽入力・別child・timeout／drain不明・staleをsyntheticで拒否。現在の復旧material accessは別の実事実 | source PASSからnative-origin、baseline、安全、復旧accessを生成しない |
+| 四端点の音量と信号の整合 | S2の0.25と既存LiveAudioの0.99以上・gain0.995..1.005の不整合を、witnessed専用の固定child／信号／合否／復元契約で解消する。scalarと実gainの比例を仮定せず、旧proof閾値は維持 | 現状のまま音声経路へ接続しない |
+| 一回のinstall・通音・完全復元 | graphのsecurity、certificate／signed copy、root／install、target audio、First Sound、recovery、final restorationの固定native primitiveと逆操作を特定。mutation前durable記録・所有selector・unknown再試行禁止を維持 | 抽象portやfakeだけの行を実接続済みにしない |
+| 実行環境での成立 | 既存のprocess-create拒否記録から、実行可能性・拒否元を読取で調べる。実行環境blockerとsource不足を別々に示す | 原因不明のnative STOPを維持し、別launcher／別経路／別taskで再試行しない |
+
+このgateの出口は、選んだ信頼境界のreview、全必須行の具体的な接続先、音量／信号契約、
+未取得の実事実と取得可能性が一つに揃い、次の限定実装が特定できることとする。
+その後の最初の接続実装は上表の固定getterからrecord-only保存までに限定する。
+全platform接続とlive readinessが完成したことにはせず、First Sound／復旧の実機受入は別に判定する。
+境界または実行可能性を確定できなければ、具体的な未解決点を示してBLOCKEDとし、
+別のclosure inventory追加を自動的な次単位にしない。GitHub保存の障害も製品側のblockerとは別に管理する。
+
+既存Owner許可を聞き直さない。現在baseline、復旧access、実接続、停止／復元の証拠不足を承認待ちと言い換えない。
+actual getter／PrepareCurrent／helper API、凍結probe、A1／L0 activation、OS／security／audio mutationは
+このsource-only設計gateで実行しない。通常音声保全・対象限定・first-failure stop・完全復元の受入条件は維持する。
+独立評価はAstraのread-only source reviewであり、build／test／native実行の追加証拠ではない。
 
 2026-10-04の製品改善依頼を受け、WaveRTのpacket通知／EOS／capture時刻とFirst Sound PASS証拠を修正した。
 Release／Debug warning 0、core 189件、native 4件、C# 3 project、S2のsoftware検証と未署名package検査を完了。
