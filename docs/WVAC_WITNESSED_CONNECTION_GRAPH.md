@@ -447,44 +447,129 @@ signal contract remain unproven or unimplemented as described above.
 
 ## Next acceptance unit
 
-The Owner's 2026-10-08 request for an honest progress assessment and correction changes the next unit.
-The six recent security-source units have software evidence, but the native collector, materializer and
-platform/recovery primitives remain unconnected. Do not automatically expand host/AppDomain or other
-loader inventories while those connections and the finite First Sound path remain unspecified.
-The authoritative correction and acceptance table are in RELAY_IMPLEMENTATION_PLAN.md,
-section "2026-10-08 進め方の評価と修正". This is a source-only design/integration decision, not live progress.
+**2026-10-08 disposition: design/integration gate BLOCKED.** The source map and trust-boundary review
+below are completed analysis, not an executable route. Native execution capability, same-child result
+issuance and the witnessed signal contract remain unresolved. No collector productionization, setter
+change or additional loader inventory follows automatically. The authoritative correction remains
+RELAY_IMPLEMENTATION_PLAN.md, section "2026-10-08 進め方の評価と修正".
 
-First map the required safety outcomes to one bounded witnessed path: exact candidate/tooling/child
-association; fresh security/audio observations and actual recovery access; coherent four-role
-volume/signal/verdict/restoration; durable fixed forward and inverse primitives; and executable-environment
-capability. For each edge identify the concrete failure being prevented, existing component, missing
-call site, evidence needed for completion and stop condition. Distinguish a declaration, fake injection,
-implemented native adapter and actually observed native result. The quarter-volume setter and the legacy
->=0.99 precondition / gain0.995..1.005 contract must not be connected unchanged; scalar-to-PCM gain is not
-assumed proportional and legacy proof thresholds are not weakened.
+### Trust-boundary decision
 
-Decide and independently review the OS trust boundary versus the self-owned executing code boundary.
-Complete CLR/GAC/AppDomain/NI/MI/BCD closure is a requirement of the currently selected assurance route;
-its necessity for the witnessed product goal must be justified against a bounded alternative before more
-inventory work. This review does not accept weaker same-user tamper/replay protection, activate a route,
-or turn any current false claim true. Under the current route all unresolved closure claims remain false.
-Caller-declared values, config files alone and generated IDs still cannot authenticate a child.
+| Route | Trusted boundary and independently checked product code | Same-user substitution / replay limit | Disposition |
+| --- | --- | --- | --- |
+| Current live-assurance route | Keep the current custody/closure obligations, including executing getter/helper association, source/build provenance and independent Job/stop issuer. Windows kernel, security APIs and documented providers are the eventual platform boundary; their actual loading/provider scope is still unresolved | Existing protection requirements remain; matching file hash/MVID, a CLR candidate graph or DPAPI/Owner ACL alone cannot satisfy them | Retained, incomplete. Every current false closure/origin/readiness claim stays false; no new inventory work is scheduled |
+| Bounded OS-trusting diagnostic route | A fixed getter and helper may eventually produce record-only observations under the existing runner's same-child containment. This is a separate data route, not a replacement live authority | Does not establish complete dependency closure, same-user tamper resistance, protected replay authority or source-to-loaded-image provenance | Acceptable as a source design for historical data only, after the execution-capability gate. No conversion to admissible baseline, native-origin issuer, recovery access, approval, card creation or action token |
+| OS-trusting live shortcut | Treat an installed PowerShell/CLR/provider stack plus JSON/hash equality as sufficient authority | Drops unresolved substitution/replay protections without evidence or an explicit accepted policy change | Not selected. Witnessed presence and the existing general Owner permission do not accept this protection difference |
 
-Exit the design gate only with a reviewed route, concrete bindings for all required edges, a coherent
-signal contract, explicit missing real facts and their acquisition feasibility. The first subsequent
-connection implementation is limited to fixed getter -> same-child start/stop -> strict result -> fresh
-pair -> record-only persistence, including fake/wrong-child/timeout/unknown-drain/stale rejection.
-It does not establish live admission or finish install/recovery. If the route or execution capability
-cannot be established, report the specific blocker instead of scheduling another automatic closure unit.
+Independent Astra read-only review agreed with the separation and the BLOCKED disposition. It also
+identified that `SoftwareSecurityObservationCollector.Invocation.ConfirmBefore/After` checks call order,
+while `ProcessExecutionResult` has no child issuer. Neither is a same-child attestation. A getter's
+`bcdedit` descendant belongs to the same stop/drain obligation. GUIDs, PID lookup and child-written
+identity fields cannot fill this gap. The reviewer did not execute tests or native operations.
 
-Existing Owner authorization and actual readiness remain distinct. Read the existing process-create
-refusal evidence to diagnose capability; do not retry affected native/custody/fixture/audio actions via a
-different launcher, path or chat. Actual getters/PrepareCurrent/helper APIs and production admission stay
-uninvoked. Unknown baseline/recovery access and every existing stop/restoration obligation remain.
+### Finite connection and inverse map
 
-The current independent single-linked policy shape follows the documented linker contract
-([publisher policy construction](https://learn.microsoft.com/en-us/dotnet/framework/configure-apps/how-to-create-a-publisher-policy));
-do not relax the ordinary single-module parser or activate a policy assembly to fill unsupported cases.
+Paths below are relative to `tests/live/`: S2 means `Wvac.FirstSoundGateS2`, PO means
+`Wvac.ProofOperator`, LA means `Wvac.LiveAudio`. **D** = declared shape, **S** = synthetic contract,
+**N** = native primitive source exists, **O** = actual observation. A row containing N is not a
+connected witnessed adapter or evidence of execution. The missing call sites are implementation work,
+not new public commands, generic callbacks, proof engines or old-authority payload conversions.
+
+| Required result / concrete failure prevented | Existing component and missing witnessed call site | Completion evidence / inverse / STOP |
+| --- | --- | --- |
+| Exact tooling and unsigned candidate; prevent running a different package | S2 `WitnessedArtifactCandidate` / `WitnessedArtifactCandidateProfile` / `WitnessedModuleAssociation` (N/S). Missing executing-code provenance and native live materializer; `WitnessedRecoveryMaterializer.MaterializeRecoveryOnly` remains synthetic-store-only | Independent clean/private remote read-back plus current retained candidate/module custody. Lost custody or unsigned-to-signed identity substitution stops admission; retain unsigned originals |
+| Fresh security data from the same invocation; prevent fake/foreign-child output | `SecurityGetterSourceContract.Request` (D), `WitnessedSecurityCustodySession` (N/S, partial), `SoftwareSecurityObservationCollector` (S), PO `FixedProcessRunner.RunWithBindingAsync` / `RunBoundCoreAsync` (N/S). Missing getter-session binding verifier and runner-owned same-process/Job/result issuer | Held request/source/helper identity before resume and after stop, independently issued result association, strict DATA_V1 and two fresh equal samples. Timeout/nonzero/malformed output stops capture; unknown survival/drain quarantines resources and prevents sample2/retry |
+| Fresh ordinary audio plus security and current recovery access; prevent false safe baseline | S2 `WitnessedOwnershipPreparation`, `WitnessedPreparationCapsuleStore.PublishNative`, `RecordedPreparationBinding.From` (N/S); `WitnessedRecoveryAccess` is only data. Missing privileged security/audio preparation assembler and actual current recovery-material access observation | Distinct security and audio sample pairs, each fresh and bound to the same proposed preparation/tooling. Security2 is not an audio pair. Require current recovery-material access without exposing a key; historical claims, missing privileged reads or unknown pending reboot block live materialization |
+| Durable exact-scope run and preparation; prevent replay/partial creation becoming authority | S2 `RecoveryCardStore`, `L0Coordinator`, recovery-only materializer and ordinary record store (S/N storage). Missing native preparation/admission factory and live fixed platform adapter | Attempt-before-mutation, exclusive run lease, revision/read-back and exact scope/package bindings. Card and record writes are non-atomic; partial/commit-after-throw state is retained, never deleted/replaced to retry. Record read-back cannot mint authority |
+| `security_prepare`; prevent partial security change without recovery | PO `FixedProcessCatalog` has fixed `SuspendBitLockerSystemVolume` / `EnableTestSigning` shapes; `WindowsSecurityRestorationPort` has old-session action/readback logic (N). Missing witnessed binding to S2 security-start journal, exact baseline and inverse selectors | Durable per-action start, verified current volume/recovery access, configured/runtime read-back. Physical Secure Boot change requires an observable procedure; no fabricated automated setter. Inverse is `security_restore`; unknown action outcome closes forward progress |
+| `reboot_after_security_prepare`; prevent treating configured settings as runtime | S2 card/`L0ActionPlanner`/`L0ProductionComposition` ordering (S); boot identity is decoded by the getter (D/N). Missing witnessed physical reboot/resume collector | Fresh boot transition and two stable configured/runtime observations. No transition or unverified recovery access means STOP; reconcile existing obligations without reboot retry or a new run |
+| `certificate_create` and signed staging; prevent deleting/signing an unrelated key/package | PO `WindowsCertificateCreationNativeApi.CreateMyCertificate` / `AddPublicCertificateCopy` / `ReadBack`, `WindowsSignedAssetsCreationPort.CreateOnceAndVerifyAsync`, fixed signing/catalog/verification requests (N). Existing wrappers require old manifest/receipt/package authority; missing witnessed run-owned staging/selector adapters | Before-action durable run selector; acquired certificate DER/public-key/key-container identity; separately held signed copy and actual signature/catalog verification. Preserve original unsigned package. Inverse is exact `certificate_cleanup` plus owned staging reconciliation; partial realization stays unknown |
+| `driver_install` includes root creation; prevent name-based install/removal or a second install | PO `FixedProcessCatalog.CreateAddRootDevice` / `CreateAddDriverPackage`, `InstallWindowPort.cs` method `CreateRootDeviceOnceAsync`, `WindowsInstalledDriverPackageForwardReader` (N). Missing witnessed held signed-copy/run selector/action/readback bridge; old install observer/receipt graph cannot be fabricated | One durable install attempt; acquired root instance, published INF, installed INF hash, service/package linkage and four unique strong role bindings. Inverse is `driver_uninstall`; ambiguous ownership/unknown outcome blocks forward and forbids install retry |
+| `wvac_audio_adjust`; prevent changing ordinary/default devices or losing target baseline | S2 `WitnessedTargetAudioAdapter.Adjust`, card `RecordWitnessedTargets` / `BeginWitnessedTarget` / `CompleteWitnessedTarget` (S), LA ownership reader and S2 read-only bridge (N/S). Missing admitted native setter and coherent signal contract | Exact four nonordinary, nondefault controls; durable original scalar/mute and each of eight starts; read-back after each change and unchanged ordinary/default snapshots. Inverse `Restore`; current quarter-volume contract must not launch the legacy child |
+| `first_sound_test`; prevent foreign child/relaunch/false PCM PASS | S2 `WitnessedFirstSoundConnection.ExecuteForward`, `WitnessedProcessSession`, PO `FirstSoundProcessPort`, LA `WindowsFirstSoundOperations` (N/S). Missing witnessed native token/provenance, completed signal contract and actual same-child execution | Fixed shared A -> B -> simultaneous -> 300 real monotonic seconds, transmitted PCM checked as-is, separation/stop-residual checks and unchanged defaults/ordinary controls. Save same-held-child stop capsule independently of verdict. Failure stops remaining cases; unknown result never authorizes relaunch |
+| `wvac_audio_restore`; prevent restoring the wrong target or accepting a write as restoration | S2 `WitnessedTargetAudioAdapter.Restore` and per-control journal (S), LA ownership reader (N/S). Missing exact witnessed native setters/readbacks | Restore only acquired four-role bindings to each saved scalar/mute; durable attempts, fresh read-back and ordinary/default equality. Missing/rebound target or unknown write remains unresolved; no name lookup fallback |
+| `driver_uninstall`; prevent broad removal and false absence | PO `WindowsRootDeviceNativeApi.ReadExact` / `RemoveExact`, `WindowsDriverPackageRollbackPort.DeleteOnceAndReadBackAsync`, `WindowsInstalledDriverPackageReader.ReadExact` (N). Missing witnessed owned-selector translation, fixed process session and service/package/endpoint absence assembler | Same acquired root/INF/hash, exact root removal and fixed package deletion, fresh exact device/package/service/target-endpoint absence. No name search, force removal or unrelated package deletion; unknown absence/reboot requirement blocks completion |
+| `certificate_cleanup`; prevent unrelated key deletion and surviving owned key | PO `WindowsCertificateRollbackPort.RemoveOnceAndReadBack`, `WindowsCertificateRollbackNativeApi.ReadExact` / `RemoveExact` (N). Missing witnessed acquired certificate/key binding and absence evidence adapter | Acquired thumbprint + DER/public-key digest + key name, exact store/key removal and fresh absence. Historical standalone residual key is separate and UNKNOWN here. Ambiguity remains BLOCKED; no retry/name-based deletion |
+| `security_restore`; prevent wrong BCD presence or unprotected BitLocker completion | PO `FixedProcessCatalog.CreateRestoreTestSigning`, `ResumeBitLockerSystemVolume`, `WindowsSecurityRestorationPort.RestoreTestSigningOnceAsync` / `RestoreBitLockerOnceAsync` (N). Missing witnessed baseline-presence/volume binding and journal/readback adapter | Restore absent versus explicit-off TESTSIGNING exactly, physical Secure Boot baseline, BitLocker Protection On on the same volume, HVCI/KMCI/runtime baseline. Retain starts/unknowns; a command exit or configured value is insufficient |
+| `reboot_after_security_restore`; prevent claiming restoration before runtime changes | S2 card/planner ordering (S); no new witnessed reboot executor | Verified required boot transition then fresh configured/runtime security pair. Missing transition or unsafe security state leaves restoration open; no automatic extra reboot |
+| `final_restoration` and cleanup; prevent clearing unresolved obligations | S2 `WitnessedFinalSample`, card `AddWitnessedRestorationSample` and planner (S). Legacy `AddRestorationSample` explicitly rejects witnessed cards; never route through that digest-only entry. PO `WindowsFinalRestorationPort.CollectAsync` is an old-manifest/receipt path (N), not the witnessed assembler | All obligations closed, target-owned artifact absence, two fresh distinct stable security/default/ordinary-control samples and actual ordinary-use observation. Only then card cleanup; retain card/evidence on unknowns, stale/replayed sample, same-boot mismatch or any unresolved obligation |
+
+All witnessed mutation rows remain unconnected to a native materializer. Existing abstract ports and
+synthetic evidence are not O. The 2026-10-08 non-admin ordinary readiness is O of that reader only:
+Secure Boot/BitLocker/BCD UNKNOWN, pendingReboot true, no privileged preparation, recovery access or
+four-role/default audio baseline acquired. It cannot admit this path, and is not a fresh getter sample.
+
+### Witnessed volume / signal / verdict / restoration decision
+
+The source conflict spans more than one setter: `WitnessedTargetAudioAdapter.cs:35` sets0.25, while
+`WitnessedRecoveryCard.cs` validates and journals0.25 at its adjustment/desired/read-back sites.
+LA `EndpointSet.IsVolumeReady` requires unmuted scalar>=0.99; `StreamingSignalAnalysis` requires
+measured shared gain0.995..1.005, correlation>=0.999 and SNR>=60dB. `LiveAudioRunner` currently uses
+IndependentStereo for single-cable cases and QuadratureTone amplitude24000 for simultaneous cases.
+
+The reviewed recommendation is a **new witnessed fixed contract**: the same four owned virtual
+controls at scalar1.0/unmuted, a fixed lower-amplitude 48kHz/16-bit/stereo transmitted signal, the
+existing measured unity-gain/correlation/SNR and separation requirements, and exact restoration to
+the durable original per-role scalar/mute. Unity scalar does not prove unity PCM gain. Expected bytes
+must be the transmitted integer PCM, never a gain-normalized capture. Ordinary/default controls are
+never setters' targets. This recommendation does not authorize a real100% adjustment or alter V1.
+
+This contract is **not finalized or implemented**. A candidate peak8191 (~-12dBFS) must specify integer
+quantization, marker/reference bytes for both profiles, and a bounded separation certificate with the
+same error/detection limits. Existing quadrature bounds depend on amplitude: substituting8191 in
+`2 / (Amplitude - sqrt(2))` gives about0.0002442 versus the existing opposite norm threshold0.0001.
+That upper bound alone does not prove a real failure, but does not certify unchanged detection power.
+Neither a lower SNR threshold nor fitting the observed gain is an acceptable fix. The25% alternative
+would additionally require an independently established transfer contract; scalar proportionality is
+not evidence. Keep current setter/card/legacy child unchanged and unconnected until this gate closes.
+
+### First integration unit, conditional on the blocked prerequisites
+
+After capability is established, the first connection remains only fixed getter -> same-child
+start/stop -> strict result -> fresh security pair -> record-only persistence:
+
+1. Bind `SecurityGetterSourceContract.Request()` and held source/helper/session identity to one
+   private invocation. Extend the existing runner at its retained suspended-child/Job/binding/stop
+   call sites to issue opaque association for that exact request/result; do not add a second launcher.
+   Caller-created `ProcessExecutionResult`, before/after callbacks, matching digests or PID/GUID fields
+   cannot issue association. Include descendants, completed streams and verified empty Job.
+2. Consume one attempt permanently, permit at most two sequential successful invocations under the
+   same retained custody, reject revocation and reentrant disposal, and quarantine unknown stop/drain.
+   Reject wrong-child/result issuer, fake substitution, timeout, nonzero exit, stderr, malformed/hash/
+   length mismatch, changed data, reversed time or stale acquisition before allowing another sample.
+   Keep strict DATA_V1, absent/explicit-off BCD distinction and the existing five-minute freshness bound.
+3. Persist historical data only, with tooling/candidate/security-custody and both invocation/result/
+   sample bindings. Use a narrow separate fixed security-record file/store with the existing DPAPI,
+   Owner+SYSTEM ACL, CreateNew/write-through/read-back primitives. Do not insert a second file into
+   the ordinary store's exact-one-file directory or change the historical card format. Keep partial
+   writes without replacement/retry; post-restart read cannot restore current custody or authority.
+   No native-origin, admissible-baseline, recovery-access, approval, run/card creation or action-token
+   conversion is available from the record. A saved security pair does not establish an audio pair.
+
+This is a call-site contract, not new code or a completed collector. Source/synthetic verification
+must exercise the runner/issuer connection itself, rather than merely accepting self-reported flags.
+Native execution and every live factory remain disabled until their own required evidence exists.
+
+### Execution-capability blocker and next exact action
+
+Read-only inspection of retained `out/current-namespace-fixture-20261007/native-start-rejection-readback.json`
+and the corresponding handoff confirms the recorded single start refusal was **before unified exec
+shell/process creation**, OS error5, without a session or fixture result. Follow-up same-tool read-only
+execution succeeded. The record explicitly reports rejection origin UNKNOWN. It contains no issuer/
+policy diagnostic that establishes why the affected request was refused. This inspection is not a new
+native trial and cannot identify an approval reviewer, PowerShell execution policy, actor or cause.
+
+**BLOCKED_EXECUTION_CAPABILITY_UNKNOWN** is separate from **BLOCKED_SAME_CHILD_ISSUER_MISSING**,
+**BLOCKED_SIGNAL_CONTRACT** and the missing live adapters/baseline/recovery facts above. A successful
+ordinary read, existing binaries, build PASS or task rotation cannot clear any of them. Do not switch
+launcher/path/tool/chat, retry the fixture/getter/native preparation/audio, or change guards/config.
+
+Next exact action is to obtain a supported read-only diagnostic of the original process-create refusal
+that identifies its source and the capability of the affected fixed action. The retained record does
+not currently supply one. If that evidence remains unavailable, hold this gate and report the blocker;
+do not create another task or closure unit merely to retry it. Independently finishing the signal
+certificate or source-to-child design can only close those named source blockers, not execution or live
+readiness. Existing Owner permission is retained and is not the missing fact.
 
 ## Retained diagnostic history and unresolved obligations
 

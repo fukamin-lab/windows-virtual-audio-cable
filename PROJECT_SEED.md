@@ -7,10 +7,11 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-08): `FIRST SOUND PATH REVIEW / HELD CLOSURE PARTIAL / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-08): `FIRST SOUND DESIGN GATE BLOCKED / HELD CLOSURE PARTIAL / FIRST SOUND NOT_PROVEN`**
 >
 > 本人の進捗評価・方向修正依頼により、証拠inventoryの拡張を自動的な次作業にする進め方を修正する。
-> 次はFirst Sound一回の信頼境界・実行／復旧接続と、25%音量／旧99%以上・gain条件の整合を有限化する。
+> First Sound一回の有限接続表と独立reviewをconnection graphへ残した。実行拒否の原因／capability、
+> 同一child結果発行元、witnessed音量／信号契約は未解決で、collector実装やclosure拡張へ自動移行しない。
 > 詳細と次gateはRELAY_IMPLEMENTATION_PLAN.md「2026-10-08 進め方の評価と修正」を正本とする。
 > 保護条件、native STOP、未証明claim、A1／L0 disabledは維持する。source-onlyの方向修正は実機進捗ではない。
 >

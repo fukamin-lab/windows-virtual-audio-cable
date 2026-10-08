@@ -7,7 +7,7 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-08): `FIRST SOUND PATH REVIEW / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-08): `FIRST SOUND DESIGN GATE BLOCKED / FIRST SOUND NOT_PROVEN`**
 >
 > この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
@@ -79,6 +79,17 @@ Windows実行環境を信頼基盤とする代案を比較する場合も、同�
 actual getter／PrepareCurrent／helper API、凍結probe、A1／L0 activation、OS／security／audio mutationは
 このsource-only設計gateで実行しない。通常音声保全・対象限定・first-failure stop・完全復元の受入条件は維持する。
 独立評価はAstraのread-only source reviewであり、build／test／native実行の追加証拠ではない。
+
+**2026-10-08 継続判定: この設計gateは `BLOCKED`。**
+[`connection graphの有限対応表`](docs/WVAC_WITNESSED_CONNECTION_GRAPH.md#next-acceptance-unit)へ、
+全12操作と準備の実component・欠けたcall site・防ぐ失敗・必要証拠・逆操作／STOPを対応付けた。
+独立Astra reviewは、現live保護条件を維持したrecord-only分離と、実行可能性不明時の停止を支持した。
+同一childの結果発行元が未接続であること、25%の変更はsetterだけでなくcardのdesired／検証にも必要なことを確定した。
+推奨はwitnessed専用の四端点unity＋固定低振幅PCMだが、量子化・marker・混線検出力の契約は未完了で、
+setter／card／旧proofは変更していない。実機で100%へ変更する許可／安全性をこの推奨から生成しない。
+保存済み拒否記録の読取では、shell開始前OS error5と拒否元UNKNOWN以上の原因を確定できなかった。
+現在のOwner許可は維持する。解除に必要なのは影響commandの実行可能性を示す既存経路の読取診断であり、
+同じ承認の再要求や別task／launcherでの試行ではない。collector実装・closure拡張を自動的に次作業へしない。
 
 2026-10-04の製品改善依頼を受け、WaveRTのpacket通知／EOS／capture時刻とFirst Sound PASS証拠を修正した。
 Release／Debug warning 0、core 189件、native 4件、C# 3 project、S2のsoftware検証と未署名package検査を完了。
