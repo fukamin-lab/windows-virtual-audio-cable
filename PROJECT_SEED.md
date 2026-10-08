@@ -7,16 +7,17 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-08): `FIRST SOUND DESIGN GATE BLOCKED / HELD CLOSURE PARTIAL / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-08 V5): `SOURCE_IMPLEMENTATION_READY / LIVE_BLOCKED / FIRST SOUND NOT_PROVEN`**
 >
-> 本人の進捗評価・方向修正依頼により、証拠inventoryの拡張を自動的な次作業にする進め方を修正する。
-> First Sound一回の有限接続表と独立reviewをconnection graphへ残した。実行拒否の原因／capability、
-> 同一child結果発行元、witnessed音量／信号契約は未解決で、collector実装やclosure拡張へ自動移行しない。
-> 詳細と次gateはRELAY_IMPLEMENTATION_PLAN.md「2026-10-08 進め方の評価と修正」を正本とする。
-> 保護条件、native STOP、未証明claim、A1／L0 disabledは維持する。source-onlyの方向修正は実機進捗ではない。
+> 本人の計画練り直し・新task引継ぎ依頼に従い、取得して読んだGPT-6 Proの回答と訂正をV5へ反映した。
+> 次はD1: 既存runnerからcollectorへの同一child結果結合、D2: witnessed音量／信号契約、
+> D3: 有限12操作と逆操作の実call site接続の順とする。source編集・build・fake試験と実機実行を別gateにする。
+> 過去の実行拒否の原因UNKNOWNはsource実装を止める理由にしない。native STOPとA1／L0 disabledは維持する。
+> OSを信頼基盤とするlive保護差は提案であり未採用。falseのclaim、現物baseline、復旧accessを作らない。
+> 詳細と次gateはRELAY_IMPLEMENTATION_PLAN.md「2026-10-08 V5 再計画」を正本とする。
 >
 > 現在の実行順、acceptance、承認境界は
-> [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V4を正本とする。
+> [`RELAY_IMPLEMENTATION_PLAN.md`](RELAY_IMPLEMENTATION_PLAN.md) V5を正本とする。
 > [`WVAC_RESET_CHECKPOINT.md`](WVAC_RESET_CHECKPOINT.md)と旧V3は履歴であり、
 > C2-T3、18 trial proof、TPM NV、Owner Trustをそこから自動再開してはならない。
 >
@@ -159,10 +160,11 @@ Windows 11 x64へ、互いに完全に独立した2本の仮想オーディオCa
 
 ## Current Suggested Next Mode
 
-2026-10-06の現行指示は本人立会い方式での接続実装とソフト検証である。
-固定音声childへの接続済みsliceから、unknown childの停止証明、実機platform操作と承認後の構築を
-source／synthetic試験として進める。旧artifactの自動repin、A1／L0 activation、実機変更は行わない。
-具体的な変更内容・復旧手順、current package、fresh security/audio baselineを揃えてから別承認とする。
+2026-10-08の現行指示はV5への計画練り直しと新taskへの引継ぎである。新taskはまず
+同じ既存worktree、private remote／exact SHA、権限設定、safe machine baselineをread-only照合する。
+最初の実装単位はV5 D1のrunner-owned結果結合であり、新しいclosure inventoryではない。
+今回の引継ぎ開始はCreate and orientとし、理解・continuity・D1の着手条件を報告するまでである。
+既存Owner許可を聞き直す待ち条件は作らない。実機へ進む前にはV5の現在事実・保護境界・復旧gateを満たす。
 以下の9月11日の診断とA1の次手順は履歴であり、本人立会い方式の実行権限には使わない。
 
 ### 2026-09-11診断と旧A1経路の履歴

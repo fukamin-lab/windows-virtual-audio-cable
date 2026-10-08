@@ -1,4 +1,4 @@
-# WVAC First Soundリレー実装計画 V4
+# WVAC First Soundリレー実装計画 V5
 
 > 2026-10-06 continuation: 最新のOwner指示「全部許可だすからそのまま進めろ」を引継ぎ元から受領。
 > 下記の「準備後に別承認」という待ち条件はこの最新指示で更新された。同じroutine承認を聞き直さず、
@@ -7,9 +7,10 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-08): `FIRST SOUND DESIGN GATE BLOCKED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-08 V5): `SOURCE_IMPLEMENTATION_READY / LIVE_BLOCKED / FIRST SOUND NOT_PROVEN`**
 >
-> この計画は現在のWVAC実行正本である。実装指示は`CONSUMED`。旧V3、C2-T3、
+> この計画は現在のWVAC実行正本である。今回の本人指示は再計画と新taskへの引継ぎであり、
+> outgoing taskは機能実装・実機操作をしない。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
 > 固定temp fixtureのsource／synthetic検証は完了。実測開始要求はtoolのプロセス作成前に拒否され、
 > native実行はNOT_EXECUTED。原因不明の拒否を迂回しない。固定4 product assemblyのpath/name/MVIDと保持fileの
@@ -27,9 +28,11 @@
 > 同じ保持directory内configのmetadata hashとXML構文を照合し、候補・host未取得義務をcustody V4へbindする。
 > 全policy適用、host/AppDomain入力取得、実ロード／NI適合性／native collectorの証明は行わない。
 
-- Plan input branch: `main`
-- Plan input commit: `7391c206bbd23a7919a345036fe75cef18b89ed1`
-- Plan input tree: `e80cccc21c8783f801e8b22fdbf5a4de1f57025d`
+- V5 source-review input branch: `codex/wvac-product-hardening`
+- V5 source-review input commit: `926ed9afa7fdccb881024de17ecf98127ce7aa0d`
+- V5 source-review input tree: `6010a1190fa6a949d197336c85096174394a21f8`
+- Historical V4 input: `main` / `7391c206bbd23a7919a345036fe75cef18b89ed1` /
+  tree `e80cccc21c8783f801e8b22fdbf5a4de1f57025d`
 - Canonical repository: `fukamin-lab/windows-virtual-audio-cable` (`PRIVATE`)
 - Product target: OwnerのWindows 11 x64、2 Cable／4 endpoint
 - Current live verdict: `NOT_PROVEN`
@@ -42,54 +45,111 @@
 
 ## 1. 結論と最短経路
 
-### 2026-10-08 進め方の評価と修正
+### 2026-10-08 V5 再計画
 
-本人の忖度なしの評価・方向修正依頼を受け、現行sourceと実行記録を照合した。
-直近のsecurity decoder、getter、保持closure、manifest候補、config構文、publisher policyの6単位は
-softwareとして検証されているが、native collector、実materializer、install／復旧primitiveは未接続である。
-次単位をhost／AppDomainの証拠拡張へ自動的に進めるだけでは、First Soundへ到達する工程が閉じない。
-個別testのPASSや証拠inventoryの増加を、実機受入への接続完了として報告しない。
+**結論:** 全体を一つのBLOCKEDにせず、今進めるsource接続D1〜D3と、実機へ進むためのG-liveを分ける。
+直前の有限12操作表は保持する。追加のCLR／GAC／AppDomain／native-image／provider inventoryを
+既定の次単位にしない。既存codeを実call siteへ接続し、受入可能な一回のFirst Soundと完全復元へ収束させる。
 
-**方向修正:** 次の無条件なCLR／GAC／AppDomain／native-image／provider closure拡張を保留し、
-本人立会いのFirst Sound一回に必要な信頼境界と、既存の実行・復旧接続を先に有限化する。
-完了済みsourceと保護条件は保持する。現在方式を選ぶなら、その未証明closureを省略できない。
-Windows実行環境を信頼基盤とする代案を比較する場合も、同一userによる差替え・承認再使用への保護差を
-明示してreviewする。今回の方向修正だけで保護差が受容されたことにせず、falseをtrueへ変更しない。
+| 根拠／決定の種類 | V5での扱い |
+| --- | --- |
+| 本人の現在指示 | 計画を練り直し新taskへ引き継ぐ。outgoingは文書・review・監査済みprivate push・handoffまで |
+| 引継ぎ済みOwner許可 | 2026-10-06の本人立会い方式と継続許可を維持。同じroutine承認を聞き直さず、対象・risk・復旧を具体化する |
+| 読了した外部相談 | GPT-6 Proの初回回答と、現sourceを示した一回の訂正回答を読了。相談は独立分析であってbuild／実機証拠ではない |
+| 採用する進め方 | source結果結合、信号契約、有限adapter接続の3単位。source完了とlive readinessと実音声成功を別々に報告 |
+| 未採用の保護差 | kernel／loader／PowerShell／CLR／providerを信頼基盤に置くbounded live案。現同一user差替え等の保護差を明示して判断するまで既存falseを維持 |
+| 未取得の実事実 | affected native capability、current loaded/build provenance、fresh privileged security/audio、現復旧material access、4端点、実音声、完全復元 |
 
-次のacceptance unitは、既存connection graph内で次の表を一つの固定経路へ対応付けるsource-only設計gateとする。
-各行に防ぐ具体的失敗、既存component、未接続call site、完了証拠、停止条件を記し、
-宣言・synthetic注入・実装済みnative port・実観測を区別する。新しい管理frameworkや一般的な証明engineは追加しない。
+#### D1 — runnerからcollectorへの同一child結果結合（最初の実装単位）
 
-| First Soundに必要な結果 | 次に閉じる範囲／証拠 | 未達時 |
-| --- | --- | --- |
-| 確認対象と実行物の取り違え防止 | 自作getter／helperと同一childの起動・停止・結果の対応付け。信頼するOS境界と自作codeの検証範囲を固定し、現方式と代案を独立review | 信頼境界が未決ならcollectorのproduction化を止める |
-| fresh security／audio pairと復旧access | 固定getter→同一childの開始／停止→strict結果→fresh pair→record-only保存の一本へ限定。偽入力・別child・timeout／drain不明・staleをsyntheticで拒否。現在の復旧material accessは別の実事実 | source PASSからnative-origin、baseline、安全、復旧accessを生成しない |
-| 四端点の音量と信号の整合 | S2の0.25と既存LiveAudioの0.99以上・gain0.995..1.005の不整合を、witnessed専用の固定child／信号／合否／復元契約で解消する。scalarと実gainの比例を仮定せず、旧proof閾値は維持 | 現状のまま音声経路へ接続しない |
-| 一回のinstall・通音・完全復元 | graphのsecurity、certificate／signed copy、root／install、target audio、First Sound、recovery、final restorationの固定native primitiveと逆操作を特定。mutation前durable記録・所有selector・unknown再試行禁止を維持 | 抽象portやfakeだけの行を実接続済みにしない |
-| 実行環境での成立 | 既存のprocess-create拒否記録から、実行可能性・拒否元を読取で調べる。実行環境blockerとsource不足を別々に示す | 原因不明のnative STOPを維持し、別launcher／別経路／別taskで再試行しない |
+対象は`tests/live/Wvac.ProofOperator/FixedProcessRunner.cs`の既存`RunWithBindingAsync`／
+`RunBoundCoreAsync`と、S2の`SecurityGetterSourceContract`、`WitnessedSecurityCustodySession`、
+`SoftwareSecurityObservationCollector`周辺の固定接続である。必要な専用型と既存selftestだけを追加し、
+二つ目のlauncher、public汎用command、一般proof engine、closure inventoryは増やさない。
 
-このgateの出口は、選んだ信頼境界のreview、全必須行の具体的な接続先、音量／信号契約、
-未取得の実事実と取得可能性が一つに揃い、次の限定実装が特定できることとする。
-その後の最初の接続実装は上表の固定getterからrecord-only保存までに限定する。
-全platform接続とlive readinessが完成したことにはせず、First Sound／復旧の実機受入は別に判定する。
-境界または実行可能性を確定できなければ、具体的な未解決点を示してBLOCKEDとし、
-別のclosure inventory追加を自動的な次単位にしない。GitHub保存の障害も製品側のblockerとは別に管理する。
+1. childをresumeする前に固定request・保持source/helper/sessionをbindする。実際のprocess handleとJobを
+   保持するrunnerだけが、自分で取得したstdout/stderr bytes・status・時刻・stream drain・Job emptyを
+   private opaque associationとして発行する。callerが作る`ProcessExecutionResult`や
+   `Invocation.ConfirmBefore/After`、PID／GUID／JSON内hashは発行元の代わりにならない。
+2. 二回の採取はそれぞれ別invocation／別associationとし、同じ保持custodyで順次照合する。
+   pair attempt、invocation、associationのconsume／revocation／freshnessを区別し、再利用を拒否する。
+   descendantを含む停止・drain不明はquarantineし、sample2／再実行／新reader取得へ進めない。
+3. strict DATA_V1、BCD absentとexplicit off、五分freshnessを維持する。record-only保存へ接続する場合は
+   専用固定security storeを既存DPAPI／Owner+SYSTEM ACL／CreateNew／write-through／read-backで構成する。
+   ordinary storeのexact-one-file directoryへ混在させず、部分保存を保持し、retry／replaceしない。
+   restart読取はhistorical専用で、origin／admissible baseline／recovery access／approval／card／tokenを作らない。
 
-既存Owner許可を聞き直さない。現在baseline、復旧access、実接続、停止／復元の証拠不足を承認待ちと言い換えない。
-actual getter／PrepareCurrent／helper API、凍結probe、A1／L0 activation、OS／security／audio mutationは
-このsource-only設計gateで実行しない。通常音声保全・対象限定・first-failure stop・完全復元の受入条件は維持する。
-独立評価はAstraのread-only source reviewであり、build／test／native実行の追加証拠ではない。
+**D1受入:** runner→issuer→collectorの実call siteをfake child/Jobで通すpositive testと、fake／foreign result、
+wrong invocation/request、replay、revocation／stale、binding-before/after failure、timeout／非0／stderr／
+malformed data、hash/length不一致、descendant生存、drain unknown／Job nonempty、Dispose競合の拒否を確認する。
+実装範囲に応じPO selftestと`tests/run-first-sound-gate-s2-tests.ps1`、getter契約変更時だけ
+`tests/run-security-getter-source-tests.ps1`を実施し、native opt-inは使わない。
+独立review、blocking finding解消、文書同期、監査済みpush、clean checkpointを出口とする。
+opaque objectは信頼された親codeの取り違えを防ぐ型であり、同process／同user攻撃者やOS改変への安全境界とは主張しない。
 
-**2026-10-08 継続判定: この設計gateは `BLOCKED`。**
-[`connection graphの有限対応表`](docs/WVAC_WITNESSED_CONNECTION_GRAPH.md#next-acceptance-unit)へ、
-全12操作と準備の実component・欠けたcall site・防ぐ失敗・必要証拠・逆操作／STOPを対応付けた。
-独立Astra reviewは、現live保護条件を維持したrecord-only分離と、実行可能性不明時の停止を支持した。
-同一childの結果発行元が未接続であること、25%の変更はsetterだけでなくcardのdesired／検証にも必要なことを確定した。
-推奨はwitnessed専用の四端点unity＋固定低振幅PCMだが、量子化・marker・混線検出力の契約は未完了で、
-setter／card／旧proofは変更していない。実機で100%へ変更する許可／安全性をこの推奨から生成しない。
-保存済み拒否記録の読取では、shell開始前OS error5と拒否元UNKNOWN以上の原因を確定できなかった。
-現在のOwner許可は維持する。解除に必要なのは影響commandの実行可能性を示す既存経路の読取診断であり、
-同じ承認の再要求や別task／launcherでの試行ではない。collector実装・closure拡張を自動的に次作業へしない。
+#### D2 — witnessed専用の音量・送信PCM・解析・復元を一つの契約にする
+
+四WVAC role unity/unmuted＋固定低振幅PCMを候補とする。scalarと実gainの比例は仮定しない。
+setterだけでなくcard desired／validator／journal／readback、固定child、generator/reference、analyzer、
+元scalar/muteへのrestoreを同時に整合させる。旧proofとその閾値は保持する。実際の音量変更はG-live後だけである。
+
+Proは初回の「Amplitude>=20002が必要」と「LS参照を変更すべき」を、現source提示後に明示撤回した。
+現実装は送信と同じ量子化short lookupの四列LSを既に使う。式は
+`b = 2/(Amplitude-sqrt(2))`、`upper = (observed+conversion)/(1-b)`、`T = 0.0001`であり、
+`0 <= b < 1`では`observed+conversion <= T*(1-b)`を調べる。`b <= T`という条件ではない。
+候補8191の`b ~= 0.0002442126`をTと直接比較して不合格とした旧説明を撤回する。
+`T*(1-b) ~= 0.00009997558`だが、実conversion／condition／coherence／phase／residualを未計算なので
+8191を採用済み・PASSとはしない。
+
+**D2受入:** 既存lookup→`GetDesignSample`四列→Gram/inverse→opposite四係数norm→conversion→bias→
+modelValid/upperを追跡し、A/B全許容phaseの有限certificateと量子化・丸め・残差・判定marginを保存する。
+observed=0でもconversionが`T*(1-b)`を超える候補は、そのcertificateで認定できない。
+独立ground truthのclean／gain／mix／swap／mute-zero／sign／clip／gap／tailを検査し、cleanを受理できることも示す。
+数個のphase試験を全phase保証、全model-invalidを混線検出力の証明にしない。保守的boundが閾値直下を
+常にPASSさせることは要求しない。閾値緩和、capture gain正規化、根拠のないLS再設計、無制限振幅探索はしない。
+最初の固定候補が認定不能なら最小原因と有限の代案をreviewし、別inventory作業へ逃げない。
+
+#### D3 — 有限12操作と逆操作のwitnessed adapterを実接続する
+
+[`connection graphの有限表`](docs/WVAC_WITNESSED_CONNECTION_GRAPH.md#next-acceptance-unit)を既存の唯一の接続表とする。
+準備／materializer→security/reboot→certificate/signed staging→install/4role→target audio/First Sound→
+exact inverse/final restorationの順に、依存の閉じた小単位で接続する。全12操作を一括diff・一括system変更にしない。
+各小単位は固定native sourceへの実call siteとtyped journal/readbackのpositive／failure injection、
+必要suite、独立review、監査済みpush、clean checkpointまでを受入単位とする。抽象fakeの通過だけをsource接続済みとせず、
+実call siteを照合する。fakeによる接続検証を実機実行済みとは報告しない。
+
+mutation前durable intentと所有selector、unsigned原本とsigned stagingの分離、各forward/inverse一度限りを維持する。
+部分mutation→receipt前crashも試験する。unknown outcomeはforwardを閉じるが、既存exact scope内で
+readonly reconciliationにより一意なrun-owned selectorを得られる場合の固定inverseまで一律禁止しない。
+所有が曖昧なら名前から削除・再install・再署名せずincidentへ保持する。
+final restorationは`AddWitnessedRestorationSample`を使うtyped fresh二重標本とordinary useであり、旧payloadを偽造しない。
+ordinary/defaultの保全は間接副作用も含む実before/afterで確認し、第三者変更を無条件に上書きして戻さない。
+
+#### G-live — source実装とは別の、実機開始前のgate
+
+- 過去のshell/process作成前OS error5は拒否元／原因UNKNOWN。保存済み・公式のread-only情報だけを有限に調べ、
+  取得不能なら`UNKNOWN_FROM_RETAINED_EVIDENCE / AFFECTED_CAPABILITY_NOT_ESTABLISHED`として診断を閉じる。
+  「過去原因の解明」を全source作業の永久前提にしない。現在のaffected capabilityは別の未取得事実として残す。
+  現行STOP下でfixture/getter/PrepareCurrent/native/audioを再試行せず、launcher／path／tool／別taskやguard変更で迂回しない。
+  新しいlive試行に進むには、正規経路で現在のaffected capabilityを確認できる条件を先に固定・reviewする。
+- OS-trusting live案は未採用である。採用を検討するなら信頼対象、守る取り違え／replay／wrong endpoint保護、
+  同user／OS改変に対する非保証、必要な実行物provenanceを明示したpolicy差分を判断する。
+  本人立会いや今回の再計画だけで保護差を受容したことにせず、historical recordも昇格しない。
+- read-only getterは、それ自身が採るbaselineを起動前提に要求しない。security／ordinary audio／6defaultと
+  current復旧material accessはinstall/security mutation前に取得する。新規4WVAC roleのscalar/mute baselineは
+  install後のstrong role binding成立後、最初のtarget audio mutation前に取得する。
+- fresh privileged security二重標本、configured/runtime区別、boot／pending reboot、current artifact/source/build、
+  現復旧access、既存residue所有権、exact scope/risk/rollbackが揃うまでlive materializer／card／actionは閉じる。
+  現許可と一致するroutine stepを再承認待ちにしない。scope拡大・通常device影響・新仮説・復旧不能等は既存停止条件に従う。
+- current clean buildはsource gate中にも実施できる。実機用artifact bindingとG-liveを揃えた後だけ、
+  一回のinstall→A→B→simultaneous各300秒→
+  exact cleanup/security復元→fresh二重最終標本とordinary useへ進む。実際の各結果を取得するまでNOT_PROVENを維持する。
+  ChappyJoin連携、旧18 trial、A1／L0 activationや凍結probeを自動再開しない。
+
+source接続完了、live gate成立、実First Sound／完全復元の三つを独立に報告する。
+V5は直前の「collector実装も実行拒否解明まで停止」というsource順序を更新し、native STOPと未証明claimは更新しない。
+
+### V4以前の完了範囲・判断の履歴
 
 2026-10-04の製品改善依頼を受け、WaveRTのpacket通知／EOS／capture時刻とFirst Sound PASS証拠を修正した。
 Release／Debug warning 0、core 189件、native 4件、C# 3 project、S2のsoftware検証と未署名package検査を完了。
@@ -161,7 +221,7 @@ admissionやrunnerとして流用しない。旧authorityを部分的に緩め�
 - exact FriendlyName不一致は、4 roleを一意かつ安全に識別できる限り単独blockerではない。
 - topology／INF／250 ms transport guard／capture content-idは、live再現なしに変更しない。
 
-## 3. 現在のbaselineと証拠上限
+## 3. V4入力時のbaselineと証拠上限（履歴）
 
 計画作成時のread-only startup baselineは次のとおりである。次taskはlive read-backで再確認する。
 
@@ -573,12 +633,18 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-**2026-10-06の次作業:** 本人立会い方式は選択済み。接続実装とソフト検証を継続し、
-今回、保護保存済みのexact停止・drain証拠によるunknown停止義務照合をsource／synthetic試験で検証した。
-次は実機platform操作、承認後の構築とcurrent artifact bindingを完成させる。
-停止証拠保存前の親crash、runner例外、drain不明は復旧完了扱いにせず、BLOCKEDと再launch禁止を維持する。
-current packageとのbinding、fresh security/audio baseline、操作内容と復旧手順を揃えてから別承認を得る。
-残存鍵回収、署名、security変更、導入／試験／復元は未承認であり実行しない。
+**2026-10-08 V5の次作業:** outgoingはこの再計画をreview・private push・read-backし、clean checkpointと
+local-onlyの短いhandoff packetを作る。新taskを一つ作成した時点でwriterを放棄し、それ以降edit／commit／push／
+system変更を行わない。incomingはCreate and orientとして、packetと現在正本、既存worktree、Git common dir、
+private canonical remote／branch／exact SHA、権限posture、safe machine baselineをread-only照合し、結果と理解を報告する。
+canonical checkoutの無関係dirtyは保全する。権限の不一致をtask作成で解消したとは見なさず、guard／設定を変更しない。
+
+次の機能実装は§1 D1である。最初に既存runnerのprivate二箇所とcollectorのfake seamを読み、runner発行元と
+collector consumeの最小差分を決める。計画を理由に実機fixture、getter、PrepareCurrent、音声、OS変更を起動しない。
+D1〜D3の各定義済み節目では§10とProjectのrotation条件を満たして同じGoalを次taskへ引き継ぐ。
+2026-10-06の継続許可は維持し、現在baseline／復旧accessの不足を「未承認」と混同しない。
+
+**以下の2026-10-06以前の次作業は履歴であり、V5の着手順・許可境界を上書きしない。**
 
 **以下は2026-09-11の次作業と旧M4手順の履歴:** 回収candidateのreview・固定は完了した。
 当時は現在対象1個の不可逆削除scopeを本人と確認し、対応可能な時間に固定runnerを1回実行する計画だった。
