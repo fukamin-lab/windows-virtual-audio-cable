@@ -13,7 +13,7 @@ internal interface ISoftwareSecurityReadbackPort : IDisposable
 internal sealed class SoftwareSecurityObservationPair
 {
     internal sealed record Sample(string SampleId, DateTimeOffset StartedAtUtc, DateTimeOffset CapturedAtUtc,
-        SecurityReadbackData Data)
+        SecurityReadbackData Data, string? InvocationId = null, string? ResultSha256 = null, string? CustodySha256 = null)
     { public override string ToString() => nameof(Sample); }
     internal Sample First { get; }
     internal Sample Second { get; }
@@ -32,12 +32,13 @@ internal sealed class SoftwareSecurityObservationPair
 
 // A single two-sample software attempt, independent of FirstSound execution/custody.
 // A future native collector requires its own fixed getter/catalog/held dependency closure.
-internal sealed class SoftwareSecurityObservationCollector : IDisposable
+internal sealed partial class SoftwareSecurityObservationCollector : IDisposable
 {
     private readonly object _gate = new();
     private readonly RecoveryCardStore _store;
     private readonly ISoftwareSecurityReadbackPort _port;
     private readonly TimeProvider _clock;
+    private readonly CancellationTokenSource _captureRevocation = new();
     private bool _consumed, _revoked, _inFlight, _quarantined, _released;
     private Invocation? _active;
     private SoftwareSecurityObservationCollector(RecoveryCardStore store, ISoftwareSecurityReadbackPort port,
@@ -57,6 +58,8 @@ internal sealed class SoftwareSecurityObservationCollector : IDisposable
             if (_consumed || _revoked) throw Closed();
             _consumed = true; _inFlight = true;
         }
+        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _captureRevocation.Token);
+        cancellationToken = linkedCancellation.Token;
         try
         {
             var first = await CaptureOneAsync(cancellationToken).ConfigureAwait(false);
@@ -72,7 +75,9 @@ internal sealed class SoftwareSecurityObservationCollector : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 // Revalidate may reenter Dispose; checking the terminal state after it is mandatory.
                 CheckOpen();
-                return SoftwareSecurityObservationPair.CreateForSoftwareVerification(_store, first, second);
+                var pair = SoftwareSecurityObservationPair.CreateForSoftwareVerification(_store, first, second);
+                if (_runnerPort is not null) { _issuedPair = pair; _recordPending = true; }
+                return pair;
             }
         }
         catch
@@ -86,6 +91,7 @@ internal sealed class SoftwareSecurityObservationCollector : IDisposable
             {
                 _active?.Close(); _active = null; _inFlight = false;
                 // Successful publication also permanently consumes this collector.
+                if (_quarantined) _runnerPort?.Quarantine();
                 _revoked = true; ReleaseIfStopped();
             }
         }
@@ -117,6 +123,25 @@ internal sealed class SoftwareSecurityObservationCollector : IDisposable
         {
             lock (_gate)
             {
+                if (_runnerPort is not null)
+                {
+                    FixedProcessRunner.SecurityObservation? issued;
+                    try { issued = _runnerPort.Consume(invocation, result); }
+                    catch { _quarantined = true; throw; }
+                    using var observation = issued;
+                    if (observation is null) { _quarantined = true; throw Closed(); }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    CheckHeld();
+                    var observedData = SecurityReadbackDecoder.Decode(observation.Bytes);
+                    if (observedData.BootTimeUtc > observation.StartedAtUtc) throw Closed();
+                    CheckHeld();
+                    invocation.Close(); _active = null;
+                    var runnerSample = new SoftwareSecurityObservationPair.Sample(Guid.NewGuid().ToString("D"),
+                        observation.StartedAtUtc, observation.CapturedAtUtc, observedData,
+                        observation.InvocationId, observation.ResultSha256, observation.CustodySha256);
+                    RequireSampleFresh(runnerSample, _clock.GetUtcNow());
+                    return runnerSample;
+                }
                 // A throw, survival or unsupported stop observation never releases held resources.
                 bool stopped = FirstSoundProcessStopObservation.IsStopped(result);
                 if ((!stopped && result.ProcessMayHaveRun) || result.ProcessMayBeAlive || result.ExitDrainUncertain)
@@ -164,12 +189,16 @@ internal sealed class SoftwareSecurityObservationCollector : IDisposable
     }
     private void ReleaseIfStopped()
     {
-        if (_inFlight || _quarantined || _released) return;
+        if (_inFlight || _quarantined || _released || _recordPending || _publishing) return;
         _released = true; _port.Dispose();
     }
     public void Dispose()
     {
-        lock (_gate) { _revoked = true; _active?.Close(); ReleaseIfStopped(); }
+        lock (_gate) { _disposed = true; _revoked = true; _recordPending = false; _active?.Close(); }
+        // Synchronously propagate revocation through the runner's resume coordinator. It never
+        // calls back into this collector; in-flight custody remains borrowed until its stop result.
+        _captureRevocation.Cancel();
+        lock (_gate) ReleaseIfStopped();
     }
     private static GateS2Exception Closed() => new("software_security_capture_closed");
 

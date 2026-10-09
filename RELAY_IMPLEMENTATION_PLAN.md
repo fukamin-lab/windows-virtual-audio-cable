@@ -7,10 +7,10 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **Status (2026-10-08 V5): `SOURCE_IMPLEMENTATION_READY / LIVE_BLOCKED / FIRST SOUND NOT_PROVEN`**
+> **Status (2026-10-09 V5): `D1_SOURCE_IMPLEMENTED / LIVE_BLOCKED / FIRST SOUND NOT_PROVEN`**
 >
-> この計画は現在のWVAC実行正本である。今回の本人指示は再計画と新taskへの引継ぎであり、
-> outgoing taskは機能実装・実機操作をしない。旧V3、C2-T3、
+> この計画は現在のWVAC実行正本である。2026-10-09の本人継続指示によりD1 source実装へ進んだ。
+> 既存runner発行結果のconsumeと専用historical保存を接続し、次の機能実装はD2とする。旧V3、C2-T3、
 > 18 trial proof、TPM NV、Owner Trustは履歴として保持するが、この計画から再開しない。
 > 固定temp fixtureのsource／synthetic検証は完了。実測開始要求はtoolのプロセス作成前に拒否され、
 > native実行はNOT_EXECUTED。原因不明の拒否を迂回しない。固定4 product assemblyのpath/name/MVIDと保持fileの
@@ -53,7 +53,7 @@
 
 | 根拠／決定の種類 | V5での扱い |
 | --- | --- |
-| 本人の現在指示 | 計画を練り直し新taskへ引き継ぐ。outgoingは文書・review・監査済みprivate push・handoffまで |
+| 本人の現在指示 | 再計画後の継続指示によりD1 sourceを実装。定義済み節目で監査済みprivate push・handoffしD2へ継続 |
 | 引継ぎ済みOwner許可 | 2026-10-06の本人立会い方式と継続許可を維持。同じroutine承認を聞き直さず、対象・risk・復旧を具体化する |
 | 読了した外部相談 | GPT-6 Proの初回回答と、現sourceを示した一回の訂正回答を読了。相談は独立分析であってbuild／実機証拠ではない |
 | 採用する進め方 | source結果結合、信号契約、有限adapter接続の3単位。source完了とlive readinessと実音声成功を別々に報告 |
@@ -86,6 +86,17 @@ malformed data、hash/length不一致、descendant生存、drain unknown／Job n
 `tests/run-security-getter-source-tests.ps1`を実施し、native opt-inは使わない。
 独立review、blocking finding解消、文書同期、監査済みpush、clean checkpointを出口とする。
 opaque objectは信頼された親codeの取り違えを防ぐ型であり、同process／同user攻撃者やOS改変への安全境界とは主張しない。
+
+**2026-10-09 source実装:** `FixedSecurityObservation`が既存runnerのresume前／stop後／post-bindingから
+exact child・Job・request・custody・resultをprivate registryへ結合する。`RunnerSecurityReadbackPort`は
+同じcustodyの一度きりpair borrowを使い、二回の個別ticketをconsumeする。source限定factoryはfake child／Jobを
+既存runnerへ注入し、native factoryは追加しない。collector Disposeはrunner cancellationへ伝播し、
+stop不明はborrowを隔離保持する。`SecurityObservationRecordStore`は専用DPAPI／ACL履歴で、
+exact発行pair以外と再保存を拒否し、部分保存／commit後failureを保持する。restartはauthorityを再発行しない。
+独立Astra reviewのDispose伝播P1は親が修正し、開始前のresume拒否／開始後の自動停止／停止待ちのborrow保持を
+決定的fake試験で確認した。reviewerはread-onlyで、build／実機実行を行っていない。
+Release build（警告0／error0）、対象`selftest-security-readbacks`、PO `selftest`、修正後のS2 full wrapperはPASS。
+getter契約は不変で、native opt-in／getter／PrepareCurrent／実音声／OS変更は未実行である。
 
 #### D2 — witnessed専用の音量・送信PCM・解析・復元を一つの契約にする
 
@@ -633,14 +644,15 @@ certificate/private key、private audioは含めない。
 
 ## 11. このcheckpoint後のnext exact action
 
-**2026-10-08 V5の次作業:** outgoingはこの再計画をreview・private push・read-backし、clean checkpointと
+**2026-10-09 D1後の次作業:** outgoingはD1をtest・review・文書同期・private push・read-backし、clean checkpointと
 local-onlyの短いhandoff packetを作る。新taskを一つ作成した時点でwriterを放棄し、それ以降edit／commit／push／
-system変更を行わない。incomingはCreate and orientとして、packetと現在正本、既存worktree、Git common dir、
-private canonical remote／branch／exact SHA、権限posture、safe machine baselineをread-only照合し、結果と理解を報告する。
+system変更を行わない。incomingはCreate and continueとして、packetと現在正本、既存worktree、Git common dir、
+private canonical remote／branch／exact SHA、権限posture、safe machine baselineをread-only照合し、continuity成立後にD2へ進む。
 canonical checkoutの無関係dirtyは保全する。権限の不一致をtask作成で解消したとは見なさず、guard／設定を変更しない。
 
-次の機能実装は§1 D1である。最初に既存runnerのprivate二箇所とcollectorのfake seamを読み、runner発行元と
-collector consumeの最小差分を決める。計画を理由に実機fixture、getter、PrepareCurrent、音声、OS変更を起動しない。
+次の機能実装は§1 D2である。既存送信lookupと四列LS、card desired／validator／journal／readback／restoreを読み、
+低振幅候補の有限certificateとwitnessed専用契約を先に具体化する。8191は未採用・未認定である。
+計画を理由に実機fixture、getter、PrepareCurrent、音声、OS変更を起動しない。
 D1〜D3の各定義済み節目では§10とProjectのrotation条件を満たして同じGoalを次taskへ引き継ぐ。
 2026-10-06の継続許可は維持し、現在baseline／復旧accessの不足を「未承認」と混同しない。
 

@@ -29,8 +29,17 @@ internal static class SecurityReadbackSelfTests
         ["noIntegrityChecks"] = new JsonObject { ["present"] = true, ["value"] = false },
     };
     private static byte[] Bytes(JsonObject value) => Encoding.UTF8.GetBytes(value.ToJsonString());
-    internal static bool RunIsolated() => Run(new RecoveryCardStore(Path.Combine(Path.GetTempPath(),
-        $"wvac-s2-synthetic-{Guid.NewGuid():N}"))); // No directory, store, native process or device is created.
+    internal static bool RunIsolated()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"wvac-s2-synthetic-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(root); ProtectedAcl.ProtectDirectory(root);
+            var store = new RecoveryCardStore(root);
+            return Run(store) && RunnerSecurityObservationSelfTests.Run(store, root);
+        }
+        finally { SelfTests.DeleteSyntheticRoot(root); }
+    }
     internal static bool Run(RecoveryCardStore store)
     {
         SourceGetterRequestBoundary();

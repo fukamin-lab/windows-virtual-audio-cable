@@ -54,6 +54,7 @@ internal static class SelfTests
         bool witnessedPostChildCustodyMatrix = false;
         bool witnessedPreparationCapsuleMatrix = false;
         bool securityReadbackSoftwareMatrix = false;
+        bool runnerSecurityObservationSyntheticMatrix = false;
         bool witnessedSecurityCustodyMatrix = false;
         bool cleanupReadBack = false;
         try
@@ -244,6 +245,7 @@ internal static class SelfTests
             witnessedPostChildCustodyMatrix = WitnessedPostChildCustodySelfTests.Run(store, root);
             witnessedPreparationCapsuleMatrix = WitnessedPreparationCapsuleSelfTests.Run(store, root);
             securityReadbackSoftwareMatrix = SecurityReadbackSelfTests.Run(store);
+            runnerSecurityObservationSyntheticMatrix = RunnerSecurityObservationSelfTests.Run(store, root);
             witnessedSecurityCustodyMatrix = WitnessedSecurityCustodySelfTests.Run(store, root);
             NamespaceFixtureSelfTests.Run();
             namespaceFixtureMatrix = true;
@@ -257,7 +259,7 @@ internal static class SelfTests
                           staleRevisionRejected && l0ActionPlannerMatrix &&
                           l0CoordinatorShellMatrix && l0ProductionCompositionMatrix &&
                           ownerVerifiedApprovalMatrix && witnessedConnectionMatrix && witnessedArtifactCandidateMatrix &&
-                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && witnessedPostChildCustodyMatrix && witnessedPreparationCapsuleMatrix && securityReadbackSoftwareMatrix && namespaceFixtureMatrix &&
+                          witnessedRecoveryMatrix && witnessedProcessMatrix && witnessedModuleAssociationMatrix && witnessedOwnershipBridgeMatrix && witnessedPostChildCustodyMatrix && witnessedPreparationCapsuleMatrix && securityReadbackSoftwareMatrix && runnerSecurityObservationSyntheticMatrix && namespaceFixtureMatrix &&
                           witnessedSecurityCustodyMatrix && cleanupReadBack;
             return new SelfTestResult(passed, passed ? "pass" : "assertion_failure", new
             {
@@ -291,6 +293,7 @@ internal static class SelfTests
                 witnessedPostChildCustodySyntheticMatrix = witnessedPostChildCustodyMatrix,
                 witnessedPreparationCapsuleSyntheticMatrix = witnessedPreparationCapsuleMatrix,
                 securityReadbackSoftwareMatrix,
+                runnerSecurityObservationSyntheticMatrix,
                 witnessedSecurityCustodySyntheticMatrix = witnessedSecurityCustodyMatrix,
                 securityManifestCandidateGraphSyntheticMatrix = witnessedSecurityCustodyMatrix,
                 securityLoaderInputSyntaxSyntheticMatrix = witnessedSecurityCustodyMatrix,

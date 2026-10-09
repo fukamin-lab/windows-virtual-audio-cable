@@ -156,6 +156,7 @@ internal static class WitnessedArtifactCandidateSelfTests
             public void Dispose() { _disposed = true; owner.Disposals++; }
         }
     }
+    internal static IFixedFileIdentityReader CreateSoftwareReader() => new SoftwareReader();
     private sealed class SoftwareReader(string mode = "ok") : IFixedFileIdentityReader
     {
         internal List<SoftwareLease> Leases { get; } = [];

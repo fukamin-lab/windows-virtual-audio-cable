@@ -1405,7 +1405,7 @@ internal sealed class SystemProcessRunnerClock : IProcessRunnerClock
         CancellationToken cancellationToken) => Task.Delay(delay, cancellationToken);
 }
 
-internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProcessRunner
+internal sealed partial class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProcessRunner
 {
     private static readonly TimeSpan CleanupDeadline = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AccountingPollInterval = TimeSpan.FromMilliseconds(25);
@@ -1514,7 +1514,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
     private async ValueTask<ProcessExecutionResult> RunCoreAsync(
         FixedProcessRequest request,
         CancellationToken cancellationToken,
-        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine = null)
+        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine = null,
+        SecurityInvocation? securityInvocation = null)
     {
         if (!FixedProcessCatalog.Validate(request))
         {
@@ -1554,7 +1555,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
             location,
             request,
             cancellationToken,
-            onFirstStdoutLine).ConfigureAwait(false);
+            onFirstStdoutLine,
+            securityInvocation).ConfigureAwait(false);
     }
 
     private async ValueTask<ProcessExecutionResult> RunWithBindingAsync(
@@ -1562,7 +1564,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
         FixedProcessLocation location,
         FixedProcessRequest request,
         CancellationToken cancellationToken,
-        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine)
+        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine,
+        SecurityInvocation? securityInvocation = null)
     {
         using (binding)
         {
@@ -1574,7 +1577,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
                     location,
                     request,
                     cancellationToken,
-                    onFirstStdoutLine)
+                    onFirstStdoutLine,
+                    securityInvocation)
                     .ConfigureAwait(false);
             }
             catch
@@ -1592,6 +1596,7 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
             TryReportBreakContainment(binding, processTreeStopped: !result.ProcessMayBeAlive);
             if (TryConfirmBinding(binding))
             {
+                SealSecurityObservation(securityInvocation, binding, result);
                 return result;
             }
 
@@ -1613,7 +1618,8 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
         FixedProcessLocation location,
         FixedProcessRequest request,
         CancellationToken cancellationToken,
-        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine)
+        Action<ReadOnlyMemory<byte>>? onFirstStdoutLine,
+        SecurityInvocation? securityInvocation = null)
     {
         IKillOnCloseJob? createdJob;
         try
@@ -1714,6 +1720,12 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
                 ProcessExecutionStatus.Rejected,
                 job,
                 process).ConfigureAwait(false);
+        }
+
+        if (securityInvocation is not null &&
+            !BindSecurityChild(securityInvocation, request, binding, process, job))
+        {
+            return await StopSuspendedAsync(ProcessExecutionStatus.Rejected, job, process).ConfigureAwait(false);
         }
 
         ResumeOutcome resumeOutcome = resume.TryResume();
@@ -2225,7 +2237,7 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
             }
 
             int? exitCode = process.TryGetExitCode(out int value) ? value : null;
-            return new ProcessExecutionResult(
+            var result = new ProcessExecutionResult(
                 ProcessExecutionStatus.Completed,
                 exitCode,
                 captures.Stdout.TakeBytes(),
@@ -2236,6 +2248,9 @@ internal sealed class FixedProcessRunner : IFixedProcessRunner, IFixedReadyProce
                 processMayBeAlive: false,
                 exitDrainUncertain: false,
                 processMayHaveRun);
+            RecordSecurityTerminal(process, job, result,
+                empty && exited && channelCompleted && closed, captures.Stdout.Exceeded || captures.Stderr.Exceeded);
+            return result;
         }
     }
 

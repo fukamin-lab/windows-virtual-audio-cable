@@ -172,6 +172,7 @@ try {
         $report.details.witnessedPostChildCustodySyntheticMatrix -eq $true -and
         $report.details.witnessedPreparationCapsuleSyntheticMatrix -eq $true -and
         $report.details.securityReadbackSoftwareMatrix -eq $true -and
+        $report.details.runnerSecurityObservationSyntheticMatrix -eq $true -and
         $report.details.witnessedSecurityCustodySyntheticMatrix -eq $true -and
         $report.details.securityManifestCandidateGraphSyntheticMatrix -eq $true -and
         $report.details.securityLoaderInputSyntaxSyntheticMatrix -eq $true -and
@@ -201,6 +202,7 @@ if (-not (Remove-VerifiedOutput)) {
     witnessedPostChildCustodySyntheticMatrix = $true
     witnessedPreparationCapsuleSyntheticMatrix = $true
     securityReadbackSoftwareMatrix = $true
+    runnerSecurityObservationSyntheticMatrix = $true
     witnessedSecurityCustodySyntheticMatrix = $true
     securityManifestCandidateGraphSyntheticMatrix = $true
     securityLoaderInputSyntaxSyntheticMatrix = $true

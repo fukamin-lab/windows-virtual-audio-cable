@@ -25,6 +25,13 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
     private WitnessedSecurityLoaderInputs? _loader;
     private WitnessedSecurityPublisherPolicyInputs? _publisher;
     private string _sourceSha256 = "", _builderSha256 = "";
+    private string _root = "", _windows = "";
+    private readonly TaskCompletionSource _breakSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CancellationTokenSource _breakCancellation = new();
+    private bool _observationConsumed;
+    internal bool IsSoftware { get; private set; }
+    internal Task BreakRequested => _breakSignal.Task;
+    internal CancellationToken BreakCancellationToken => _breakCancellation.Token;
     private WitnessedSecurityCustodySession() { }
     internal static WitnessedSecurityCustodySession PrepareCurrent(string root)
     {
@@ -38,11 +45,13 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
         IFixedFileIdentityReader reader)
     {
         WitnessedProcessCatalog.RequireSoftwareRoot(root, store);
-        return Open(root, Path.Combine(root, "software-windows"), reader);
+        var owner = Open(root, Path.Combine(root, "software-windows"), reader);
+        owner.IsSoftware = true;
+        return owner;
     }
     private static WitnessedSecurityCustodySession Open(string root, string windows, IFixedFileIdentityReader reader)
     {
-        var owner = new WitnessedSecurityCustodySession();
+        var owner = new WitnessedSecurityCustodySession { _root = root, _windows = windows };
         try
         {
             var acquisition = WitnessedSecurityCatalog.Acquire(root, windows, path => owner.Hold(path, reader),
@@ -95,7 +104,13 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
         return content;
     }
     // The native namespace notification stack may not wait for/dispose its own wait callback.
-    private void ObserveBreak() { _revoked = true; }
+    private void ObserveBreak()
+    {
+        _revoked = true;
+        _breakSignal.TrySetResult();
+        // Never wait for process containment from a native namespace notification callback.
+        _ = _breakCancellation.CancelAsync();
+    }
     private void CheckOpen() { if (_revoked || _released) throw Closed(); }
     private void RequireHeld()
     {
@@ -111,7 +126,7 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
                 CheckOpen();
                 if (_leases.Any(x => x.IsBreakRequested)) throw Closed();
             }
-            catch { _revoked = true; throw; }
+            catch { ObserveBreak(); throw; }
             finally { _validating--; ReleaseIfUnborrowed(); }
         }
     }
@@ -119,13 +134,31 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
     {
         lock (_gate)
         {
+            if (_observationConsumed) throw Closed();
             RequireHeld();
             var borrow = new ReadBorrow(this); _borrows.Add(borrow); return borrow;
         }
     }
+    internal ReadBorrow BeginObservationAttempt()
+    {
+        lock (_gate)
+        {
+            if (_observationConsumed || _borrows.Count != 0) throw Closed();
+            _observationConsumed = true;
+            RequireHeld();
+            var borrow = new ReadBorrow(this); _borrows.Add(borrow); return borrow;
+        }
+    }
+    internal void QuarantineObservation() => ObserveBreak();
     internal bool IsCurrentReadback(HeldSecurityInputs value)
     {
         lock (_gate) { RequireHeld(); return value.BelongsTo(this) && _published.TryGetValue(value, out var issuer) && ReferenceEquals(issuer, this); }
+    }
+    internal FixedProcessLocation GetterLocation()
+    {
+        RequireHeld();
+        return new(Path.Combine(_windows, "System32/WindowsPowerShell/v1.0/powershell.exe"), _root,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["SystemRoot"] = _windows, ["WINDIR"] = _windows });
     }
     private HeldSecurityInputs Publish(ReadBorrow borrow)
     {
@@ -176,7 +209,7 @@ internal sealed class WitnessedSecurityCustodySession : IDisposable
             try { lease.Dispose(); } catch { failed = true; }
         if (failed) throw new GateS2Exception("security_input_custody_cleanup_failed");
     }
-    public void Dispose() { lock (_gate) { _revoked = true; ReleaseIfUnborrowed(); } }
+    public void Dispose() { lock (_gate) { ObserveBreak(); ReleaseIfUnborrowed(); } }
     private static GateS2Exception Closed() => new("security_input_custody_closed");
     internal sealed class ReadBorrow(WitnessedSecurityCustodySession owner) : IDisposable
     {

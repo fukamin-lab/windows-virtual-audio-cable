@@ -112,7 +112,7 @@ internal static class Program
     {
         bool passed = SecurityReadbackSelfTests.RunIsolated();
         return Emit(passed, "selftest-security-readbacks", "software_security_readback_selftest_pass", "pass", false,
-            new { securityReadbackSoftwareMatrix = passed, nativeSecurityCollectorConnected = false,
+            new { securityReadbackSoftwareMatrix = passed, runnerSecurityObservationSyntheticMatrix = passed, nativeSecurityCollectorConnected = false,
                 recoveryAccessProven = false, realRecoveryCardCreated = false }, scope: "synthetic_temp_only");
     }
 

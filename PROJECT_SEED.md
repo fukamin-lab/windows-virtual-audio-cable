@@ -7,11 +7,12 @@
 > 現在の接続graphと未実装edgeは docs/WVAC_WITNESSED_CONNECTION_GRAPH.md を参照。
 
 
-> **現在の実行状態 (2026-10-08 V5): `SOURCE_IMPLEMENTATION_READY / LIVE_BLOCKED / FIRST SOUND NOT_PROVEN`**
+> **現在の実行状態 (2026-10-09 V5): `D1_SOURCE_IMPLEMENTED / LIVE_BLOCKED / FIRST SOUND NOT_PROVEN`**
 >
 > 本人の計画練り直し・新task引継ぎ依頼に従い、取得して読んだGPT-6 Proの回答と訂正をV5へ反映した。
-> 次はD1: 既存runnerからcollectorへの同一child結果結合、D2: witnessed音量／信号契約、
-> D3: 有限12操作と逆操作の実call site接続の順とする。source編集・build・fake試験と実機実行を別gateにする。
+> D1の既存runnerからcollectorへの同一child結果結合と専用historical保存をsource実装した。
+> 次はD2: witnessed音量／信号契約、D3: 有限12操作と逆操作の実call site接続の順とする。
+> source編集・build・fake試験と実機実行を別gateにする。
 > 過去の実行拒否の原因UNKNOWNはsource実装を止める理由にしない。native STOPとA1／L0 disabledは維持する。
 > OSを信頼基盤とするlive保護差は提案であり未採用。falseのclaim、現物baseline、復旧accessを作らない。
 > 詳細と次gateはRELAY_IMPLEMENTATION_PLAN.md「2026-10-08 V5 再計画」を正本とする。
@@ -65,7 +66,13 @@
 > 固定source／host／configと5 GAC familyのfile、選択namespaceを同じleaseで保持する部分範囲である。
 > 大きなWindows namespaceはsecurity専用の上限付きdomainを使い、FirstSoundの既存domainは変更しない。
 > CLR4／GAC／native-image／MI／BCD providerの全closure、actual child loaded helper対応付け、
-> 独立したJob／invocation-stop／native-origin issuerが次の課題。実機prepareとgetterは未実行である。
+> native-origin issuerが引き続き未完成。実機prepareとgetterは未実行である。
+> 2026-10-09 D1: 既存runnerのresume前と同じchild／Job停止・drain、実行後binding確認のcall siteから
+> private associationを発行し、同じcustodyの二回を順次consumeするsource接続を追加した。
+> caller作成result／別owner／改変／再利用を拒否する。Disposeはrunnerへ失効を伝え、
+> 停止不明は借用を隔離保持する。専用DPAPI／Owner+SYSTEM ACL storeは一度だけ保存し、
+> partial／commit後failureを保持する。restartはhistorical専用で、baseline／origin／card／権限へ昇格しない。
+> fake child／Jobで実runner経路を検証したsource限定factoryであり、native factoryは追加していない。
 > loaded image bytes／source-build全体のprovenance、署名検証、native security／recovery-access collectorと
 > production card生成、privileged preparationと実機action／live admissionは未完成。既存証拠型へ変換しない。
 > S2調整25%と旧First Soundの99%以上／PCM gain条件は未整合で、別の未解決edgeである。
